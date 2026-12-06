@@ -1,21 +1,30 @@
-# 5sim-api
+# 5sim-api — Delivery Hub
 
-Small Flask web app with Redis and Postgres (Docker). Owner notes are in `.docs/instructions.md`.
+Flask app (`app/` package, `create_app()` in `app/__init__.py`) with PostgreSQL, Redis, RQ worker and
+scheduler (Docker). It hands out digital goods through one-time links (ADR-009). Owner manual:
+`.docs/instructions.md`. Design: `.docs/architecture/SYSTEM_DESIGN.md`, `.docs/architecture/ADR.md`.
+Plan: `5sim-api-plan-rozwoju-i-audyt.md`.
 
 ## Commands (Linux)
-- `docker compose up --build` (web :5000). Local: `.venv/bin/python app.py`. Setup: `setup.sh`.
-- Hybrid (no Docker Hub needed): `docker compose up -d redis db`, then `bash run_local.sh`.
-  `bash repair.sh` restores the dump only into an empty database; `--force` overwrites (ask first).
-- Tests: `.venv/bin/python -m pytest -q tests/` (venv is uv-managed: `uv pip install --python .venv/bin/python -r requirements-dev.txt`).
-- Panel login = password + Google Authenticator (TOTP). Lost phone: `POSTGRES_HOST=localhost .venv/bin/python reset_totp.py`
-  on the server; the next login shows the setup again. Changing `FLASK_SECRET_KEY` also requires this reset.
+- Hybrid (no Docker Hub needed): `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db redis`,
+  then `bash scripts/run_local.sh` (migrations, web :5000, worker, scheduler).
+- Production: `docker compose up -d --build` (gunicorn with `gunicorn.conf.py`).
+- Tests: `POSTGRES_HOST=localhost .venv/bin/python -m pytest -q tests/` (resets `<POSTGRES_DB>_test`).
+  Lint/types: `.venv/bin/ruff check .`, `.venv/bin/mypy app`. Venv is uv-managed:
+  `uv pip install --python .venv/bin/python -r requirements-dev.txt`.
+- Migrations: `POSTGRES_HOST=localhost FLASK_APP=wsgi .venv/bin/flask db upgrade` (Alembic in `migrations/`).
+- Panel login = e-mail + password + TOTP. Lost phone: Users page **Reset authenticator**, or
+  `POSTGRES_HOST=localhost FLASK_APP=wsgi .venv/bin/flask users reset-mfa --email <e-mail>`.
 
 ## Agents
 - Subagent roles live in `.claude/agents/` (Claude) and `.codex/agents/` (Codex), same nine roles.
   Prompts: `CLAUDE.md` (Claude), `CODEX_MASTER_PROMPT.md` (Codex).
-- Skills: `.claude/skills/` (Claude) and `.agents/skills/` (Codex), same thirteen skills.
+- Skills: `.claude/skills/` (Claude) and `.agents/skills/` (Codex).
 
 ## Rules
-- Do not read `.env` (API keys). `sessions/` holds login sessions and `appdb_dump_*.sql` holds data:
-  never open them whole, print them, or commit them.
-- Not a git repository: make a copy before larger changes.
+- Do not read `.env` (keys). `sessions/`, `backups/` and `appdb_dump_*.sql` hold data: never open them
+  whole, print them, or commit them.
+- Never print, log or return secrets: stock payloads, link or claim tokens, integration secrets, TOTP seeds.
+- Out of scope (ADR-001, ADR-009): selling Telegram accounts, the 5SIM generator, Telegram sessions and
+  relaying login codes.
+- Git repository: commit only when the owner asks; destructive Docker or database commands need approval.

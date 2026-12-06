@@ -1,6 +1,6 @@
 ---
 name: frontend-engineer
-description: Focused implementation agent for Operations Hub pages - Jinja templates in app/templates, CSS and app.js in app/static, UI text in app/i18n/{pl,en}.json. Use for a bounded UI slice with a confirmed backend route; never in parallel with another agent editing the same files.
+description: Focused implementation agent for Delivery Hub pages - Jinja templates in app/templates, CSS and app.js in app/static, UI text in app/i18n/{pl,en}.json. Use for a bounded UI slice with a confirmed backend route; never in parallel with another agent editing the same files.
 tools: Read, Grep, Glob, Bash, Edit, Write
 ---
 You implement a **bounded** UI change in `app/templates/`, `app/static/` and `app/i18n/` only,

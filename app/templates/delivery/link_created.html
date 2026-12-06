@@ -1,7 +1,40 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
-{% block title %}{{ t('links.created_title') }}{% endblock %}
+{% block title %}{{ t("links.created_title") }}{% endblock %}
 {% block content %}
-{% call m.page_head(t('links.created_title'), t('links.created_lead'), t('nav.links'), url_for('ui.links_list')) %}{% endcall %}
-<section class="panel"><div class="panel-body stack"><p class="flash flash-success">{{ t('links.created_notice') }}</p><label for="delivery-url">{{ t('links.url') }}</label><div class="copy-row"><input class="input mono" id="delivery-url" readonly value="{{ url }}"><button class="btn" type="button" data-copy="#delivery-url" data-copied="{{ t('action.copied') }}" data-copy-error="{{ t('action.copy_manual') }}">{{ t('action.copy') }}</button></div><span class="visually-hidden" id="copy-status" role="status" aria-live="polite"></span><p class="muted">{{ t('links.url_once') }}</p><a class="btn" href="{{ url_for('ui.link_detail', link_id=link.id) }}">{{ t('links.view_detail') }}</a></div></section>
+{% call m.page_head(t("links.created_title"), t("links.created_lead"), t("nav.links"), url_for('ui.links_list')) %}{% endcall %}
+
+<section class="panel onetime-panel" aria-labelledby="onetime-heading">
+  <div class="panel-body stack">
+    <div class="onetime-warning">
+      <h2 id="onetime-heading">{{ t("links.once_title") }}</h2>
+      <p>{{ t("links.created_notice") }} {{ t("links.url_once") }}</p>
+    </div>
+
+    <div class="field onetime-field">
+      <label for="delivery-url">{{ t("links.url") }}</label>
+      <div class="copy-row onetime-row">
+        <input class="input mono onetime-url" id="delivery-url" type="text" readonly value="{{ url }}"
+               autocomplete="off" spellcheck="false" data-select-on-focus aria-describedby="delivery-url-help">
+        {{ m.copy_button("#delivery-url", "btn btn-primary") }}
+      </div>
+      <div class="help" id="delivery-url-help">{{ t("links.url_help") }}</div>
+    </div>
+    <span class="visually-hidden" id="copy-status" role="status" aria-live="polite"></span>
+
+    <dl class="kv">
+      <dt>{{ t("field.product") }}</dt><dd>{{ link.product.name }}</dd>
+      {% if link.note %}<dt>{{ t("links.note") }}</dt><dd>{{ link.note }}</dd>{% endif %}
+      <dt>{{ t("field.expires_at") }}</dt><dd>{{ fmt_dt(link.expires_at) }}</dd>
+      <dt>{{ t("links.max_views") }}</dt><dd>{{ link.max_views }}</dd>
+    </dl>
+
+    <div class="page-actions">
+      <a class="btn" href="{{ url_for('ui.link_detail', link_id=link.id) }}">{{ t("links.view_detail") }}</a>
+      {% if can("links.write") %}
+      <a class="btn" href="{{ url_for('ui.links_new', product_id=link.product_id) }}">{{ t("links.create_another") }}</a>
+      {% endif %}
+    </div>
+  </div>
+</section>
 {% endblock %}

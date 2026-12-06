@@ -1,1 +1,19 @@
-<!doctype html><html lang="{{ lang() }}" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>{{ product.buyer_title or product.name }} · 5sim</title><link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}"></head><body><main class="public-page"><article class="public-card"><div class="brand brand-compact"><span class="brand-mark" aria-hidden="true">5S</span><span class="brand-name">5sim</span></div><p class="public-kicker">{{ t('public.delivery') }}</p><h1>{{ product.buyer_title or product.name }}</h1>{% if product.buyer_instructions %}<div class="public-copy">{{ product.buyer_instructions }}</div>{% endif %}<p class="muted">{{ t('public.claim_note') }}</p><form method="post" action="{{ url_for('public.claim', token=token) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary btn-large" type="submit">{{ t('public.claim') }}</button></form></article></main></body></html>
+{% extends "public/_layout.html" %}
+{% set title = product.buyer_title or product.name %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<p class="public-kicker">{{ t("public.delivery") }}</p>
+<h1>{{ title }}</h1>
+
+{% if product.buyer_instructions %}
+<div class="public-copy preserve-lines">{{ product.buyer_instructions }}</div>
+{% endif %}
+
+<form method="post" action="{{ url_for('public.claim', token=token) }}" class="public-claim">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button class="btn btn-primary btn-large" type="submit" aria-describedby="claim-note">{{ t("public.claim") }}</button>
+</form>
+
+<p class="public-note" id="claim-note">{{ t("public.claim_note") }}</p>
+<p class="public-meta">{{ t("public.valid_until") }} {{ fmt_dt(link.expires_at) }}</p>
+{% endblock %}

@@ -1,6 +1,6 @@
 ---
 name: safe-schema-change
-description: Procedure for any PostgreSQL change in the Operations Hub - model changes, Alembic migrations (Flask-Migrate), indexes, constraints, data fixes, backup, restore check and rollback. Use before changing app/models.py, writing a migration or touching the database.
+description: Procedure for any PostgreSQL change in the Delivery Hub - model changes, Alembic migrations (Flask-Migrate), indexes, constraints, data fixes, backup, restore check and rollback. Use before changing app/models.py, writing a migration or touching the database.
 ---
 # Safe schema change
 

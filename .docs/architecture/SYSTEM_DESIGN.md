@@ -1,137 +1,154 @@
-# Operations & Integrations Hub — system design
+# 5sim · Delivery Hub — system design
 
-Status: Accepted (2026-12-06). Source: `5sim-api-plan-rozwoju-i-audyt.md` §1, §5, §6, §10.
-Owner decisions applied: legacy data = metadata only (secrets wiped, `sessions/` deleted);
-RBAC from day one; generic REST connector first; private access (VPN / TLS reverse proxy).
+Status: Accepted (2026-12-06), replaces the "Operations & Integrations Hub" design. Decisions:
+ADR-009 (Delivery Hub) and ADR-010 (hardening) in `ADR.md`. Plan: `5sim-api-plan-rozwoju-i-audyt.md`
+v2. The `telegram_account` product type, the 5SIM generator and Telegram session handling (plan
+stage D) are **out of scope** (ADR-001, ADR-009).
 
 ## 1. Requirements
 
-**Functional (from plan §1):** Overview, Integrations, Projects & Resources, Activity & Audit (P0);
-Jobs & Automations, Monitoring & Alerts, Usage & Costs, Users & Access, Settings & Backups (P1);
-Telegram Bots (official Bot API only), Notes & Runbooks (P2). The account generator, 5SIM,
-Telethon sessions, OTP/2FA handling and public transfer links are removed, not hidden.
+**Functional**
+- The owner defines **products**: `secret_bundle` (a PGP key + passphrase, optional files URL and
+  instructions) or `action_only` (the goods are the actions themselves).
+- Bundles are **stock items**: `pool` (one bundle per buyer) or `shared` (the newest available
+  bundle for every buyer of that product).
+- The owner creates a **one-time delivery link** per sale (`/d/<token>`, expiry, view limit, note)
+  and sends it to the buyer. The buyer opens it, presses "Claim" and sees or downloads the goods.
+- **Product actions** run after each delivery: signed `webhook` (its reply can be shown to the
+  buyer, e.g. a licence key) and `telegram_message` from the owner's own bot.
+- Panel: overview, links, products, stock, actions, endpoints (integrations), jobs, schedules,
+  audit, users, settings. PL/EN.
 
-**Non-functional:**
-- 1–10 operators, a few hundred resources, thousands of audit events and check results per day.
-  Single host, one Postgres, one Redis. No horizontal scaling target.
-- Security first: secrets never returned by any API, page or log; MFA mandatory; CSRF on every
-  mutation; audit trail append-only; DB/Redis only on the private container network.
-- Jobs survive a restart of the web process; a check failure produces an alert.
-- PL/EN UI, keyboard accessible, works on mobile.
-
-**Constraints:** Flask/Jinja stays (plan §2, §5); one-person team plus agents; Docker Hub may be
-unreachable, so the app must also run in Hybrid mode (DB+Redis in Docker, app on the host).
+**Non-functional**
+- 1–5 operators, hundreds of links per day at most; one host, one Postgres, one Redis.
+- Secrets (bundle payloads, action results, integration secrets, TOTP seeds) are encrypted at rest
+  and never appear in lists, API JSON, logs, job rows or the audit log.
+- A link never delivers twice; previews fetched by chat apps never consume a link.
+- The public surface (`/d/*`) is the only part reachable from the internet; it fails closed when
+  rate limiting is unavailable.
+- Runs in Docker (prod) or Hybrid mode (DB + Redis in Docker, app on the host).
 
 ## 2. High-level design
 
 ```
- Browser ──HTTPS──> reverse proxy (TLS, VPN) ──> gunicorn: Flask app (web)
-                                                    │  pages (Jinja)   /api/v1 (JSON)
-                                                    │  services ─ repositories (SQLAlchemy)
-                                                    ├──────────────> PostgreSQL 16  (state, audit)
-                                                    └──enqueue────> Redis 7 ──> RQ worker(s)
-                                                                       ▲          │ runs jobs, writes
-                                       scheduler (flask jobs scheduler)┘          ▼ results to Postgres
-                                       enqueues due schedules every 30 s      external APIs, SMTP,
-                                                                              Telegram Bot API
+ Buyer ──HTTPS──> reverse proxy ──/d/*, /static/*──┐
+ Owner ──VPN / IP allowlist──> reverse proxy ──────┤
+                                                   ▼
+                                gunicorn: Flask app (web)
+                                 │ public blueprint /d/*      panel pages (Jinja) + /api/v1
+                                 │ services/delivery.py  ── claim, reserve, views, purge
+                                 ├────────────> PostgreSQL 16 (products, stock, links, jobs, audit)
+                                 └──enqueue───> Redis 7 ──> RQ worker ──> webhook / Telegram Bot API
+                                                  ▲          (delivery.action, retries)
+                     scheduler (advisory lock) ───┘ links.expire 5 min, stock.purge 1 h,
+                                                    maintenance.prune 1 d
 ```
 
-- **web** — HTTP only: auth, pages, `/api/v1`, enqueue. Never calls slow external APIs inline
-  except a bounded "test connection" that is also run as a job.
-- **worker** — `rq worker` with the same code base (`create_app()` context per job).
-- **scheduler** — one small loop process; takes a Postgres advisory lock so two copies never
-  enqueue the same schedule.
-- Redis holds the queue and rate-limit counters only; Postgres is the source of truth for jobs.
+- **web**: pages, `/api/v1`, public `/d/*`. Never calls external services inline.
+- **worker**: runs job handlers (`app/jobs/handlers.py`) inside `create_app()` context.
+- **scheduler**: enqueues system jobs and user schedules; a Postgres advisory lock prevents doubles.
+- Redis holds the queue and rate-limit counters only; Postgres is the source of truth.
 
-## 3. Code layout (plan §5)
+## 3. Code layout
 
 ```
 app/
-  __init__.py      create_app(), blueprint registration, CLI
-  config.py        validated settings (env), dev/prod/test
-  extensions.py    db (SQLAlchemy), migrate, csrf, login_manager, redis
-  models/          SQLAlchemy models (one module per domain)
-  common/          auth (login, MFA, RBAC), security (headers, crypto, rate limit),
-                   audit, errors, pagination, i18n helpers
-  modules/<name>/  routes_pages.py, routes_api.py, services.py, forms/validators
-  jobs/            job registry, enqueue, runners (worker side), scheduler
-  templates/ static/
-migrations/        Alembic (Flask-Migrate)
-tests/             unit/, api/, security/, integration/
-wsgi.py            gunicorn entry point
+  __init__.py        create_app(), blueprint registration, CLI
+  config.py          settings from env (PUBLIC_BASE_URL, DELIVERY_* limits, keys)
+  models.py          SQLAlchemy models
+  common/            auth + RBAC, security headers, crypto (Fernet), audit, ratelimit, CRUD engine, i18n
+  services/
+    delivery.py      stock, links, claim, buyer views, revoke/extend, expire, purge
+    outbound.py      HTTP with destination checks, signed webhooks
+  modules/
+    public.py        /d/<token> buyer pages (no panel session, no links to the panel)
+    delivery.py      products, product actions (CRUD specs), stock, links (pages + API)
+    dashboard.py, integrations.py, operations.py, admin.py, auth_routes.py, health.py
+    catalog.py, finance.py   Operations Hub leftovers, hidden from navigation (plan stage E)
+  jobs/              core (enqueue, run, retry), handlers, scheduler
+  templates/ static/ i18n/{pl,en}.json
+migrations/          Alembic: 0001 schema, 0002 legacy data, 0003 delivery tables
 ```
 
-## 4. Data model
-
-All tables: `id BIGINT identity`, `created_at timestamptz default now()`; mutable tables also
-`updated_at`, `created_by` (FK users, nullable for system).
+## 4. Data model (delivery part)
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `users` | email (unique, citext-like lower index), display_name, password_hash, is_active, mfa_secret_enc, mfa_last_step, must_change_password, last_login_at | scrypt hashes (werkzeug) |
-| `roles`, `user_roles` | name (admin/operator/viewer) | permissions mapped in code |
-| `secret_refs` | name, ciphertext, version, hint (last 4), rotated_at | Fernet; plaintext never leaves the service layer |
-| `projects` | name, slug (unique), description, owner_id, tags text[], status | |
-| `resources` | project_id, kind, name, environment, status, owner_id, url, tags, notes, attributes jsonb | non-secret metadata only; legacy accounts land here as `kind='telegram_account'` |
-| `integrations` | name, provider (`generic_rest`, `telegram_bot`), base_url, auth_type, auth_header, secret_ref_id, project_id, status, last_tested_at, last_test_ok, last_test_message, rate_limit_per_min | |
-| `jobs` | type, status (queued/running/succeeded/failed/cancelled), params jsonb, result jsonb, error, attempts, max_attempts, idempotency_key (unique), owner_id, rq_id, timeout_s, queued_at, started_at, finished_at | survives restarts |
-| `schedules` | name, job_type, params, interval_s or run_at, enabled, next_run_at, last_job_id, owner_id | |
-| `monitors` | name, kind (http/integration), target, integration_id, interval_s, expected_status, timeout_s, enabled, last_status, last_checked_at, consecutive_failures | |
-| `monitor_checks` | monitor_id, ok, status_code, latency_ms, message, checked_at | retention-pruned |
-| `alerts` | source_type, source_id, severity, title, message, status (open/acknowledged/resolved), opened_at, resolved_at | |
-| `notification_channels` | kind (email/telegram_bot), name, target, integration_id, enabled | |
-| `usage_records` | integration_id, project_id, metric, quantity, unit_cost, cost, currency, occurred_at, source | |
-| `budgets` | name, scope (project/integration), scope_id, period (month), limit_amount, currency, alert_threshold_pct | |
-| `runbooks` | title, body (plain text/markdown shown as text), project_id, resource_id, tags | |
-| `audit_events` | actor_id, actor_label, action, target_type, target_id, ip, request_id, details jsonb | append-only (DB trigger blocks UPDATE/DELETE) |
-| `app_settings` | key (PK), value jsonb | non-secret settings, retention days |
+| `products` | name, kind (`secret_bundle`/`action_only`), bundle_mode (`pool`/`shared`), buyer_title, buyer_instructions, default_ttl_h (72), default_max_views (3), is_active | |
+| `stock_items` | product_id, label, status (`available`/`reserved`/`delivered`/`disabled`/`failed`), payload_enc, meta jsonb, reserved_link_id, delivered_at, purge_after | `payload_enc` = Fernet(JSON `{key_asc, password, files_url}`), emptied after retention; index (product_id, status) |
+| `delivery_links` | product_id, stock_item_id, token_hash (unique), claim_hash, note, status, expires_at, max_views, views, claimed_at, delivered_at, result_enc | only SHA-256 of the 32-byte link token and of the claim token; `result_enc` = Fernet(JSON list of action results) |
+| `product_actions` | product_id, kind (`webhook`/`telegram_message`), integration_id, config jsonb (path, chat_id, text), position, enabled, show_result | secrets (HMAC key, bot token) live in the integration's `secret_ref` |
 
-Removed: `tgacc` (after metadata migration), `panel_auth` (MFA moves to `users`).
+Reused: `users`, `roles`, `secret_refs`, `integrations`, `jobs`, `schedules`, `audit_events`
+(append-only trigger), `app_settings` (`retention.delivered_secret_days`, default 14).
 
-## 5. API (`/api/v1`)
+Link states: `active → claimed → delivered`; terminal `expired`, `revoked`, `failed`.
+Stock states: `available → reserved (pool link created) → delivered (claimed)`; `reserved →
+available` when the link expires or is revoked; `available ↔ disabled` by the owner.
 
-- Session cookie auth + `X-CSRFToken` header for mutations; `Origin`/`Referer` must match host.
-- Errors: `{"error": {"code": "validation_error", "message": "...", "fields": {"name": "..."}}}`
-  with 400/401/403/404/409/422/429/503. Lists: `?limit=50&offset=0` → `{"items": [...], "total": n}`.
-- Resources: `projects`, `resources`, `integrations` (+ `POST /{id}/test`, `POST /{id}/rotate-secret`),
-  `jobs` (+ `POST /{id}/cancel`), `schedules`, `monitors`, `alerts` (+ ack/resolve),
-  `usage`, `budgets`, `runbooks`, `audit` (read/export), `users` (admin), `me`.
-- Serializers are explicit allow-lists; secrets appear only as `{"secret": {"set": true, "hint": "••••a1b2", "version": 3}}`.
-Contract details: `.docs/api/API_CONTRACT.md`.
+## 5. Flows
 
-## 6. Jobs, retries, idempotency
+**Create link** (`create_link`): checks the product is active; for a pool bundle selects one
+`available` item `FOR UPDATE SKIP LOCKED` and marks it `reserved` for this link, in the same
+transaction. No stock → `409 out_of_stock`, no link row. The raw token is shown once.
 
-`enqueue(type, params, idempotency_key=None)` inserts a `jobs` row first (unique key → 409/returns
-existing), then pushes an RQ job carrying only the job id. Runner loads the row, marks `running`,
-executes the registered handler with a timeout, writes `result`/`error`. Retries: RQ `Retry`
-with backoff 10 s / 60 s / 300 s, bounded by `max_attempts`. Cancel: queued → removed from queue;
-running → RQ stop command, status `cancelled`. Progress UI polls `GET /api/v1/jobs/{id}` (no
-long-lived SSE connections tying up gunicorn workers).
+**Buyer** (`app/modules/public.py`):
 
-## 7. Security model
+| Request | Effect |
+|---|---|
+| `GET /d/<token>` (active) | landing page, audit `link.opened`, nothing consumed |
+| `POST /d/<token>/claim` | compare-and-set `active → claimed` (and not expired); stock `delivered`; link `delivered`; one `delivery.action` job per enabled action (idempotency key `delivery:<link>:action:<action>`); sets an HttpOnly, SameSite=Strict claim cookie scoped to `/d/<token>`; 303 to the landing |
+| `GET /d/<token>` (delivered, cookie) | content page, `views += 1` while `views < max_views` |
+| `GET /d/<token>` (delivered, no cookie or views used) | "already claimed" page only |
+| `GET /d/<token>/key.asc` | key download, cookie required |
+| `GET /d/<token>/status` | JSON progress of actions, cookie required |
 
-Users + roles (admin: everything; operator: manage projects/resources/integrations/jobs/monitors;
-viewer: read only, no audit export). Login = email + password, then TOTP (setup on first login),
-rate-limited per IP and per account, fail-closed without Redis. Session cookie `Secure` (prod),
-`HttpOnly`, `SameSite=Lax`, 8 h lifetime, rotated on login; logout is POST. Headers: CSP
-(`default-src 'self'`; no inline script in new templates), HSTS when `TLS=true`,
-`Permissions-Policy`, `Referrer-Policy: same-origin`, frame deny. Encryption key `APP_ENCRYPTION_KEY`
-(separate from `FLASK_SECRET_KEY`; derived from it with a warning only in development).
-Logs: JSON lines with request_id/job_id; a redaction filter masks token-like values.
+Expired, revoked or failed links answer 410; unknown tokens 404.
 
-## 8. Reliability and operations
+## 6. API (`/api/v1`, panel session + CSRF)
 
-Health: `/healthz` (public, `{"status":"ok"}` only) and `/readyz` (DB + Redis reachability, no
-error text). Backups: `scripts/backup.sh` (pg_dump to `backups/`, chmod 600) and
-`scripts/restore_test.sh` (restore into a throwaway database and run integrity checks).
-Retention: `monitor_checks` 30 days, finished `jobs` 90 days, audit kept (configurable).
+`products`, `product-actions` (CRUD engine), `stock` (list, create, get, `POST /{id}/status`),
+`links` (list, create → returns the URL once, get, `POST /{id}/revoke`, `POST /{id}/extend`),
+`overview`, plus `integrations`, `jobs`, `schedules`, `audit`, `users`, `me`. Errors:
+`{"error": {"code", "message", "fields"}}`. Serializers are allow-lists: stock and links expose
+metadata only; an admin sees one item's secret through `POST /stock/{id}/reveal` (audited).
 
-## 9. Trade-offs and what to revisit
+## 7. Jobs
 
-- **Server-rendered pages + JSON API on the same services** — little JS, accessible, CSRF via
-  forms; costs some duplication in route layers. Revisit if a SPA is ever approved.
-- **RQ over Celery** — fewer moving parts, Redis already present; no complex workflows or
-  periodic tasks built in (own scheduler). Revisit if chains/chords are needed.
-- **Polling over SSE for job progress** — simpler under gunicorn; up to 2 s latency.
-- **Single Postgres + Redis** — enough for the stated scale; backups are the main resilience.
-- Revisit: per-integration rate limiting in the worker, SSO/OIDC for users, multi-host workers.
+| Job | Trigger | Behaviour |
+|---|---|---|
+| `delivery.action` | claim | webhook: JSON body signed with HMAC-SHA256 (`X-Hub-Signature: sha256=…`, `X-Hub-Timestamp`), destination checked by `outbound`; Telegram: Bot API `sendMessage` with placeholders `{product}`, `{delivery_id}`, `{note}`, `{claimed_at}`. Up to 5 attempts with backoff; a failure never undoes the delivery and is shown in Jobs, the overview and the audit log |
+| `links.expire` | every 5 min | `active` links past expiry → `expired`, reserved stock released |
+| `stock.purge` | hourly | empties `payload_enc` of delivered items after retention, and old `result_enc` |
+| `maintenance.prune` | daily | finished jobs and old check rows |
+
+## 8. Security model
+
+- Panel: users + roles (admin/operator/viewer), password + mandatory TOTP, CSRF and same-origin on
+  every mutation, CSP without inline script, HSTS with TLS, rate-limited login (fails closed).
+- Public `/d/*`: per-IP (`DELIVERY_IP_MAX_REQUESTS`, default 60) and per-link
+  (`DELIVERY_TOKEN_MAX_REQUESTS`, default 30) limits per 5 minutes, 503 without Redis;
+  `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`; tokens are
+  never logged; the claim needs a CSRF token from the landing page.
+- Exposure: only `/d/` and `/static/` public at the proxy; the panel behind VPN or an IP allowlist.
+- Keys: `APP_ENCRYPTION_KEY` encrypts all stock. Losing it loses the stock; keep a copy off the
+  server, separate from database backups.
+
+## 9. Reliability and operations
+
+`/healthz` (liveness) and `/readyz` (DB + Redis). Backups: `scripts/backup.sh`, restore check
+`scripts/restore_test.sh`. A worker outage delays actions only; deliveries still happen in the web
+process and their jobs run when the worker returns.
+
+## 10. Trade-offs and what to revisit
+
+- **Delivery in the request, actions in jobs**: the buyer gets the goods even when a webhook is
+  down; the cost is that action results can appear a few seconds after the page loads (polling).
+- **Reserve at link creation (pool)**: a link never exists without stock, but unclaimed links hold
+  stock until they expire or are revoked. Short default TTL (72 h) keeps this bounded.
+- **Cookie-bound claim**: a forwarded link cannot be re-read by a third party after the claim; a
+  buyer who loses the cookie sees "already claimed" and must contact the owner (admin reveal).
+- **`shared` bundles**: simple for one key per release, but one leak exposes every buyer.
+- **Single Postgres + Redis**: enough for the scale; backups are the main resilience.
+- Revisit: API tokens for creating links from a shop or bot (plan stage F), removal of the hidden
+  Operations Hub modules (stage E), server-side sessions if cookie theft becomes a concern.

@@ -30,6 +30,9 @@ class Config(TestConfig):
     RQ_SYNC = True
 
 
+SESSION_LOCK_KEY = 0x5D1A7E57  # pg advisory lock: one pytest session per test database at a time
+
+
 @pytest.fixture(scope="session")
 def app():
     from flask_migrate import upgrade
@@ -38,10 +41,19 @@ def app():
     url = application.config["SQLALCHEMY_DATABASE_URI"]
     assert url.rsplit("/", 1)[-1].endswith("_test"), "refusing to run tests against a non-test database"
     with application.app_context():
+        # Two pytest runs on the same test database (e.g. two agents) would drop each other's schema
+        # mid-run; this session-level lock makes a second run wait until the first one finishes.
+        lock = db.engine.connect()
+        lock.execute(text("SELECT pg_advisory_lock(:key)"), {"key": SESSION_LOCK_KEY})
+        lock.commit()
         db.session.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
         db.session.commit()
         upgrade()  # the real migrations, from an empty database
-    yield application
+    try:
+        yield application
+    finally:
+        lock.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": SESSION_LOCK_KEY})
+        lock.close()
 
 
 @pytest.fixture(autouse=True)
@@ -147,3 +159,18 @@ def operator(app):
 def viewer(app):
     uid, secret = make_user(app, "viewer@example.com", "viewer")
     return Session(login(app, "viewer@example.com", secret))
+
+
+@pytest.fixture
+def rendered(app):
+    """Names of the templates rendered during the test (assert on pages without matching their wording)."""
+    from flask import template_rendered
+
+    names: list[str] = []
+
+    def record(sender, template, context, **extra):
+        names.append(template.name)
+
+    template_rendered.connect(record, app)
+    yield names
+    template_rendered.disconnect(record, app)

@@ -1,9 +1,11 @@
-# Operations Hub — owner and operator manual
+# 5sim · Delivery Hub — owner and operator manual
 
-Private panel for running your own projects: an inventory of services and resources, integrations
-(REST APIs and your own Telegram bots), monitors and alerts, background jobs, usage and costs, runbooks,
-users with roles, and an audit log. It replaces the old 5SIM account generator, which was removed
-(see "History" at the end).
+Private panel that hands out digital goods through one-time links: you define products (a PGP key +
+passphrase for your own encrypted application files, or an automatic action), add stock, create a
+link per sale and send it to the buyer. The buyer opens the link, presses **Claim** and gets the goods;
+after each delivery the hub can call your webhook or send a message from your own Telegram bot.
+Users with roles, background jobs and an append-only audit log come from the earlier Operations Hub.
+The old 5SIM account generator was removed and does not come back (see "History" at the end).
 
 Architecture and decisions: `.docs/architecture/SYSTEM_DESIGN.md`, `.docs/architecture/ADR.md`.
 API: `.docs/api/API_CONTRACT.md`. Data retention and ownership: `.docs/architecture/DATA_RETENTION.md`.
@@ -12,11 +14,11 @@ API: `.docs/api/API_CONTRACT.md`. Data retention and ownership: `.docs/architect
 
 | Process | Command | Role |
 |---|---|---|
-| web | `gunicorn wsgi:app` (dev: `flask run`) | pages and `/api/v1` |
+| web | `gunicorn --config gunicorn.conf.py wsgi:app` (dev: `flask run`) | panel pages, `/api/v1` and the public buyer pages `/d/*` |
 | worker | `flask jobs worker` | runs background jobs from the RQ queue |
-| scheduler | `flask jobs scheduler` | every 30 s enqueues due schedules, monitor checks and system jobs |
+| scheduler | `flask jobs scheduler` | every 30 s enqueues due schedules and system jobs (link expiry every 5 min, secret purge hourly, pruning daily) |
 | db | PostgreSQL 16 | all data, including the `jobs` table (source of truth for job state) |
-| redis | Redis 7 | job queue and sign-in rate limiting |
+| redis | Redis 7 | job queue, sign-in and buyer-page rate limiting |
 
 Each database gets its own queue (`hub-<database name>`), so two installs that share one Redis never
 run each other's jobs.
@@ -55,14 +57,31 @@ The test database must exist once: `docker exec five_sim_api_db sh -c 'psql -U "
 docker compose up -d --build      # migrate (one-off) → web, worker, scheduler, db, redis
 ```
 
-- Only the web port is published, on `127.0.0.1:${WEB_PORT:-5000}`. Reach it through a VPN
-  (WireGuard/Tailscale) or a TLS reverse proxy (Caddy/nginx) on the same host. Never expose
-  PostgreSQL or Redis.
+- Only the web port is published, on `127.0.0.1:${WEB_PORT:-5000}`. Never expose PostgreSQL or Redis.
+- **Exposure.** Buyers must reach `/d/*` from the internet; the panel should not be public. Put a TLS
+  reverse proxy (Caddy/nginx) in front and make **only `/d/` and `/static/` public**; everything else
+  only through a VPN (WireGuard/Tailscale) or an IP allowlist. Add a rate limit at the proxy as well.
+  Example (Caddy):
+
+  ```
+  shop.example.com {
+      @public path /d/* /static/*
+      handle @public { reverse_proxy 127.0.0.1:5000 }
+      handle { respond 404 }
+  }
+  ```
+- Set `PUBLIC_BASE_URL` to the public address buyers see (e.g. `https://shop.example.com`); links are
+  built from it. Without it the panel's own address is used.
+- Buyer-page limits per 5 minutes: `DELIVERY_IP_MAX_REQUESTS` (default 60 per client IP) and
+  `DELIVERY_TOKEN_MAX_REQUESTS` (default 30 per link). Without Redis the buyer pages answer 503.
+- The access log replaces link tokens with `/d/<redacted>` (`gunicorn.conf.py`). Keep it that way if you
+  change the gunicorn command, and do not log full URLs at the proxy either.
 - Behind HTTPS keep `SESSION_COOKIE_SECURE=true`. Set `ENABLE_HSTS=true` once TLS is permanent, and
   `TRUSTED_PROXIES=1` when a proxy sets `X-Forwarded-*`.
 - `REDIS_PASSWORD` is required by the production compose file.
 - Set `APP_ENCRYPTION_KEY` (`flask security gen-key`). If secrets were stored before it was set, run
-  `flask security rotate-encryption` once afterwards.
+  `flask security rotate-encryption` once afterwards. **All stock is encrypted with this key: losing it
+  loses the stock.** Keep a copy off the server, separate from the database backups.
 - The image runs as a non-root user and includes `pg_dump` 16 for in-app backups.
 - Building the image needs Docker Hub (`python:3.13-slim-bookworm`) and the PostgreSQL apt repository.
 
@@ -96,42 +115,69 @@ secrets and authenticators unreadable, so set `APP_ENCRYPTION_KEY` first.
 
 | Permission | viewer | operator | admin |
 |---|:-:|:-:|:-:|
-| see everything (except users and settings) | ✓ | ✓ | ✓ |
-| projects, resources, runbooks, integrations, monitors, schedules, usage, budgets | | ✓ | ✓ |
-| test integrations, run/cancel jobs, acknowledge/resolve alerts, sync bots | | ✓ | ✓ |
+| see everything (except users and settings); never stock secrets | ✓ | ✓ | ✓ |
+| products, product actions, stock (add, import, disable), links (create, revoke, extend) | | ✓ | ✓ |
+| endpoints (integrations), schedules, test integrations, run/cancel jobs | | ✓ | ✓ |
 | export audit log and configuration | | ✓ | ✓ |
-| users, settings, backups, notification channels, configuration import | | | ✓ |
+| reveal one stock item's secret (audited), users, settings, backups | | | ✓ |
 
 At least one active admin must remain, and admins cannot disable themselves.
 
 ## 5. Modules
 
-- **Overview** — open alerts, monitors down, failing integrations, jobs in the last 24 h, spend this
-  month, recent jobs and activity.
-- **Projects / Resources / Runbooks** — inventory. A resource is metadata only (kind, environment,
-  URL, tags, notes). Never store passwords, codes or session data in notes.
-- **Integrations** — generic REST API (base URL, health path, auth none/bearer/header/basic) or your own
-  **Telegram bot** (official Bot API token from @BotFather). Secrets are encrypted, write-only and shown
-  only as `••••1234`. **Test connection** calls the health path. **Rotate secret** replaces the value.
-  Each call can record a usage cost (`cost per call`).
-- **Telegram bots** — bot username and webhook status via `getMe` / `getWebhookInfo` (**Sync bot info**).
-  Bots can send alert notifications. User-account automation is not supported.
+- **Overview** — stock per product (available / reserved / delivered), recent links, deliveries in
+  progress, failed actions and failed jobs.
+- **Products** — name, type, text and instructions for the buyer, default validity (hours) and view
+  limit, active switch. Types:
+  - *Secret bundle* — a PGP key (`.asc`), its passphrase and an optional files URL. **Pool**: every
+    buyer gets a different bundle. **Shared**: every buyer of the product gets the newest available
+    bundle (one leak exposes it to everyone, so prefer one key per release or a pool).
+  - *Action only* — no stock; the goods are the product's actions (e.g. a licence key returned by your
+    webhook).
+- **Stock** — bundles without secrets: label, status, product. **Add** one bundle (paste or upload the
+  key, passphrase, files URL) or **Import** many from a JSON file
+  (`[{"label": "...", "key_asc": "...", "password": "...", "files_url": "..."}]`, all rows or none).
+  Disable/enable available items. An admin can **reveal** one item's secret (recorded in the audit log),
+  e.g. to answer a complaint. Delivered secrets are deleted after `retention.delivered_secret_days`
+  (default 14, Settings); metadata stays.
+- **Links** — create a link (product, validity, view limit, note). The full address is shown **once**:
+  copy it and send it to the buyer. Only a hash is stored, so a lost address cannot be shown again;
+  revoke it and create a new one. A pool bundle is reserved when the link is created; no stock = no
+  link. Statuses: active → claimed → delivered, or expired / revoked / failed. **Revoke** (active links)
+  returns the reserved bundle to stock; **Extend** sets a new expiry for active or delivered links.
+- **What the buyer sees** — `/d/<token>`: product name, instructions and a **Claim** button. Opening
+  the page (or a chat app fetching a preview) consumes nothing. After Claim the browser gets a cookie
+  for this link only; with it the buyer sees the passphrase, downloads the key and sees action results,
+  at most *view limit* times until the link expires. Anyone else opening the link sees only "already
+  claimed".
+- **Actions** — run after every delivery of a product, in order of *position*:
+  - *Webhook* — `POST` of JSON (`event`, `delivery_id`, `action_id`, product, note, time) to the
+    endpoint's base URL + *path*, signed with HMAC-SHA256 of `<timestamp>.<body>` using the endpoint's
+    secret: headers `X-Hub-Signature: sha256=<hex>`, `X-Hub-Timestamp` and `X-Hub-Delivery`
+    (`<link id>:<action id>`, the same on every retry: use it to ignore duplicates). Reply with 2xx;
+    5xx, 408 and 429 are retried, other errors and redirects are not. With *show result* on, a JSON
+    reply's `buyer_message` field (e.g. `{"buyer_message": "Licence: ABCD-1234"}`, up to 2000
+    characters) is shown to the buyer (stored encrypted); other replies are not shown.
+  - *Telegram message* — your bot sends *text* to *chat ID*; placeholders `{product}`, `{delivery_id}`,
+    `{note}`, `{claimed_at}`.
+  Actions run as jobs with up to 5 attempts. A failed action never undoes a delivery; it shows on the
+  overview, in Jobs and in the audit log.
+- **Endpoints** (integrations) — webhook targets (generic REST: base URL + HMAC secret) and your own
+  Telegram bots (Bot API token from @BotFather). Secrets are encrypted, write-only and shown only as
+  `••••1234`. **Test connection** checks the endpoint. Addresses in link-local / metadata ranges are
+  refused.
 - **Jobs** — every background task with status, attempts, parameters, result and a redacted error.
-  Manual jobs: integration test, bot sync, monitor check, database backup (admin). Failed jobs retry
-  after 10 s, 60 s and 300 s up to the job's limit. Configuration errors fail at once.
-- **Schedules** — run a manual job type every N minutes or once at a set time.
-- **Monitors** — HTTP check (URL + expected status) or integration test, every N seconds. After
-  *failure threshold* consecutive failures a critical alert opens. It resolves on the next success.
-- **Alerts** — open → acknowledged → resolved. New alerts are sent to enabled **notification channels**
-  (e-mail via SMTP, or a chat through your bot) at or above the channel's minimum severity.
-- **Usage & costs** — usage records (from jobs or entered by hand), costs by project and integration,
-  CSV/JSON export (spreadsheet formula injection is neutralised).
-- **Budgets** — monthly limit per project, integration or globally, evaluated hourly. One alert per
-  month when the threshold is crossed.
-- **Audit log** — append-only record of sign-ins, changes, jobs and exports (a database trigger blocks
-  edits and deletes). Secrets are never recorded.
-- **Settings & backups** — retention, default currency, configuration export (no secrets) and import
-  (adds new projects, resources and runbooks only), backup files.
+  Failed jobs retry with backoff up to the job's limit. Configuration errors fail at once.
+- **Schedules** — run a manual job type every N minutes or once at a set time. System jobs (link
+  expiry, secret purge, pruning) run without a schedule.
+- **Audit log** — append-only record of sign-ins, changes, link events (created, opened, claimed,
+  delivered, viewed, key downloaded, revoked, expired), action results, stock reveals and exports
+  (a database trigger blocks edits and deletes). Secrets are never recorded.
+- **Settings & backups** — retention (including delivered secrets), configuration export (no secrets),
+  backup files.
+
+Projects, resources, monitors, alerts, usage, budgets and runbooks from the Operations Hub are hidden
+from the navigation and will be removed (plan stage E).
 
 UI language: Polish or English (top bar, stored in a cookie). Theme: dark, light or system.
 
@@ -170,10 +216,14 @@ rewrite). The test suite runs every migration from an empty database.
 | Job *failed* | `/jobs/<id>`: error text (credentials are redacted) and attempts |
 | Monitor never runs | scheduler running? monitor enabled? interval ≥ 30 s |
 | "The form expired" | CSRF token missing/old: reload the page |
+| Creating a link says "out of stock" | the product is a pool bundle with no *available* item: add or enable stock; reserved items return when their links expire or are revoked |
+| Buyer sees "already claimed" | the link was claimed from another browser, the view limit is used up, or cookies are blocked; check the link's history, then reveal the item (admin) or create a new link |
+| Buyer pages answer 429 / 503 | rate limit hit (wait 5 minutes) / Redis unreachable |
+| Action failed | `/jobs/<id>` and the link's audit entries; the delivery itself stands |
 | 403 on a POST from a script | send `X-CSRFToken` and an `Origin`/`Referer` of the same host |
 
 Logs are JSON on stdout (`LOG_FORMAT=text` for development). Tokens, `key=value` secrets and bearer
-values are redacted.
+values are redacted; the gunicorn access log shows delivery links as `/d/<redacted>`.
 
 ## 9. History
 
@@ -184,3 +234,8 @@ to Telegram accounts, stored StringSessions and 2FA data, and sold access throug
 (`appdb_dump_*.sql`) is not part of the hub. The owner decides whether to keep it offline or delete it.
 Telegram sessions created by the old tool remain valid on Telegram's side until they are terminated
 from the account's own Telegram app (Settings → Devices).
+
+Plan v2 (December 2026) turned the hub into the Delivery Hub (ADR-009). Selling Telegram accounts
+(the 5SIM generator, session import and relaying login codes, plan stage D) stays out of scope: ADR-001
+remains in force. Migration `0002`'s archived `telegram_account` resources are not stock and cannot be
+sold.

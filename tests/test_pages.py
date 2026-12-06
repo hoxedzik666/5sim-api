@@ -107,4 +107,4 @@ def test_theme_and_language_cookies(app, admin):
 def test_error_pages(app, admin):
     assert admin.get("/projects/999").status_code == 404
     assert admin.get("/no-such-page").status_code == 404
-    assert "Operations Hub" in app.test_client().get("/no-such-page").get_data(as_text=True)
+    assert "Delivery Hub" in app.test_client().get("/no-such-page").get_data(as_text=True)

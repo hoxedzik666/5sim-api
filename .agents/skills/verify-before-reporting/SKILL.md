@@ -1,6 +1,6 @@
 ---
 name: verify-before-reporting
-description: Checklist to run before claiming Operations Hub work is done - git diff review, compile, ruff, mypy, pytest, app start, /healthz and /readyz, login page, affected pages in the browser with screenshots. Use at the end of every change.
+description: Checklist to run before claiming Delivery Hub work is done - git diff review, compile, ruff, mypy, pytest, app start, /healthz and /readyz, login page, affected pages in the browser with screenshots. Use at the end of every change.
 ---
 # Verify before reporting
 

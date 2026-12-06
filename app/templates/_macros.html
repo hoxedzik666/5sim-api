@@ -82,3 +82,25 @@
 {% for label, value in rows %}<dt>{{ label }}</dt><dd>{{ value if value not in (none, "") else "—" }}</dd>{% endfor %}
 </dl>
 {% endmacro %}
+
+{#- Copy-to-clipboard button; hidden until app.js runs (no-JS users select the text themselves).
+    Needs an element with id="copy-status" on the page for the screen-reader announcement. -#}
+{% macro copy_button(target, cls="btn") %}
+<button class="{{ cls }}" type="button" hidden data-requires-js data-copy="{{ target }}"
+        data-copied="{{ t('action.copied') }}" data-copy-error="{{ t('action.copy_manual') }}">{{ t("action.copy") }}</button>
+{% endmacro %}
+
+{#- Secret value with Show/Copy. Rendered readable; app.js masks it on load (progressive enhancement). -#}
+{% macro secret_field(id, label, value, help=None) %}
+<div class="secret-field" data-secret-field>
+  <label class="secret-field-label" for="{{ id }}">{{ label }}</label>
+  <div class="secret-field-row">
+    <input class="input mono secret-field-input" id="{{ id }}" type="text" value="{{ value }}" readonly
+           autocomplete="off" autocapitalize="off" spellcheck="false" data-secret-input{% if help %} aria-describedby="{{ id }}-help"{% endif %}>
+    <button class="btn" type="button" hidden data-requires-js data-secret-toggle aria-controls="{{ id }}"
+            data-label-show="{{ t('action.show') }}" data-label-hide="{{ t('action.hide') }}">{{ t("action.show") }}</button>
+    {{ copy_button("#" ~ id) }}
+  </div>
+  {% if help %}<div class="help" id="{{ id }}-help">{{ help }}</div>{% endif %}
+</div>
+{% endmacro %}

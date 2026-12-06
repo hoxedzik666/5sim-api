@@ -1,1 +1,69 @@
-<!doctype html><html lang="{{ lang() }}" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Cache-Control" content="no-store"><title>{{ product.buyer_title or product.name }}</title><link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}"></head><body><main class="public-page"><article class="public-card"><div class="brand brand-compact"><span class="brand-mark" aria-hidden="true">5S</span><span class="brand-name">5sim</span></div><h1>{{ product.buyer_title or product.name }}</h1>{% if product.buyer_instructions %}<div class="public-copy">{{ product.buyer_instructions }}</div>{% endif %}{% if content.get('payload', {}).get('key_asc') %}<a class="btn btn-primary" href="{{ url_for('public.key_download', token=token) }}">{{ t('public.download_key') }}</a><section class="public-secret"><h2>{{ t('public.password') }}</h2><code>{{ content.get('payload', {}).get('password', '') }}</code></section>{% if content.get('payload', {}).get('files_url') %}<p><a href="{{ content.get('payload', {}).get('files_url') }}" rel="noreferrer noopener">{{ t('public.download_files') }}</a></p>{% endif %}{% endif %}{% if content.get('phone') %}<section class="public-secret"><h2>{{ t('public.phone') }}</h2><code>{{ content.get('phone') }}</code></section><div class="public-secret"><h2>{{ t('public.login_code') }}</h2><code>{{ content.get('code') or t('public.waiting_code') }}</code></div>{% endif %}{% for result in content.get('results', []) %}<section class="public-secret"><h2>{{ t('public.result') }}</h2><pre>{{ result }}</pre></section>{% endfor %}<p class="muted">{{ t('public.views_left', n=views_left) }}</p></article></main></body></html>
+{% extends "public/_layout.html" %}
+{% import "_macros.html" as m %}
+{% set title = product.buyer_title or product.name %}
+{% set payload = content.get("payload") or {} %}
+{% set results = content.get("results") or [] %}
+{% block title %}{{ title }}{% endblock %}
+{% block card_class %} public-card-wide{% endblock %}
+{% block content %}
+<p class="public-kicker">{{ t("public.delivered_kicker") }}</p>
+<h1>{{ title }}</h1>
+
+{% if product.buyer_instructions %}
+<div class="public-copy preserve-lines">{{ product.buyer_instructions }}</div>
+{% endif %}
+
+{% if content.get("purged") %}
+<p class="flash flash-warning" role="status">{{ t("public.purged") }}</p>
+{% endif %}
+
+{% if payload.get("key_asc") %}
+<section class="public-section" aria-labelledby="bundle-heading">
+  <h2 id="bundle-heading">{{ t("public.bundle_title") }}</h2>
+  <div class="public-actions">
+    <a class="btn btn-primary btn-large" href="{{ url_for('public.key_download', token=token) }}" download>{{ t("public.download_key") }}</a>
+    {% if payload.get("files_url") %}
+    <a class="btn btn-large" href="{{ payload.get('files_url') }}" rel="noreferrer noopener">{{ t("public.download_files") }}</a>
+    {% endif %}
+  </div>
+  {% if payload.get("password") %}
+  {{ m.secret_field("public-password", t("public.password"), payload.get("password")) }}
+  {% endif %}
+</section>
+{% endif %}
+
+{% if progress.pending > 0 %}
+<section class="progress-note" role="status" aria-live="polite"
+         data-progress-poll="{{ url_for('public.status', token=token) }}"
+         data-progress-reload="{{ '1' if views_left > 0 else '0' }}"
+         data-progress-done="{{ t('public.progress_done') }}"
+         data-progress-stalled="{{ t('public.progress_stalled') }}">
+  <span class="progress-spinner" aria-hidden="true"></span>
+  <div>
+    <p class="progress-title" data-progress-text>{{ t("public.progress_pending", n=progress.pending) }}</p>
+    <p class="progress-hint">{{ t("public.progress_hint") }}</p>
+  </div>
+</section>
+{% elif progress.failed > 0 %}
+<p class="flash flash-warning" role="status">{{ t("public.progress_failed") }}</p>
+{% endif %}
+
+{% if results %}
+<section class="public-section" aria-labelledby="results-heading">
+  <h2 id="results-heading">{{ t("public.results_title") }}</h2>
+  {% for result in results %}
+  <div class="public-result">
+    <pre class="public-result-text" id="result-{{ loop.index }}">{{ result }}</pre>
+    {{ m.copy_button("#result-" ~ loop.index, "btn btn-sm") }}
+  </div>
+  {% endfor %}
+</section>
+{% elif not payload.get("key_asc") and progress.pending == 0 and not content.get("purged") %}
+<p class="muted">{{ t("public.nothing_to_show") }}</p>
+{% endif %}
+
+<p class="public-meta">
+  {% if views_left > 0 %}{{ t("public.views_left", n=views_left) }}{% else %}{{ t("public.last_view") }}{% endif %}
+  · {{ t("public.valid_until") }} {{ fmt_dt(link.expires_at) }}
+</p>
+{% endblock %}

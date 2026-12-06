@@ -1,0 +1,29 @@
+{#- Shared layout for the public buyer pages under /d/ (ADR-009).
+    No links to the panel and no session-dependent globals (current_user, NAV, open_alerts). -#}
+<!DOCTYPE html>
+<html lang="{{ lang() }}" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Cache-Control" content="no-store">
+  <title>{% block title %}{{ t("public.delivery") }}{% endblock %} · {{ t("public.brand") }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+  <link rel="icon" href="data:,">
+  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+</head>
+<body class="public-body">
+  <main class="public-page" id="main">
+    <article class="public-card{% block card_class %}{% endblock %}">
+      <div class="public-brand">
+        <span class="brand-mark" aria-hidden="true">5S</span>
+        <span class="brand-name">{{ t("public.brand") }}</span>
+      </div>
+      {% block content %}{% endblock %}
+    </article>
+  </main>
+  <span class="visually-hidden" id="copy-status" role="status" aria-live="polite"></span>
+</body>
+</html>

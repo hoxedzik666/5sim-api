@@ -1,0 +1,7 @@
+{
+  "name": "delivery-hub",
+  "version": "0.1.0",
+  "description": "Run the 5sim Delivery Hub day to day: stock, one-time delivery links and complaints, buyer instructions for PGP-protected files, and webhook receivers that verify the hub's signature.",
+  "author": { "name": "5sim-api owner" },
+  "keywords": ["delivery", "pgp", "webhook", "digital-goods"]
+}

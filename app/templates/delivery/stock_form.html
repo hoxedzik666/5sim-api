@@ -3,17 +3,27 @@
 {% block title %}{{ t("stock.new_title") }}{% endblock %}
 {% block content %}
 {% call m.page_head(t("stock.new_title"), t("stock.new_lead"), t("nav.stock"), url_for('ui.stock_list')) %}{% endcall %}
-<section class="panel"><div class="panel-body">
-  {{ m.form_error(errors) }}
-  <form method="post" enctype="multipart/form-data" class="form">
-    {{ m.csrf() }}
-    {{ m.select('product_id', t('field.product'), products, values.get('product_id'), errors, required=True) }}
-    {{ m.field('label', t('field.label'), values.get('label', ''), errors, required=True, help=t('stock.label_help')) }}
-    <div class="field"><label for="key_file">{{ t('stock.key_file') }}</label><input class="input" id="key_file" name="key_file" type="file" accept=".asc,.pgp,.txt"><div class="help">{{ t('stock.key_file_help') }}</div></div>
-    {{ m.field('key_asc', t('stock.key_text'), '', errors, type='textarea', help=t('stock.key_text_help')) }}
-    {{ m.field('password', t('stock.password'), '', errors, type='password', required=True, autocomplete='new-password') }}
-    {{ m.field('files_url', t('stock.files_url'), values.get('files_url', ''), errors, type='url', help=t('stock.files_url_help')) }}
-    <div class="page-actions"><button class="btn btn-primary" type="submit">{{ t('stock.save_item') }}</button><a class="btn" href="{{ url_for('ui.stock_list') }}">{{ t('action.cancel') }}</a></div>
-  </form>
-</div></section>
+
+<section class="panel">
+  <div class="panel-body">
+    {{ m.form_error(errors) }}
+    <form method="post" enctype="multipart/form-data" class="form">
+      {{ m.csrf() }}
+      {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, required=True) }}
+      {{ m.field("label", t("field.label"), values.get("label", ""), errors, required=True, help=t("stock.label_help")) }}
+      <div class="field">
+        <label for="key_file">{{ t("stock.key_file") }}</label>
+        <input class="input" id="key_file" name="key_file" type="file" accept=".asc,.pgp,.txt" aria-describedby="h-key_file">
+        <div class="help" id="h-key_file">{{ t("stock.key_file_help") }}</div>
+      </div>
+      {{ m.field("key_asc", t("stock.key_text"), "", errors, type="textarea", help=t("stock.key_text_help")) }}
+      {{ m.field("password", t("stock.password"), "", errors, type="password", required=True, autocomplete="new-password") }}
+      {{ m.field("files_url", t("stock.files_url"), values.get("files_url", ""), errors, type="url", help=t("stock.files_url_help")) }}
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit">{{ t("stock.save_item") }}</button>
+        <a class="btn" href="{{ url_for('ui.stock_list') }}">{{ t("action.cancel") }}</a>
+      </div>
+    </form>
+  </div>
+</section>
 {% endblock %}

@@ -1,4 +1,4 @@
-/* Operations Hub design tokens — primitive → semantic → component.
+/* Delivery Hub design tokens — primitive → semantic → component.
    Components reference only semantic/component tokens, never primitives or raw values. */
 
 /* ── 1. Primitive ─────────────────────────────────────────────────────────── */
@@ -207,4 +207,36 @@
 
   --badge-radius: var(--radius-full);
   --focus-ring: 0 0 0 3px var(--color-focus);
+
+  /* Delivery Hub components (ADR-009) */
+  --layout-public-card: 38rem;
+  --layout-public-card-wide: 46rem;
+  --layout-copy-row: 54rem;
+  --public-card-padding: clamp(var(--space-5), 6vw, var(--space-10));
+  --public-title-size: clamp(1.6rem, 5vw, 2.3rem);
+
+  --secret-field-bg: var(--color-surface-sunken);
+  --secret-field-border: var(--color-border-strong);
+  --secret-field-font-size: var(--text-base);
+
+  --onetime-border: var(--color-warning);
+  --onetime-warning-bg: var(--color-warning-soft);
+  --onetime-warning-text: var(--color-text);
+  --onetime-url-size: clamp(var(--text-sm), 1.6vw, var(--text-lg));
+  --onetime-url-height: 3rem;
+
+  --timeline-dot-size: 0.875rem;
+  --timeline-line: var(--color-border-strong);
+  --timeline-done: var(--color-success);
+  --timeline-current: var(--color-primary);
+  --timeline-pending: var(--color-text-subtle);
+  --timeline-ended: var(--color-warning);
+  --timeline-failed: var(--color-danger);
+
+  --progress-bg: var(--color-info-soft);
+  --progress-text: var(--color-text);
+  --progress-accent: var(--color-info);
+  --progress-done-bg: var(--color-success-soft);
+  --progress-done-accent: var(--color-success);
+  --progress-spinner-size: 1.125rem;
 }

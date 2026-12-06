@@ -1,20 +1,96 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
-{% block title %}{{ t('nav.stock') }}{% endblock %}
+{% block title %}{{ t("nav.stock") }}{% endblock %}
 {% block content %}
-{% call m.page_head(t('nav.stock'), t('stock.list_lead')) %}
-  {% if can('stock.write') %}<a class="btn btn-primary" href="{{ url_for('ui.stock_new') }}">{{ t('stock.add_item') }}</a>{% endif %}
+{% call m.page_head(t("nav.stock"), t("stock.list_lead")) %}
+  {% if can("stock.write") %}
+  <a class="btn btn-primary" href="{{ url_for('ui.stock_new', product_id=args.get('product_id')) if args.get('product_id') else url_for('ui.stock_new') }}">{{ t("stock.add_item") }}</a>
+  {% endif %}
 {% endcall %}
-<form method="get" class="filters" aria-label="{{ t('list.filters') }}">
-  <div class="field"><label for="product_id">{{ t('field.product') }}</label><select class="input" id="product_id" name="product_id"><option value="">{{ t('filter.all') }}</option>{% for value,label in products %}<option value="{{ value }}"{% if args.get('product_id') == value|string %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-  <div class="field"><label for="status">{{ t('field.status') }}</label><select class="input" id="status" name="status"><option value="">{{ t('filter.all') }}</option>{% for value in ['available','reserved','delivered','disabled','failed'] %}<option value="{{ value }}"{% if args.get('status') == value %} selected{% endif %}>{{ t('stock.status.' ~ value) }}</option>{% endfor %}</select></div>
-  <button class="btn" type="submit">{{ t('action.filter') }}</button>
+
+<form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}">
+  <div class="field">
+    <label for="product_id">{{ t("field.product") }}</label>
+    <select class="input" id="product_id" name="product_id" data-autosubmit>
+      <option value="">{{ t("filter.all") }}</option>
+      {% for value, label in products %}
+      <option value="{{ value }}"{% if args.get('product_id') == value | string %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="status">{{ t("field.status") }}</label>
+    <select class="input" id="status" name="status" data-autosubmit>
+      <option value="">{{ t("filter.all") }}</option>
+      {% for value in ["available", "reserved", "delivered", "disabled", "failed"] %}
+      <option value="{{ value }}"{% if args.get('status') == value %} selected{% endif %}>{{ t("stock.status." ~ value) }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <button class="btn" type="submit">{{ t("action.filter") }}</button>
+  {% if args | reject("equalto", "page") | list %}
+  <a class="btn btn-ghost" href="{{ url_for('ui.stock_list') }}">{{ t("action.clear") }}</a>
+  {% endif %}
 </form>
+
 <section class="panel">
-{% if items %}<div class="table-wrap"><table class="data"><thead><tr><th>{{ t('field.label') }}</th><th>{{ t('field.product') }}</th><th>{{ t('field.status') }}</th><th>{{ t('stock.secret_data') }}</th><th>{{ t('field.created_at') }}</th></tr></thead><tbody>
-{% for item in items %}<tr><td><a href="{{ url_for('ui.stock_detail', item_id=item.id) }}">{{ item.label }}</a></td><td>{{ item.product.name }}</td><td>{{ badge(item.status) }}</td><td>{{ t('stock.purged') if item.status == 'delivered' and not item.payload_enc else t('stock.stored') }}</td><td>{{ fmt_dt(item.created_at) }}</td></tr>{% endfor %}
-</tbody></table></div>{{ m.pagination(page,total,page_size) }}
-{% else %}{{ m.empty(t('stock.empty'), t('stock.empty_text'), url_for('ui.stock_new') if can('stock.write') else None, t('stock.add_item')) }}{% endif %}
+  {% if items %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th scope="col">{{ t("field.label") }}</th>
+          <th scope="col">{{ t("field.product") }}</th>
+          <th scope="col">{{ t("field.status") }}</th>
+          <th scope="col">{{ t("stock.secret_data") }}</th>
+          <th scope="col">{{ t("field.created_at") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td><a href="{{ url_for('ui.stock_detail', item_id=item.id) }}">{{ item.label }}</a></td>
+          <td>{{ item.product.name }}</td>
+          <td>{{ badge(item.status) }}</td>
+          <td>{{ t("stock.purged") if item.status == "delivered" and not item.payload_enc else t("stock.stored") }}</td>
+          <td>{{ fmt_dt(item.created_at) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {{ m.pagination(page, total, page_size) }}
+  {% elif args | reject("equalto", "page") | list %}
+  {{ m.empty(t("empty.filtered"), t("empty.filtered_text"), url_for('ui.stock_list'), t("action.clear")) }}
+  {% else %}
+  {{ m.empty(t("stock.empty"), t("stock.empty_text"), url_for('ui.stock_new') if can("stock.write") else None, t("stock.add_item")) }}
+  {% endif %}
 </section>
-{% if can('stock.write') %}<section class="panel"><div class="panel-head"><h2>{{ t('stock.import_title') }}</h2></div><div class="panel-body"><p class="muted">{{ t('stock.import_help') }}</p><pre class="json">{{ '[{"label":"v1.2 #1","key_asc":"-----BEGIN PGP PUBLIC KEY BLOCK----- ...","password":"example","files_url":"https://example.com/files.zip"}]' }}</pre><form method="post" action="{{ url_for('ui.stock_import') }}" enctype="multipart/form-data" class="filters">{{ m.csrf() }}<div class="field"><label for="import-product">{{ t('field.product') }}</label><select class="input" id="import-product" name="product_id" required><option value="">—</option>{% for value,label in products %}<option value="{{ value }}"{% if args.get('product_id') == value|string %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div><div class="field"><label for="import-file">{{ t('stock.import_file') }}</label><input class="input" id="import-file" type="file" name="file" accept="application/json,.json" required></div><button class="btn" type="submit">{{ t('stock.import_action') }}</button></form></div></section>{% endif %}
+
+{% if can("stock.write") %}
+<section class="panel" aria-labelledby="import-heading">
+  <div class="panel-head"><h2 id="import-heading">{{ t("stock.import_title") }}</h2></div>
+  <div class="panel-body">
+    <p class="muted">{{ t("stock.import_help") }}</p>
+    <pre class="json">{{ '[{"label":"v1.2 #1","key_asc":"-----BEGIN PGP PUBLIC KEY BLOCK----- ...","password":"example","files_url":"https://example.com/files.zip"}]' }}</pre>
+    <form method="post" action="{{ url_for('ui.stock_import') }}" enctype="multipart/form-data" class="filters stack">
+      {{ m.csrf() }}
+      <div class="field">
+        <label for="import-product">{{ t("field.product") }}</label>
+        <select class="input" id="import-product" name="product_id" required>
+          <option value="">—</option>
+          {% for value, label in products %}
+          <option value="{{ value }}"{% if args.get('product_id') == value | string %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="import-file">{{ t("stock.import_file") }}</label>
+        <input class="input" id="import-file" type="file" name="file" accept="application/json,.json" required>
+      </div>
+      <button class="btn" type="submit">{{ t("stock.import_action") }}</button>
+    </form>
+  </div>
+</section>
+{% endif %}
 {% endblock %}

@@ -1,6 +1,6 @@
 ---
 name: job-debug
-description: Root-cause diagnosis of Operations Hub background job problems - jobs stuck in queued or running, failures and retries, schedules, monitors or alerts that do not fire, worker or scheduler not running, notifications not sent. Use when a job, schedule, monitor check, alert notification, bot sync or backup misbehaves.
+description: Root-cause diagnosis of Delivery Hub background job problems - jobs stuck in queued or running, failures and retries, delivery actions (webhook, bot message), link expiry or secret purge that do not run, schedules, monitors or alerts that do not fire, worker or scheduler not running, notifications not sent. Use when a job, schedule, monitor check, alert notification, bot sync or backup misbehaves.
 ---
 # Job debugging
 

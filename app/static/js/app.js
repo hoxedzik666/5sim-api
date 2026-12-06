@@ -2,6 +2,9 @@
 (function () {
   "use strict";
 
+  // Controls that only work with JS (copy, show/hide) are rendered hidden: <button hidden data-requires-js>
+  document.querySelectorAll("[data-requires-js]").forEach(function (el) { el.hidden = false; });
+
   // Confirm destructive actions: <form data-confirm="message">
   document.addEventListener("submit", function (event) {
     var form = event.target;
@@ -71,6 +74,66 @@
   document.querySelectorAll("select[data-autosubmit]").forEach(function (sel) {
     sel.addEventListener("change", function () { sel.form && sel.form.submit(); });
   });
+
+  // Secret fields: rendered readable (no-JS fallback), masked here; the toggle shows/hides the value.
+  // <div data-secret-field><input data-secret-input> <button data-secret-toggle data-label-show data-label-hide>
+  document.querySelectorAll("[data-secret-field]").forEach(function (box) {
+    var input = box.querySelector("[data-secret-input]");
+    var toggle = box.querySelector("[data-secret-toggle]");
+    if (!input || !toggle) return;
+    var setMasked = function (masked) {
+      input.type = masked ? "password" : "text";
+      toggle.textContent = toggle.getAttribute(masked ? "data-label-show" : "data-label-hide") || toggle.textContent;
+      box.classList.toggle("is-masked", masked);
+    };
+    setMasked(true);
+    toggle.addEventListener("click", function () { setMasked(input.type === "password"); });
+  });
+
+  // Read-only inputs that select their content on focus: <input readonly data-select-on-focus>
+  document.querySelectorAll("[data-select-on-focus]").forEach(function (input) {
+    input.addEventListener("focus", function () { input.select(); });
+  });
+
+  // Buyer action progress: polls GET <data-progress-poll> while actions are pending, with backoff
+  // (per-link rate limit). When nothing is pending: reload once if a view is left, else show a note.
+  var progress = document.querySelector("[data-progress-poll]");
+  if (progress && window.fetch) {
+    var progressUrl = progress.getAttribute("data-progress-poll");
+    var progressText = progress.querySelector("[data-progress-text]");
+    var wait = 3000;
+    var polls = 0;
+    var finish = function (message, done) {
+      progress.classList.add(done ? "is-done" : "is-stalled");
+      if (progressText && message) progressText.textContent = message;
+    };
+    var schedule = function () {
+      polls += 1;
+      if (polls > 40) { finish(progress.getAttribute("data-progress-stalled"), false); return; }
+      window.setTimeout(check, wait);
+      wait = Math.min(Math.round(wait * 1.5), 30000);
+    };
+    var check = function () {
+      if (document.hidden) { schedule(); return; }
+      fetch(progressUrl, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })
+        .then(function (r) {
+          if (r.status === 403 || r.status === 404 || r.status === 410) return { stop: true };
+          return r.ok ? r.json() : null; // 429 / 503: keep backing off
+        })
+        .then(function (data) {
+          if (data && data.stop) { finish(progress.getAttribute("data-progress-stalled"), false); return; }
+          var pending = data && data.actions ? data.actions.pending : null;
+          if (pending === 0) {
+            if (progress.getAttribute("data-progress-reload") === "1") { window.location.reload(); return; }
+            finish(progress.getAttribute("data-progress-done"), true);
+            return;
+          }
+          schedule();
+        })
+        .catch(function () { wait = 30000; schedule(); });
+    };
+    schedule();
+  }
 
   // Product action form: show only the fields used by the selected action.
   var actionKind = document.getElementById("f-kind");

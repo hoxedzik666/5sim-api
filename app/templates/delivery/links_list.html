@@ -1,8 +1,75 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
-{% block title %}{{ t('nav.links') }}{% endblock %}
+{% block title %}{{ t("nav.links") }}{% endblock %}
 {% block content %}
-{% call m.page_head(t('nav.links'), t('links.list_lead')) %}{% if can('links.write') %}<a class="btn btn-primary" href="{{ url_for('ui.links_new') }}">{{ t('links.create') }}</a>{% endif %}{% endcall %}
-<form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}"><div class="field"><label for="q">{{ t('links.search') }}</label><input class="input" type="search" id="q" name="q" value="{{ args.get('q','') }}"></div><div class="field"><label for="product_id">{{ t('field.product') }}</label><select class="input" id="product_id" name="product_id"><option value="">{{ t('filter.all') }}</option>{% for value,label in products %}<option value="{{ value }}"{% if args.get('product_id') == value|string %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div><div class="field"><label for="status">{{ t('field.status') }}</label><select class="input" id="status" name="status"><option value="">{{ t('filter.all') }}</option>{% for value in ['active','claimed','delivered','failed','expired','revoked'] %}<option value="{{ value }}"{% if args.get('status') == value %} selected{% endif %}>{{ t('linkstatus.' ~ value) }}</option>{% endfor %}</select></div><button class="btn" type="submit">{{ t('action.filter') }}</button></form>
-<section class="panel">{% if items %}<div class="table-wrap"><table class="data"><thead><tr><th>{{ t('field.product') }}</th><th>{{ t('links.note') }}</th><th>{{ t('field.status') }}</th><th>{{ t('links.views') }}</th><th>{{ t('field.expires_at') }}</th><th>{{ t('field.created_at') }}</th></tr></thead><tbody>{% for link in items %}<tr><td><a href="{{ url_for('ui.link_detail', link_id=link.id) }}">{{ link.product.name }}</a></td><td>{{ link.note or '—' }}</td><td>{{ badge(link.status) }}</td><td>{{ link.views }} / {{ link.max_views }}</td><td>{{ fmt_dt(link.expires_at) }}</td><td>{{ fmt_dt(link.created_at) }}</td></tr>{% endfor %}</tbody></table></div>{{ m.pagination(page,total,page_size) }}{% else %}{{ m.empty(t('links.empty'), t('links.empty_text'), url_for('ui.links_new') if can('links.write') else None, t('links.create')) }}{% endif %}</section>
+{% call m.page_head(t("nav.links"), t("links.list_lead")) %}
+  {% if can("links.write") %}
+  <a class="btn btn-primary" href="{{ url_for('ui.links_new') }}">{{ t("links.create") }}</a>
+  {% endif %}
+{% endcall %}
+
+<form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}">
+  <div class="field">
+    <label for="q">{{ t("links.search") }}</label>
+    <input class="input" type="search" id="q" name="q" value="{{ args.get('q', '') }}">
+  </div>
+  <div class="field">
+    <label for="product_id">{{ t("field.product") }}</label>
+    <select class="input" id="product_id" name="product_id" data-autosubmit>
+      <option value="">{{ t("filter.all") }}</option>
+      {% for value, label in products %}
+      <option value="{{ value }}"{% if args.get('product_id') == value | string %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="status">{{ t("field.status") }}</label>
+    <select class="input" id="status" name="status" data-autosubmit>
+      <option value="">{{ t("filter.all") }}</option>
+      {% for value in ["active", "claimed", "delivered", "failed", "expired", "revoked"] %}
+      <option value="{{ value }}"{% if args.get('status') == value %} selected{% endif %}>{{ t("linkstatus." ~ value) }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <button class="btn" type="submit">{{ t("action.filter") }}</button>
+  {% if args | reject("equalto", "page") | list %}
+  <a class="btn btn-ghost" href="{{ url_for('ui.links_list') }}">{{ t("action.clear") }}</a>
+  {% endif %}
+</form>
+
+<section class="panel">
+  {% if items %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th scope="col">{{ t("field.product") }}</th>
+          <th scope="col">{{ t("links.note") }}</th>
+          <th scope="col">{{ t("field.status") }}</th>
+          <th scope="col" class="num">{{ t("links.views") }}</th>
+          <th scope="col">{{ t("field.expires_at") }}</th>
+          <th scope="col">{{ t("field.created_at") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for link in items %}
+        <tr>
+          <td><a href="{{ url_for('ui.link_detail', link_id=link.id) }}">{{ link.product.name }}</a></td>
+          <td>{{ link.note or "—" }}</td>
+          <td>{{ badge(link.status) }}</td>
+          <td class="num">{{ link.views }} / {{ link.max_views }}</td>
+          <td>{{ fmt_dt(link.expires_at) }}</td>
+          <td>{{ fmt_dt(link.created_at) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {{ m.pagination(page, total, page_size) }}
+  {% elif args | reject("equalto", "page") | list %}
+  {{ m.empty(t("empty.filtered"), t("empty.filtered_text"), url_for('ui.links_list'), t("action.clear")) }}
+  {% else %}
+  {{ m.empty(t("links.empty"), t("links.empty_text"), url_for('ui.links_new') if can("links.write") else None, t("links.create")) }}
+  {% endif %}
+</section>
 {% endblock %}

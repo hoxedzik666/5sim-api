@@ -35,19 +35,21 @@ def test_every_static_key_exists():
 def test_every_enum_and_field_is_translated(app):
     from app.common.crud import CrudSpec
     from app.jobs.core import HANDLERS
-    from app.modules import catalog, finance, integrations, operations, options
+    from app.modules import catalog, delivery, finance, integrations, operations, options
 
     en = _catalog("en")
     for prefix, values in (("status", options.STATUSES), ("kind", options.RESOURCE_KINDS), ("env", options.ENVIRONMENTS),
                            ("provider", options.PROVIDERS), ("auth", options.AUTH_TYPES), ("severity", options.SEVERITIES),
                            ("channelkind", options.CHANNEL_KINDS), ("monitorkind", options.MONITOR_KINDS),
                            ("scope", options.BUDGET_SCOPES), ("jobtype", list(HANDLERS)),
-                           ("status", operations.JOB_STATUSES)):
+                           ("status", operations.JOB_STATUSES), ("productkind", options.PRODUCT_KINDS),
+                           ("bundlemode", options.BUNDLE_MODES), ("actionkind", options.ACTION_KINDS),
+                           ("linkstatus", options.LINK_STATUSES), ("stock.status", options.STOCK_STATUSES)):
         for value in values:
             assert f"{prefix}.{value}" in en, f"{prefix}.{value}"
-    specs = list({v.name: v for m in (catalog, finance, integrations, operations)
+    specs = list({v.name: v for m in (catalog, finance, integrations, operations, delivery)
                   for v in vars(m).values() if isinstance(v, CrudSpec)}.values())
-    assert len(specs) == 9
+    assert len(specs) == 11  # + delivery: products, actions
     for spec in specs:
         for key in ("plural", "new", "edit", "empty"):
             assert f"entity.{spec.name}.{key}" in en

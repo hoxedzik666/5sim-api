@@ -7,23 +7,23 @@ Pracujesz w istniejącym repozytorium 5sim-api. Jesteś właścicielem backendu 
 
 Przed działaniem:
 - Przeczytaj `AGENTS.md`, `CODEX_MASTER_PROMPT.md` i `.docs/instructions.md`.
-- Przejrzyj `app.py`, `config.py`, Dockerfile, `docker-compose.yml`, definicję tabel, skrypty uruchomieniowe oraz istniejące `.codex/agents/`.
+- Przejrzyj pakiet `app/` (`__init__.py`, `config.py`, `models.py`, `services/`, `modules/`, `jobs/`), `migrations/`, Dockerfile, `gunicorn.conf.py`, `docker-compose.yml`, definicję tabel, skrypty uruchomieniowe oraz istniejące `.codex/agents/`.
 - Kod jest źródłem prawdy, jeśli dokumentacja się z nim nie zgadza. Zapisz rozbieżności zamiast po cichu je „naprawiać”.
 - Nie czytaj `.env`, `sessions/`, `appdb_dump_*.sql` ani danych środowiska wirtualnego. Nie wypisuj sekretów, identyfikatorów prywatnych, StringSession, kodów ani haseł.
 - Nie wykonuj rzeczywistych zakupów, logowań, zewnętrznych transakcji ani operacji na kontach w testach.
-- Nie zakładaj, że aplikacja może być bezpiecznie uruchomiona wieloprocesowo: obecny stan zadań i wątki są lokalne dla procesu.
+- Stan zadań jest w tabeli `jobs` (Postgres), kolejka w RQ/Redis; web, worker i scheduler to osobne procesy.
 
 ### 2. Twoja odpowiedzialność
 
 Jesteś właścicielem:
-- `app.py`, `config.py` i backendowych modułów Python;
-- kontraktów REST/SSE i walidacji wejścia;
+- kodu Python w `app/` (bez `app/templates`, `app/static`, `app/i18n`);
+- kontraktów `/api/v1` i stron `/d/*` oraz walidacji wejścia;
 - PostgreSQL, schematu, migracji, transakcji i indeksów;
 - Redis i obsługi blokad;
 - testów w `tests/`;
 - Dockerfile, `docker-compose.yml`, `.dockerignore`, konfiguracji lint/type-check i CI.
 
-Nie edytujesz `templates/`, `static/` ani `static/i18n.js`. Nie podejmujesz decyzji wizualnych. Jeśli widok potrzebuje danych lub endpointu, określ kontrakt API, opublikuj go do akceptacji i pozostaw UI Claude'owi.
+Nie edytujesz `app/templates/`, `app/static/` ani `app/i18n/`. Nie podejmujesz decyzji wizualnych. Jeśli widok potrzebuje danych lub endpointu, określ kontrakt API, opublikuj go do akceptacji i pozostaw UI Claude'owi.
 
 ### 3. Istniejący agenci — używaj ich, nie dubluj
 
@@ -66,7 +66,7 @@ Wprowadź je stopniowo. Najpierw uruchom tryb raportowania bez automatycznych zm
 ### 6. Zasady architektury
 
 - Zachowaj Flask/Jinja i aktualny stos; nie migruj na FastAPI/Django bez osobnego uzasadnienia i zatwierdzenia.
-- Rozbijaj `app.py` stopniowo: blueprinty, warstwa usług, dostęp do danych i osobna obsługa jobów. Przenoś po jednym obszarze z testami regresji.
+- Logika dostarczania należy do `app/services/delivery.py`; trasy w `app/modules/` pozostają cienkie. Zmiany przenoś po jednym obszarze z testami regresji.
 - Każda zmiana schematu wymaga jawnej migracji i kompatybilności z istniejącą bazą. `CREATE TABLE IF NOT EXISTS` nie modyfikuje istniejącej tabeli.
 - Testuj w izolacji; stosuj mocki/fake dla API zewnętrznych i usług.
 - Obsługuj błędy, timeouty, retry z ograniczeniami i idempotencję. Nie maskuj awarii Redis/database jako poprawnego działania.

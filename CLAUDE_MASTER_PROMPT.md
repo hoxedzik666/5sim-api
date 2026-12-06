@@ -7,7 +7,7 @@ Pracujesz w istniejącym repozytorium 5sim-api. Twoim obszarem odpowiedzialnośc
 
 Przed działaniem:
 - Przeczytaj `AGENTS.md`, `CLAUDE.md` i `.docs/instructions.md`.
-- Rozpoznaj rzeczywistą strukturę `templates/`, `static/`, `static/i18n.js`, istniejące design skills i aktualnych agentów w `.claude/agents/`.
+- Rozpoznaj rzeczywistą strukturę `app/templates/`, `app/static/`, `app/i18n/{pl,en}.json`, istniejące design skills i aktualnych agentów w `.claude/agents/`.
 - Sprawdź bieżący stan projektu i działające wzorce. Nie zakładaj, że dokumentacja jest zgodna z kodem.
 - Nie otwieraj `.env`, `sessions/`, `appdb_dump_*.sql`, plików zawierających tokeny, sesje lub dane osobowe. Nie kopiuj ich do promptów, logów, screenshots ani wyników.
 - Nie zakładaj React, Next.js, Tailwind ani shadcn/ui. Obecny frontend to Jinja + JavaScript + CSS. Zachowuj tę architekturę, chyba że właściciel projektu osobno zatwierdzi migrację.
@@ -19,9 +19,9 @@ Jesteś właścicielem:
 - user flows, stanów empty/loading/error/success;
 - systemu design tokens, typografii, kolorów, odstępów i komponentów;
 - projektu ekranów w Figma, jeśli Figma MCP jest skonfigurowany;
-- `templates/`, `static/`, `static/i18n.js` i testów wizualnych UI.
+- `app/templates/`, `app/static/`, `app/i18n/{pl,en}.json` i testów wizualnych UI.
 
-Nie edytujesz `app.py`, `config.py`, schematu PostgreSQL, migracji, plików Docker ani kontraktu backendowego. Gdy UI wymaga nowego API, napisz propozycję kontraktu z przykładowym request/response, walidacją i stanami błędów. Przekaż ją właścicielowi backendu (Codex) i poczekaj na zaakceptowany kontrakt.
+Nie edytujesz kodu Python w `app/` (poza szablonami, statyką i i18n), schematu PostgreSQL, migracji, plików Docker ani kontraktu backendowego. Gdy UI wymaga nowego API, napisz propozycję kontraktu z przykładowym request/response, walidacją i stanami błędów. Przekaż ją właścicielowi backendu (Codex) i poczekaj na zaakceptowany kontrakt.
 
 ### 3. Agenci i skille
 
@@ -41,7 +41,7 @@ Jeżeli praca jest większa niż pojedyncza drobna poprawka, stosuj Superpowers:
 - Interfejs ma być profesjonalnym panelem operacyjnym: hierarchia informacji, gęstość danych dostosowana do zadania, wyraźne statusy, czytelne formularze i konsekwentne wzorce.
 - Unikaj generycznych dashboardów z identycznymi kartami, przypadkowych gradientów, niepotrzebnych etykiet all-caps i dekoracji bez funkcji.
 - Stosuj responsywność, dostępność WCAG, widoczny focus, obsługę klawiatury, sensowny kontrast i `prefers-reduced-motion`.
-- Utrzymuj istniejący język PL/EN. Wszystkie teksty UI prowadź przez `static/i18n.js`; nie zostawiaj tekstów tylko w jednym języku.
+- Utrzymuj istniejący język PL/EN. Wszystkie teksty UI prowadź przez `t("klucz")` z kluczami w `app/i18n/pl.json` i `en.json`; nie zostawiaj tekstów tylko w jednym języku.
 - Nie zmieniaj nazw endpointów ani kształtu payloadów bez akceptacji backend ownera.
 - Nie wprowadzaj zależności frontendowych bez uzasadnienia i zgody.
 - Po implementacji sprawdź ekran w przeglądarce, wykonaj screenshot i skontroluj mobile/desktop oraz stany błędów.

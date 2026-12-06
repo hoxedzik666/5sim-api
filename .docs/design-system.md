@@ -1,0 +1,118 @@
+# 5sim · Delivery Hub — design system
+
+Source of truth: `app/static/css/tokens.css` (tokens) and `app/static/css/app.css` (components).
+Templates: `app/templates/base.html` (panel shell), `app/templates/_macros.html` (form and page
+macros), `app/templates/public/*` (buyer pages). Audited 2026-12-06 with the `design-system` skill
+(`validate-tokens.cjs`).
+
+## 1. Token architecture
+
+```
+Primitive (raw values)  →  Semantic (purpose, per theme)  →  Component (per component)
+--sea-700: #17675f         --color-primary-bg: var(--sea-700)   --button-primary-bg: var(--color-primary-bg)
+```
+
+Rule: components use semantic or component tokens only, never primitives or raw values. Themes
+switch by `data-theme` on `<html>`: `dark` (default), `light`, `auto` (follows the OS).
+
+### Primitive
+
+| Group | Tokens |
+|---|---|
+| Neutral | `--gray-0 … --gray-950` (13 steps) |
+| Brand (sea green) | `--sea-300 … --sea-700` |
+| Status | `--green-*`, `--amber-*`, `--red-*`, `--blue-*` (300 / 500 / 700) |
+| Space | `--space-1` 0.25rem → `--space-12` 3rem (4 px grid) |
+| Radius | `--radius-sm` 6px, `--radius-md` 9px, `--radius-lg` 12px, `--radius-full` |
+| Type | `--font-sans` (Inter, system), `--font-mono`; `--text-xs` 12px → `--text-2xl` 28px; leading tight 1.25 / normal 1.55; weights 400–700 |
+| Motion | `--duration-fast` 120ms, `--duration-base` 180ms, `--ease-standard` |
+
+### Semantic (defined for dark and light)
+
+| Purpose | Tokens |
+|---|---|
+| Surfaces | `--color-bg`, `--color-surface`, `--color-surface-raised`, `--color-surface-sunken` |
+| Lines | `--color-border`, `--color-border-strong` |
+| Text | `--color-text`, `--color-text-muted`, `--color-text-subtle` |
+| Brand | `--color-primary`, `--color-primary-strong`, `--color-primary-bg(-hover)`, `--color-on-primary`, `--color-primary-soft`, `--color-focus` |
+| Status | `--color-{success,warning,danger,info}` + `-soft` backgrounds, `--color-danger-bg`, `--color-neutral-soft` |
+| Elevation | `--shadow-sm`, `--shadow-md` |
+
+### Component
+
+| Component | Tokens |
+|---|---|
+| Shell | `--shell-sidebar-width`, `--shell-sidebar-bg`, `--shell-topbar-height`, `--nav-item-color`, `--nav-item-active-bg`, `--nav-item-active-color` |
+| Button | `--button-height`, `--button-radius`, `--button-primary-bg(-hover)`, `--button-primary-text`, `--button-secondary-bg`, `--button-secondary-border`, `--button-danger-bg` |
+| Input | `--input-height`, `--input-bg`, `--input-border`, `--input-border-focus`, `--input-radius` |
+| Card / panel | `--card-bg`, `--card-border`, `--card-radius`, `--card-padding` |
+| Table | `--table-header-color`, `--table-row-border`, `--table-row-hover` |
+| Badge, focus | `--badge-radius`, `--focus-ring` |
+
+## 2. Components
+
+| Component | Classes / macro | Notes |
+|---|---|---|
+| App shell | `.shell`, `.sidebar`, `.topbar`, `.main`, `.content`, `.mobile-nav`, `.skip-link` | sidebar from `NAV` in `app/common/ui_helpers.py`; below 960px the sidebar becomes a `<details>` menu |
+| Page header | `page_head(title, subtitle, crumb)` → `.page-head`, `.breadcrumb`, `.page-actions` | one `h1` per page |
+| Button | `.btn` + `.btn-primary` / `.btn-danger` / `.btn-ghost`, sizes `.btn-sm`, `.btn-large`; `post_button(action, label, confirm)` | POST actions are forms with CSRF; `confirm` adds a native confirm dialog via `app.js` |
+| Form | `field()`, `select()`, `checkbox()`, `form_error()` → `.form`, `.field`, `.input`, `.check`, `.form-actions` | errors are i18n keys under the field; `aria-describedby` links help and error |
+| Panel / card | `.panel`, `.panel-head`, `.panel-body` | |
+| Stats | `.stats`, `.stat`, `.stat-label`, `.stat-value`, `.stat-note` | overview stock per product |
+| Table | `.table-wrap`, `.data`, `.nowrap`, `pagination()` | horizontal scroll wrapper on small screens |
+| Badge | `.badge` + `-success` / `-warning` / `-danger` / `-info`; helper `badge(status)` | link and stock statuses map to these |
+| Key–value | `kv(rows)` → `.kv` | detail pages |
+| Flash | `.flash` + `-success` / `-error` / `-info` | messages are i18n keys |
+| Empty state | `empty(title, text, action)` → `.empty` | every list has one |
+| Secret display | `.secret-box` (panel, one-time link and reveal), `.copy-row` (input + copy button) | `user-select: all`, monospace |
+| Buyer page | `.public-page`, `.public-card`, `.public-kicker`, `.public-copy`, `.public-secret` | standalone, no panel shell or links |
+| Auth | `.auth`, `.auth-card`, `.auth-tools`, `.qr`, `.code-input`, `.steps` | login, TOTP setup |
+| Utilities | `.muted`, `.subtle`, `.visually-hidden`, `.preserve-lines`, `.prose`, `.grid-2`, `.grid-3`, `.spinner` | |
+
+### State spec
+
+| Property | Default | Hover | Focus-visible | Disabled |
+|---|---|---|---|---|
+| Primary button bg | `--button-primary-bg` | `--button-primary-bg-hover` | `--focus-ring` | reduced opacity, no pointer |
+| Secondary button | `--button-secondary-bg` + border | `--table-row-hover` tint | `--focus-ring` | same |
+| Input border | `--input-border` | — | `--input-border-focus` + `--focus-ring` | — |
+| Nav link | `--nav-item-color` | `--color-text` | `--focus-ring` | — |
+| Nav link (current) | `--nav-item-active-bg`, `aria-current="page"` | — | — | — |
+
+### Status → badge
+
+Mapping in `app/common/ui_helpers.py` (`badge_class`):
+
+| Badge | Link statuses | Stock statuses |
+|---|---|---|
+| success | `active`, `delivered` | `available`, `delivered` |
+| info | `claimed` | `reserved` |
+| warning | `expired`, `revoked` | `disabled` |
+| danger | `failed` | `failed` |
+
+## 3. Buyer pages
+
+`landing` (title, instructions, **Claim**), `content` (key download, passphrase, files link, action
+results, views left), `claimed` ("already claimed" + date), `unavailable` (missing, expired, revoked,
+rate limited, busy). Fixed light theme, one centred card, full-width primary button, no external
+fonts or scripts, PL/EN from the same catalogue.
+
+## 4. Audit findings and gaps
+
+| # | Finding | Fix |
+|---|---|---|
+| G1 | 24 hardcoded sizes in `app.css` (e.g. `.auth-card` 26rem, `.qr` 13rem, `.copy-row` 54rem, `.public-card h1` clamp, breakpoints 960px / 520px) | add `--layout-*` component tokens (auth card, QR, content width) and document breakpoints as constants (CSS variables do not work in media queries) |
+| G2 | The light semantic block is duplicated inside `@media (prefers-color-scheme: light) [data-theme="auto"]` | keep one source: generate both from `design-tokens.json` with `generate-tokens.cjs`, or accept and note "edit both" |
+| G3 | Buyer content page shows the passphrase as plain text | plan §2: hidden by default with **Show** and **Copy** buttons (`app.js`, no inline script) |
+| G4 | `public/content.html` still has a phone / login-code section from plan stage D | remove (stage D is out of scope) |
+| G5 | Buyer pages are always light (`data-theme="light"`) | use `auto` so the OS theme applies; both themes already meet contrast |
+| G6 | No action-progress polling on the buyer page (`/d/<token>/status` exists) | small `app.js` poller while `actions.pending > 0`, then reload once |
+| G7 | `--font-sans` names Inter, which is not bundled | intended: falls back to the system font; keep it that way (no external font requests on buyer pages) |
+
+## 5. Rules for new UI
+
+1. Only `var(--…)` semantic/component tokens in components; new raw values go into `tokens.css` first.
+2. New text goes through `t("key")` in both `pl.json` and `en.json`.
+3. No inline `<script>` or `style` attributes (CSP); behaviour lives in `app/static/js/app.js`.
+4. Every list has an empty state; every form shows field errors; every destructive action confirms.
+5. Check both themes and a 360px-wide screen before reporting.

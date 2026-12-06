@@ -1,1 +1,8 @@
-<!doctype html><html lang="{{ lang() }}" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Cache-Control" content="no-store"><title>{{ t('public.already_claimed') }}</title><link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}"></head><body><main class="public-page"><article class="public-card"><h1>{{ t('public.already_claimed') }}</h1><p>{{ t('public.no_claim_access') }}</p></article></main></body></html>
+{% extends "public/_layout.html" %}
+{% block title %}{{ t("public.already_claimed") }}{% endblock %}
+{% block content %}
+<p class="public-kicker">{{ product.buyer_title or product.name }}</p>
+<h1>{{ t("public.already_claimed") }}</h1>
+<p>{{ t("public.no_claim_access") }}</p>
+<p class="public-note">{{ t("public.claimed_hint") }}</p>
+{% endblock %}

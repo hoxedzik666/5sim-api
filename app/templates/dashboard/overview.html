@@ -1,11 +1,162 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
-{% block title %}{{ t('overview.title') }}{% endblock %}
+{% block title %}{{ t("overview.title") }}{% endblock %}
 {% block content %}
-{% call m.page_head(t('overview.title'), t('overview.lead')) %}{% if can_create_link %}<a class="btn btn-primary" href="{{ url_for('ui.links_new') }}">{{ t('links.create') }}</a>{% endif %}{% if can('products.write') %}<a class="btn" href="{{ url_for('ui.products_new') }}">{{ t('product.add') }}</a>{% endif %}{% endcall %}
-<section class="panel"><div class="panel-head"><h2>{{ t('dashboard.stock_title') }}</h2><a class="btn btn-sm" href="{{ url_for('ui.stock_list') }}">{{ t('action.view_all') }}</a></div>
-{% if products %}<div class="table-wrap"><table class="data"><thead><tr><th>{{ t('field.product') }}</th><th>{{ t('field.kind') }}</th><th>{{ t('stock.status.available') }}</th><th>{{ t('stock.status.reserved') }}</th><th>{{ t('stock.status.delivered') }}</th><th></th></tr></thead><tbody>{% for row in products %}<tr><td><a href="{{ url_for('ui.products_detail', obj_id=row.product.id) }}">{{ row.product.name }}</a></td><td>{{ t('productkind.' ~ row.product.kind) }}</td>{% if row.stock %}<td>{{ row.stock.available }}</td><td>{{ row.stock.reserved }}</td><td>{{ row.stock.delivered }}</td>{% else %}<td colspan="3" class="muted">{{ t('dashboard.no_stock_product') }}</td>{% endif %}<td>{% if can_create_link %}<a class="btn btn-sm" href="{{ url_for('ui.links_new', product_id=row.product.id) }}">{{ t('links.create') }}</a>{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% else %}{{ m.empty(t('dashboard.no_products'), t('dashboard.no_products_text'), url_for('ui.products_new') if can('products.write') else None, t('product.add')) }}{% endif %}</section>
-<div class="grid-2 stack"><section class="panel"><div class="panel-head"><h2>{{ t('dashboard.recent_links') }}</h2><a class="btn btn-sm" href="{{ url_for('ui.links_list') }}">{{ t('action.view_all') }}</a></div>{% if recent_links %}<ul class="list">{% for link in recent_links %}<li><span><a href="{{ url_for('ui.link_detail', link_id=link.id) }}">{{ link.product.name }}{% if link.note %} · {{ link.note }}{% endif %}</a></span>{{ badge(link.status) }}</li>{% endfor %}</ul>{% else %}{{ m.empty(t('links.empty'), t('links.empty_text'), url_for('ui.links_new') if can_create_link else None, t('links.create')) }}{% endif %}</section>
-<section class="panel"><div class="panel-head"><h2>{{ t('dashboard.action_errors') }}</h2><a class="btn btn-sm" href="{{ url_for('ui.jobs_list', type='delivery.action', status='failed') }}">{{ t('action.view_all') }}</a></div>{% if failed_actions %}<ul class="list">{% for job in failed_actions %}<li><a href="{{ url_for('ui.job_detail', job_id=job.id) }}">#{{ job.id }} · {{ job.error or t('status.failed') }}</a>{{ fmt_dt(job.queued_at) }}</li>{% endfor %}</ul>{% else %}{{ m.empty(t('dashboard.no_action_errors'), t('dashboard.no_action_errors_text')) }}{% endif %}</section></div>
-<section class="panel"><div class="panel-head"><h2>{{ t('overview.activity') }}</h2><a class="btn btn-sm" href="{{ url_for('ui.audit_list') }}">{{ t('action.view_all') }}</a></div>{% if activity %}<ul class="list">{% for event in activity %}<li><span><code>{{ event.action }}</code> <span class="subtle">{{ event.actor_label }}</span></span>{{ fmt_dt(event.created_at) }}</li>{% endfor %}</ul>{% else %}{{ m.empty(t('empty.activity')) }}{% endif %}</section>
+{% call m.page_head(t("overview.title"), t("overview.lead")) %}
+  {% if can_create_link %}
+  <a class="btn btn-primary" href="{{ url_for('ui.links_new') }}">{{ t("links.create") }}</a>
+  {% endif %}
+  {% if can("products.write") %}
+  <a class="btn" href="{{ url_for('ui.products_new') }}">{{ t("product.add") }}</a>
+  {% endif %}
+{% endcall %}
+
+{#- Totals over active bundle products (products[].stock is None for action-only products). -#}
+{% set bundle_rows = products | selectattr("stock") | list %}
+{% set out_of_stock = bundle_rows | selectattr("stock.available", "equalto", 0) | list | length %}
+{% set failed_count = failed_actions | length %}
+<section class="stats" role="list" aria-label="{{ t('dashboard.summary') }}">
+  <div class="stat{% if out_of_stock %} is-alert{% endif %}" role="listitem">
+    <div class="stat-label">{{ t("dashboard.stat_available") }}</div>
+    <div class="stat-value"><a href="{{ url_for('ui.stock_list', status='available') }}">{{ bundle_rows | sum(attribute="stock.available") }}</a></div>
+    <div class="stat-note">{% if out_of_stock %}{{ t("dashboard.products_out_of_stock", n=out_of_stock) }}{% else %}{{ t("dashboard.active_bundle_products", n=bundle_rows | length) }}{% endif %}</div>
+  </div>
+  <div class="stat" role="listitem">
+    <div class="stat-label">{{ t("dashboard.stat_reserved") }}</div>
+    <div class="stat-value"><a href="{{ url_for('ui.stock_list', status='reserved') }}">{{ bundle_rows | sum(attribute="stock.reserved") }}</a></div>
+    <div class="stat-note">{{ t("dashboard.reserved_note") }}</div>
+  </div>
+  <div class="stat" role="listitem">
+    <div class="stat-label">{{ t("dashboard.stat_delivered") }}</div>
+    <div class="stat-value"><a href="{{ url_for('ui.stock_list', status='delivered') }}">{{ bundle_rows | sum(attribute="stock.delivered") }}</a></div>
+    <div class="stat-note">{{ t("dashboard.delivered_note") }}</div>
+  </div>
+  <div class="stat" role="listitem">
+    <div class="stat-label">{{ t("dashboard.stat_recent_links") }}</div>
+    <div class="stat-value"><a href="{{ url_for('ui.links_list') }}">{{ recent_links | length }}</a></div>
+    <div class="stat-note">
+      {% for status in ["active", "claimed", "delivered", "failed", "expired", "revoked"] %}
+      {% set n = recent_links | selectattr("status", "equalto", status) | list | length %}
+      {% if n %}<span class="nowrap">{{ t("linkstatus." ~ status) }}: {{ n }}</span>{% endif %}
+      {% endfor %}
+      {% if not recent_links %}{{ t("links.empty") }}{% endif %}
+    </div>
+  </div>
+  <div class="stat{% if failed_count %} is-alert{% endif %}" role="listitem">
+    <div class="stat-label">{{ t("dashboard.stat_failed_actions") }}</div>
+    <div class="stat-value"><a href="{{ url_for('ui.jobs_list', type='delivery.action', status='failed') }}">{{ failed_count }}{% if failed_count >= 8 %}+{% endif %}</a></div>
+    <div class="stat-note">{{ t("dashboard.failed_actions_note") if failed_count else t("dashboard.no_action_errors") }}</div>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="stock-heading">
+  <div class="panel-head">
+    <h2 id="stock-heading">{{ t("dashboard.stock_title") }}</h2>
+    <a class="btn btn-sm" href="{{ url_for('ui.stock_list') }}">{{ t("action.view_all") }}</a>
+  </div>
+  {% if products %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th scope="col">{{ t("field.product") }}</th>
+          <th scope="col">{{ t("field.kind") }}</th>
+          <th scope="col" class="num">{{ t("stock.status.available") }}</th>
+          <th scope="col" class="num">{{ t("stock.status.reserved") }}</th>
+          <th scope="col" class="num">{{ t("stock.status.delivered") }}</th>
+          <th scope="col"><span class="visually-hidden">{{ t("field.actions") }}</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in products %}
+        <tr>
+          <td>
+            <a href="{{ url_for('ui.products_detail', obj_id=row.product.id) }}">{{ row.product.name }}</a>
+            {% if row.stock and row.stock.available == 0 %}
+            <span class="badge badge-warning">{{ t("dashboard.out_of_stock") }}</span>
+            {% endif %}
+          </td>
+          <td>{{ t("productkind." ~ row.product.kind) }}</td>
+          {% if row.stock %}
+          <td class="num">{{ row.stock.available }}</td>
+          <td class="num">{{ row.stock.reserved }}</td>
+          <td class="num">{{ row.stock.delivered }}</td>
+          {% else %}
+          <td colspan="3" class="muted">{{ t("dashboard.no_stock_product") }}</td>
+          {% endif %}
+          <td class="nowrap">
+            {% if row.stock and row.stock.available == 0 %}
+              {% if can("stock.write") %}<a class="btn btn-sm" href="{{ url_for('ui.stock_new', product_id=row.product.id) }}">{{ t("stock.add_item") }}</a>{% endif %}
+            {% elif can_create_link %}
+            <a class="btn btn-sm" href="{{ url_for('ui.links_new', product_id=row.product.id) }}">{{ t("links.create") }}</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  {{ m.empty(t("dashboard.no_products"), t("dashboard.no_products_text"), url_for('ui.products_new') if can("products.write") else None, t("product.add")) }}
+  {% endif %}
+</section>
+
+<div class="grid-2 stack">
+  <section class="panel" aria-labelledby="recent-links-heading">
+    <div class="panel-head">
+      <h2 id="recent-links-heading">{{ t("dashboard.recent_links") }}</h2>
+      <a class="btn btn-sm" href="{{ url_for('ui.links_list') }}">{{ t("action.view_all") }}</a>
+    </div>
+    {% if recent_links %}
+    <ul class="list">
+      {% for link in recent_links %}
+      <li>
+        <span><a href="{{ url_for('ui.link_detail', link_id=link.id) }}">{{ link.product.name }}{% if link.note %} · {{ link.note }}{% endif %}</a></span>
+        {{ badge(link.status) }}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    {{ m.empty(t("links.empty"), t("links.empty_text"), url_for('ui.links_new') if can_create_link else None, t("links.create")) }}
+    {% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="action-errors-heading">
+    <div class="panel-head">
+      <h2 id="action-errors-heading">{{ t("dashboard.action_errors") }}</h2>
+      <a class="btn btn-sm" href="{{ url_for('ui.jobs_list', type='delivery.action', status='failed') }}">{{ t("action.view_all") }}</a>
+    </div>
+    {% if failed_actions %}
+    <ul class="list">
+      {% for job in failed_actions %}
+      <li>
+        <a href="{{ url_for('ui.job_detail', job_id=job.id) }}">#{{ job.id }} · {{ job.error or t("status.failed") }}</a>
+        {{ fmt_dt(job.queued_at) }}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    {{ m.empty(t("dashboard.no_action_errors"), t("dashboard.no_action_errors_text")) }}
+    {% endif %}
+  </section>
+</div>
+
+<section class="panel" aria-labelledby="activity-heading">
+  <div class="panel-head">
+    <h2 id="activity-heading">{{ t("overview.activity") }}</h2>
+    <a class="btn btn-sm" href="{{ url_for('ui.audit_list') }}">{{ t("action.view_all") }}</a>
+  </div>
+  {% if activity %}
+  <ul class="list">
+    {% for event in activity %}
+    <li>
+      <span><code>{{ event.action }}</code> <span class="subtle">{{ event.actor_label }}</span></span>
+      {{ fmt_dt(event.created_at) }}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  {{ m.empty(t("empty.activity")) }}
+  {% endif %}
+</section>
 {% endblock %}

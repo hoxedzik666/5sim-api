@@ -1,4 +1,4 @@
-# Operations Hub image: gunicorn web, RQ worker and scheduler all run from this image.
+# Delivery Hub image: gunicorn web, RQ worker and scheduler all run from this image.
 FROM python:3.13-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
@@ -26,7 +26,7 @@ RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin hub \
  && mkdir -p /app/backups && chown hub:hub /app/backups && chmod 700 /app/backups
 COPY --chown=hub:hub app ./app
 COPY --chown=hub:hub migrations ./migrations
-COPY --chown=hub:hub wsgi.py ./
+COPY --chown=hub:hub wsgi.py gunicorn.conf.py ./
 
 USER hub
 # Gunicorn trusts X-Forwarded-Proto only from these addresses. The app itself honours X-Forwarded-*
@@ -35,5 +35,5 @@ ENV FLASK_APP=wsgi BACKUP_DIR=/app/backups FORWARDED_ALLOW_IPS=127.0.0.1
 EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "3", "--threads", "2", "--timeout", "60", \
-     "--access-logfile", "-", "wsgi:app"]
+# Bind, workers and the access log (with delivery tokens redacted) are set in gunicorn.conf.py.
+CMD ["gunicorn", "--config", "gunicorn.conf.py", "wsgi:app"]

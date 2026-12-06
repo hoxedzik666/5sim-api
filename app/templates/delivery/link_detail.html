@@ -2,8 +2,125 @@
 {% import "_macros.html" as m %}
 {% block title %}{{ link.product.name }} · #{{ link.id }}{% endblock %}
 {% block content %}
-{% call m.page_head(link.product.name, link.note or t('links.detail_subtitle'), t('nav.links'), url_for('ui.links_list')) %}{% if link.status == 'active' and can('links.write') %}{{ m.post_button(url_for('ui.link_revoke', link_id=link.id), t('links.revoke'), 'btn btn-danger', t('links.confirm_revoke')) }}{% endif %}{% endcall %}
-<section class="panel"><div class="panel-head"><h2>{{ t('section.details') }}</h2>{{ badge(link.status) }}</div><div class="panel-body"><dl class="kv"><dt>{{ t('field.product') }}</dt><dd>{{ link.product.name }}</dd><dt>{{ t('links.note') }}</dt><dd>{{ link.note or '—' }}</dd><dt>{{ t('links.views') }}</dt><dd>{{ link.views }} / {{ link.max_views }}</dd><dt>{{ t('field.created_at') }}</dt><dd>{{ fmt_dt(link.created_at) }}</dd><dt>{{ t('field.expires_at') }}</dt><dd>{{ fmt_dt(link.expires_at) }}</dd><dt>{{ t('links.claimed_at') }}</dt><dd>{{ fmt_dt(link.claimed_at) if link.claimed_at else '—' }}</dd><dt>{{ t('links.delivered_at') }}</dt><dd>{{ fmt_dt(link.delivered_at) if link.delivered_at else '—' }}</dd><dt>{{ t('links.actions') }}</dt><dd><span class="tag">{{ t('status.queued') }}: {{ progress.pending }}</span> <span class="tag">{{ t('status.succeeded') }}: {{ progress.done }}</span> <span class="tag">{{ t('status.failed') }}: {{ progress.failed }}</span></dd></dl></div></section>
-{% if can('links.write') and link.status in ('active','claimed') %}<section class="panel"><div class="panel-head"><h2>{{ t('links.manage_expiry') }}</h2></div><div class="panel-body"><form method="post" action="{{ url_for('ui.link_extend', link_id=link.id) }}" class="page-actions">{{ m.csrf() }}<label for="hours">{{ t('links.extend_hours') }}</label><input class="input compact-input" type="number" id="hours" name="hours" min="1" max="2160" required><button class="btn" type="submit">{{ t('links.extend') }}</button></form></div></section>{% endif %}
-{% if jobs %}<section class="panel"><div class="panel-head"><h2>{{ t('links.action_jobs') }}</h2></div><div class="table-wrap"><table class="data"><thead><tr><th>{{ t('field.id') }}</th><th>{{ t('field.status') }}</th><th>{{ t('field.created_at') }}</th></tr></thead><tbody>{% for job in jobs %}<tr><td><a href="{{ url_for('ui.job_detail', job_id=job.id) }}">#{{ job.id }}</a></td><td>{{ badge(job.status) }}</td><td>{{ fmt_dt(job.queued_at) }}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
+{% call m.page_head(link.product.name, link.note or t("links.detail_subtitle"), t("nav.links"), url_for('ui.links_list')) %}
+  {% if link.status == "active" and can("links.write") %}
+  {{ m.post_button(url_for('ui.link_revoke', link_id=link.id), t("links.revoke"), "btn btn-danger", t("links.confirm_revoke")) }}
+  {% endif %}
+{% endcall %}
+
+{#- Status timeline: created → claimed → delivered, or a terminal expired / revoked / failed step. -#}
+{% set ended = link.status in ("expired", "revoked", "failed") %}
+<section class="panel" aria-labelledby="timeline-heading">
+  <div class="panel-head">
+    <h2 id="timeline-heading">{{ t("links.timeline") }}</h2>
+    {{ badge(link.status) }}
+  </div>
+  <div class="panel-body">
+    <ol class="timeline">
+      <li class="timeline-step is-done">
+        <span class="timeline-label">{{ t("links.step.created") }}</span>
+        <span class="timeline-time">{{ fmt_dt(link.created_at) }}</span>
+      </li>
+      {% if link.claimed_at or not ended %}
+      <li class="timeline-step {{ 'is-done' if link.claimed_at else ('is-current' if link.status == 'active' else 'is-pending') }}">
+        <span class="timeline-label">{{ t("links.step.claimed") }}</span>
+        <span class="timeline-time">{% if link.claimed_at %}{{ fmt_dt(link.claimed_at) }}{% else %}{{ t("links.step.waiting") }}{% endif %}</span>
+      </li>
+      {% endif %}
+      {% if link.delivered_at or not ended %}
+      <li class="timeline-step {{ 'is-done' if link.delivered_at else ('is-current' if link.status == 'claimed' else 'is-pending') }}">
+        <span class="timeline-label">{{ t("links.step.delivered") }}</span>
+        <span class="timeline-time">{% if link.delivered_at %}{{ fmt_dt(link.delivered_at) }}{% else %}{{ t("links.step.waiting") }}{% endif %}</span>
+      </li>
+      {% endif %}
+      {% if ended %}
+      <li class="timeline-step {{ 'is-failed' if link.status == 'failed' else 'is-ended' }}">
+        <span class="timeline-label">{{ t("links.step." ~ link.status) }}</span>
+        <span class="timeline-time">{% if link.status == "expired" %}{{ fmt_dt(link.expires_at) }}{% else %}{{ t("links.step.no_time") }}{% endif %}</span>
+      </li>
+      {% elif link.status in ("active", "delivered") %}
+      <li class="timeline-step is-pending">
+        <span class="timeline-label">{{ t("links.step.expires") }}</span>
+        <span class="timeline-time">{{ fmt_dt(link.expires_at) }}</span>
+      </li>
+      {% endif %}
+    </ol>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>{{ t("section.details") }}</h2></div>
+  <div class="panel-body">
+    <dl class="kv">
+      <dt>{{ t("field.product") }}</dt>
+      <dd><a href="{{ url_for('ui.products_detail', obj_id=link.product_id) }}">{{ link.product.name }}</a></dd>
+      <dt>{{ t("links.note") }}</dt>
+      <dd>{{ link.note or "—" }}</dd>
+      {% if link.stock_item_id %}
+      <dt>{{ t("links.stock_item") }}</dt>
+      <dd><a href="{{ url_for('ui.stock_detail', item_id=link.stock_item_id) }}">#{{ link.stock_item_id }}</a></dd>
+      {% endif %}
+      <dt>{{ t("links.views") }}</dt>
+      <dd>{{ link.views }} / {{ link.max_views }}</dd>
+      <dt>{{ t("field.created_at") }}</dt>
+      <dd>{{ fmt_dt(link.created_at) }}</dd>
+      <dt>{{ t("field.expires_at") }}</dt>
+      <dd>{{ fmt_dt(link.expires_at) }}</dd>
+      <dt>{{ t("links.claimed_at") }}</dt>
+      <dd>{{ fmt_dt(link.claimed_at) }}</dd>
+      <dt>{{ t("links.delivered_at") }}</dt>
+      <dd>{{ fmt_dt(link.delivered_at) }}</dd>
+      <dt>{{ t("links.actions") }}</dt>
+      <dd>
+        <span class="tag">{{ t("status.queued") }}: {{ progress.pending }}</span>
+        <span class="tag">{{ t("status.succeeded") }}: {{ progress.done }}</span>
+        <span class="tag">{{ t("status.failed") }}: {{ progress.failed }}</span>
+      </dd>
+    </dl>
+  </div>
+</section>
+
+{% if can("links.write") and link.status in ("active", "delivered") %}
+<section class="panel">
+  <div class="panel-head"><h2>{{ t("links.manage_expiry") }}</h2></div>
+  <div class="panel-body">
+    <form method="post" action="{{ url_for('ui.link_extend', link_id=link.id) }}" class="filters">
+      {{ m.csrf() }}
+      <div class="field">
+        <label for="hours">{{ t("links.extend_hours") }}</label>
+        <input class="input compact-input" type="number" id="hours" name="hours" min="1" max="2160" required>
+      </div>
+      <button class="btn" type="submit">{{ t("links.extend") }}</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+<section class="panel">
+  <div class="panel-head"><h2>{{ t("links.action_jobs") }}</h2></div>
+  {% if jobs %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th scope="col">{{ t("field.id") }}</th>
+          <th scope="col">{{ t("field.status") }}</th>
+          <th scope="col">{{ t("field.created_at") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for job in jobs %}
+        <tr>
+          <td><a href="{{ url_for('ui.job_detail', job_id=job.id) }}">#{{ job.id }}</a></td>
+          <td>{{ badge(job.status) }}</td>
+          <td>{{ fmt_dt(job.queued_at) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="panel-body">{{ m.empty(t("links.no_action_jobs"), t("links.no_action_jobs_text")) }}</div>
+  {% endif %}
+</section>
 {% endblock %}

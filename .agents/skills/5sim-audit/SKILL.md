@@ -1,8 +1,8 @@
 ---
 name: 5sim-audit
-description: Read-only audit of the real state of the Operations Hub in the 5sim-api folder (code, migrations, containers, tests, docs) with evidence. Use when asked to audit, inventory or check the actual state of the project.
+description: Read-only audit of the real state of the Delivery Hub in the 5sim-api folder (code, migrations, containers, tests, docs) with evidence. Use when asked to audit, inventory or check the actual state of the project.
 ---
-# Operations Hub audit
+# Delivery Hub audit
 
 The skill keeps its old name; it audits the current hub (Flask app factory in `app/`).
 Read-only: do not edit code, write to the database or Redis, run `flask db upgrade`, enqueue jobs or
