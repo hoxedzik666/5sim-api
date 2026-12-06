@@ -258,11 +258,21 @@ def session_download(token: str):
     result = {k: v for k, v in result.items() if k not in _OWNER_ONLY_FIELDS}
 
     current = now()
+    # The link transition is the gate: only the request that moves claimed -> delivered may return
+    # the file. A parallel request on the same link matches no row here (the second UPDATE waits for
+    # the first to commit, then sees `delivered`) and gets a 409 instead of a second copy.
+    won = db.session.execute(db.update(DeliveryLink)
+                             .where(DeliveryLink.id == link.id, DeliveryLink.status == "claimed")
+                             .values(status="delivered", delivered_at=current)
+                             .execution_options(synchronize_session=False)).rowcount
+    if not won:
+        db.session.rollback()
+        if _wants_html():
+            return _back_to_landing(token)
+        return _json_error("not_available", "The session file is not available for this link now", 409)
     db.session.execute(db.update(StockItem).where(StockItem.id == item.id)
                        .values(payload_enc="", status="delivered", delivered_at=current, purge_after=current)
                        .execution_options(synchronize_session=False))
-    db.session.execute(db.update(DeliveryLink).where(DeliveryLink.id == link.id, DeliveryLink.status == "claimed")
-                       .values(status="delivered", delivered_at=current).execution_options(synchronize_session=False))
     audit.record("link.delivered", "delivery_link", link.id, {"product_id": link.product_id,
                                                                "via": "session_download"}, actor_label="buyer")
     db.session.commit()
