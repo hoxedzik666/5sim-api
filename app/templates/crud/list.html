@@ -3,9 +3,6 @@
 {% block title %}{{ t("entity." ~ spec.name ~ ".plural") }}{% endblock %}
 {% block content %}
 {% call m.page_head(t("entity." ~ spec.name ~ ".plural"), t_or("entity." ~ spec.name ~ ".lead", "")) %}
-  {% if spec.name == "usage" %}
-  <a class="btn" href="{{ url_for('ui.usage_export', **args) }}">{{ t("action.export_csv") }}</a>
-  {% endif %}
   {% if can(spec.write_perm) %}
   <a class="btn btn-primary" href="{{ url_for('ui.' ~ spec.name ~ '_new') }}">{{ t("entity." ~ spec.name ~ ".new") }}</a>
   {% endif %}

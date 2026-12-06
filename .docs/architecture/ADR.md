@@ -153,3 +153,18 @@ Implementation constraints (all from the plan §3 and §6):
 **Known risk (documented in plan §8).** Telegram's terms prohibit transferring accounts. The panel
 does not eliminate account blocks; a complaints policy (replacement within 24 h) is recommended. The
 owner accepts this risk.
+
+## Note to ADR-009/ADR-011: the Operations Hub modules were removed (2026-12-06)
+
+Migration `0007_drop_v1_modules` drops six v1 tables — `monitor_checks`, `monitors`, `usage_records`,
+`runbooks`, `budgets`, `resources` — together with their screens, CRUD specs, jobs
+(`monitor.check`, `budget.evaluate`, `bot.sync`), permissions and translations. The owner approved the
+destructive step and a backup was taken first (`backups/hub_*.dump`); `downgrade()` recreates the six
+tables and their indexes, but not their data.
+
+Deliberately **kept**: `projects`, `alerts`, `notification_channels` and `integrations.project_id`,
+plus the `alerts.manage` and `channels.write` permissions and the `open_alert` / `resolve_alerts` /
+`notify_later` helpers with the `alert.notify` handler. They are not Operations Hub leftovers any
+more: the next stages reuse `projects` for integration projects, and `alerts` +
+`notification_channels` + `alert.notify` as the notification system (feed in the panel, Telegram
+channel). Dropping and rebuilding them would be strictly more work and more risk.

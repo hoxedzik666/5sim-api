@@ -288,16 +288,16 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   "Delivery Hub: test message <UTC time>" to `chat_id` (form/JSON field, or the bot's
   `attributes.default_chat_id`; neither → 422 `chat_id` required); a generic REST endpoint receives a
   signed webhook `{"event": "test.ping", ...}` at base URL + optional `path`, signed like product
-  actions. The job result is `{ok, status_code, message}` (never the token or the URL); it is counted
-  as one call in usage and audited as `integration.test_sent` with `ok` only. Other providers → 409.
+  actions. The job result is `{ok, status_code, message}` (never the token or the URL); it is audited
+  as `integration.test_sent` with `ok` only. Other providers → 409.
   Addresses in link-local / metadata ranges are refused.
 - **Integration settings** (`/settings/integrations`) — one read-only overview of everything that
   configures the outside world, in six sections: *API providers* (how many connections per provider),
   *Connections* (every endpoint with its status, secret hint and last test), *Actions* (every product
-  action with its product and endpoint), *Tools* (test connection, rotate secret, bot sync, bots page,
-  Telegram accounts), *Configuration* (which environment settings are set — credential values and
-  server paths are reported as yes/no only) and *Diagnostics* (the last `integration.test`,
-  `integration.send_test` and `bot.sync` jobs). It only composes existing pages: endpoints, actions and settings keep their own
+  action with its product and endpoint), *Tools* (test connection, rotate secret, Telegram accounts),
+  *Configuration* (which environment settings are set — credential values and
+  server paths are reported as yes/no only) and *Diagnostics* (the last `integration.test` and
+  `integration.send_test` jobs). It only composes existing pages: endpoints, actions and settings keep their own
   routes and are still edited there. Needs `integrations.write` (operator or admin).
 - **Jobs** — every background task with status, attempts, parameters, result and a redacted error.
   Failed jobs retry with backoff up to the job's limit. Configuration errors fail at once.
@@ -322,8 +322,20 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   folder writable, `APP_ENCRYPTION_KEY` set, `FIVESIM_API_KEY` set, `TELEGRAM_API_ID` +
   `TELEGRAM_API_HASH` set, `PUBLIC_BASE_URL` set — never the values or paths.
 
-Projects, resources, monitors, alerts, usage, budgets and runbooks from the Operations Hub are hidden
-from the navigation and will be removed (plan stage E).
+The Operations Hub modules are **gone** (December 2026, migration `0007`, owner-approved with a
+backup): resources, runbooks, monitors, monitor checks, usage records and budgets — tables, screens,
+jobs (`monitor.check`, `budget.evaluate`, `bot.sync`), permissions (`resources.write`,
+`monitors.write`, `usage.write`, `budgets.write`, `runbooks.write`, `bots.write`) and their
+translations. The *Telegram bots* page is gone too; bots are ordinary endpoints (integrations).
+The `projects`, `alerts` and `notification_channels` tables **stay** (with `integrations.project_id`,
+`alerts.manage` and `channels.write`): they are the foundation of the integration projects and of the
+notification system. They have no screens for now, so a project is only visible as a choice in the
+endpoint form, and alerts only as the counter in the top bar. Configuration export now covers
+projects, endpoints, schedules and settings; configuration import still creates missing projects.
+
+The authenticator label was renamed from "Operations Hub" to **"Delivery Hub"**. This only changes the
+name of a *new* QR code: entries already enrolled in an authenticator app keep working (the issuer is
+part of the label, not of the secret), so nobody has to re-enrol.
 
 UI language: Polish or English (top bar, stored in a cookie). Theme: dark, light or system.
 
@@ -361,7 +373,6 @@ rewrite). The test suite runs every migration from an empty database.
 | Sign-in says "temporarily unavailable" | Redis is unreachable (sign-in fails closed) |
 | Job stays *queued* | worker running? It must use the same database: queue `hub-<db>` |
 | Job *failed* | `/jobs/<id>`: error text (credentials are redacted) and attempts |
-| Monitor never runs | scheduler running? monitor enabled? interval ≥ 30 s |
 | "The form expired" | CSRF token missing/old: reload the page |
 | Creating a link says "out of stock" | the product is a pool bundle with no *available* item: add or enable stock; reserved items return when their links expire or are revoked |
 | Lost the address of a link | admin only: the link's page re-shows it (audited). No button means the token is not stored (created before `0006`, or revoked / expired / purged) — create a new link |
@@ -384,7 +395,9 @@ values are redacted; the gunicorn access log shows delivery links as `/d/<redact
 Until December 2026 this repository was a 5SIM/Telethon account generator: it bought numbers, logged in
 to Telegram accounts, stored StringSessions and 2FA data, and sold access through links. That code, the
 `tgacc` and `panel_auth` tables, and the session files were removed. Migration `0002` kept only metadata
-(masked phone, country, dates) as archived `telegram_account` resources. The old database dump
+(masked phone, country, dates) as archived `telegram_account` rows in `resources`; migration `0007`
+deleted that table with the rest of the Operations Hub, so the archive now lives only in the backup
+taken before the migration. The old database dump
 (`appdb_dump_*.sql`) is not part of the hub. The owner decides whether to keep it offline or delete it.
 Telegram sessions created by the old tool remain valid on Telegram's side until they are terminated
 from the account's own Telegram app (Settings → Devices).
@@ -394,5 +407,8 @@ Plan v2 (December 2026) turned the hub into the Delivery Hub (ADR-009). Telegram
 **in scope** per ADR-011, which supersedes the earlier deferral: the owner authorised selling Telegram
 accounts, with sessions kept only in `payload_enc` (and an optional Fernet-encrypted backup file in
 `SESSIONS_DIR`), codes relayed only through the authenticated panel, and 2FA never shown in the clear.
-Migration `0002`'s archived `telegram_account` resources are legacy metadata, not stock, and cannot be
-sold.
+Migration `0002`'s archived `telegram_account` rows were legacy metadata, never stock, and went away
+with migration `0007`.
+
+Stage 1 of the December 2026 production plan removed the rest of the Operations Hub (see section 5 and
+`.docs/architecture/ADR.md`).

@@ -123,7 +123,7 @@ def test_must_change_password_blocks_everything_else(app):
     session = Session.__new__(Session)
     session.client = login(app, "a@example.com", secret)
     assert session.client.get("/").headers["Location"].endswith("/account/password")
-    assert session.client.get("/api/v1/projects").status_code == 403
+    assert session.client.get("/api/v1/integrations").status_code == 403
     session.token = csrf_token(session.client, "/account/password")
     weak = session.post("/account/password", data={"current_password": PASSWORD, "new_password": "short",
                                                    "confirm_password": "short"})
@@ -134,7 +134,7 @@ def test_must_change_password_blocks_everything_else(app):
     assert session.client.get("/").status_code == 200
 
 
-@pytest.mark.parametrize("path", ["/", "/projects/", "/admin/users/", "/settings/", "/account"])
+@pytest.mark.parametrize("path", ["/", "/integrations/", "/admin/users/", "/settings/", "/account"])
 def test_pages_redirect_anonymous_users(app, path):
     resp = app.test_client().get(path)
     assert resp.status_code == 302 and "/login" in resp.headers["Location"]

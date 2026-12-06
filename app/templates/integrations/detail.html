@@ -67,19 +67,10 @@
   <div class="panel-body"><pre class="json">{{ obj.attributes | tojson(indent=2) }}</pre></div>
 </section>
 {% endif %}
-<div class="grid-2 stack">
-  <section class="panel">
-    <div class="panel-head"><h2>{{ t("section.recent_jobs") }}</h2></div>
-    {% if jobs %}
-    <ul class="list">{% for j in jobs %}<li><a href="{{ url_for('ui.job_detail', job_id=j.id) }}">#{{ j.id }} {{ t("jobtype." ~ j.type) }}</a><span>{{ badge(j.status) }} {{ fmt_dt(j.queued_at) }}</span></li>{% endfor %}</ul>
-    {% else %}{{ m.empty(t("empty.jobs")) }}{% endif %}
-  </section>
-  <section class="panel">
-    <div class="panel-head"><h2>{{ t("nav.monitors") }}</h2>
-      {% if can("monitors.write") %}<a class="btn btn-sm" href="{{ url_for('ui.monitors_new', kind='integration', integration_id=obj.id) }}">{{ t("entity.monitors.new") }}</a>{% endif %}</div>
-    {% if monitors %}
-    <ul class="list">{% for mon in monitors %}<li><a href="{{ url_for('ui.monitors_detail', obj_id=mon.id) }}">{{ mon.name }}</a>{{ badge(mon.last_status) }}</li>{% endfor %}</ul>
-    {% else %}{{ m.empty(t("entity.monitors.empty")) }}{% endif %}
-  </section>
-</div>
+<section class="panel">
+  <div class="panel-head"><h2>{{ t("section.recent_jobs") }}</h2></div>
+  {% if jobs %}
+  <ul class="list">{% for j in jobs %}<li><a href="{{ url_for('ui.job_detail', job_id=j.id) }}">#{{ j.id }} {{ t("jobtype." ~ j.type) }}</a><span>{{ badge(j.status) }} {{ fmt_dt(j.queued_at) }}</span></li>{% endfor %}</ul>
+  {% else %}{{ m.empty(t("empty.jobs")) }}{% endif %}
+</section>
 {% endblock %}

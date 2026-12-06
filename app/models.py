@@ -110,25 +110,6 @@ class Project(TimestampMixin, Model):
     owner: Mapped[User | None] = relationship(foreign_keys=[owner_id])
 
 
-class Resource(TimestampMixin, Model):
-    __tablename__ = "resources"
-    __table_args__ = (Index("ix_resources_project_kind", "project_id", "kind"),)
-    id: Mapped[int] = mapped_column(PK, primary_key=True)
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
-    kind: Mapped[str] = mapped_column(String(30))
-    name: Mapped[str] = mapped_column(String(160))
-    environment: Mapped[str] = mapped_column(String(20), default="production")
-    status: Mapped[str] = mapped_column(String(20), default="active")
-    url: Mapped[str] = mapped_column(String(500), default="")
-    tags: Mapped[list[str]] = mapped_column(ARRAY(String(40)), default=list)
-    notes: Mapped[str] = mapped_column(Text, default="")
-    attributes: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
-    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    project: Mapped[Project | None] = relationship()
-    owner: Mapped[User | None] = relationship(foreign_keys=[owner_id])
-
-
 class Integration(TimestampMixin, Model):
     __tablename__ = "integrations"
     id: Mapped[int] = mapped_column(PK, primary_key=True)
@@ -201,38 +182,6 @@ class Schedule(TimestampMixin, Model):
         return next(iter((self.params or {}).values()), None)
 
 
-class Monitor(TimestampMixin, Model):
-    __tablename__ = "monitors"
-    id: Mapped[int] = mapped_column(PK, primary_key=True)
-    name: Mapped[str] = mapped_column(String(120))
-    kind: Mapped[str] = mapped_column(String(20))
-    target: Mapped[str] = mapped_column(String(500), default="")
-    integration_id: Mapped[int | None] = mapped_column(ForeignKey("integrations.id", ondelete="CASCADE"))
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
-    interval_s: Mapped[int] = mapped_column(Integer, default=300)
-    timeout_s: Mapped[int] = mapped_column(Integer, default=10)
-    expected_status: Mapped[int] = mapped_column(Integer, default=200)
-    failure_threshold: Mapped[int] = mapped_column(Integer, default=2)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
-    last_status: Mapped[str] = mapped_column(String(20), default="unknown")
-    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
-    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    integration: Mapped[Integration | None] = relationship()
-
-
-class MonitorCheck(Model):
-    __tablename__ = "monitor_checks"
-    __table_args__ = (Index("ix_monitor_checks_monitor_time", "monitor_id", "checked_at"),)
-    id: Mapped[int] = mapped_column(PK, primary_key=True)
-    monitor_id: Mapped[int] = mapped_column(ForeignKey("monitors.id", ondelete="CASCADE"))
-    ok: Mapped[bool] = mapped_column(Boolean)
-    status_code: Mapped[int | None] = mapped_column(Integer)
-    latency_ms: Mapped[int | None] = mapped_column(Integer)
-    message: Mapped[str] = mapped_column(String(300), default="")
-    checked_at: Mapped[datetime] = _now_col()
-
-
 class Alert(Model):
     __tablename__ = "alerts"
     __table_args__ = (Index("ix_alerts_status", "status", "opened_at"),)
@@ -257,51 +206,6 @@ class NotificationChannel(TimestampMixin, Model):
     integration_id: Mapped[int | None] = mapped_column(ForeignKey("integrations.id", ondelete="SET NULL"))
     min_severity: Mapped[str] = mapped_column(String(10), default="warning")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
-
-
-class UsageRecord(Model):
-    __tablename__ = "usage_records"
-    __table_args__ = (Index("ix_usage_time", "occurred_at"),)
-    id: Mapped[int] = mapped_column(PK, primary_key=True)
-    integration_id: Mapped[int | None] = mapped_column(ForeignKey("integrations.id", ondelete="SET NULL"))
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
-    metric: Mapped[str] = mapped_column(String(60))
-    quantity: Mapped[Decimal] = mapped_column(Numeric(16, 4), default=1)
-    unit_cost: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=0)
-    cost: Mapped[Decimal] = mapped_column(Numeric(14, 6), default=0)
-    currency: Mapped[str] = mapped_column(String(3), default="USD")
-    source: Mapped[str] = mapped_column(String(20), default="manual")
-    note: Mapped[str] = mapped_column(String(300), default="")
-    occurred_at: Mapped[datetime] = _now_col()
-    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    integration: Mapped[Integration | None] = relationship()
-    project: Mapped[Project | None] = relationship()
-
-
-class Budget(TimestampMixin, Model):
-    __tablename__ = "budgets"
-    __table_args__ = (CheckConstraint("scope IN ('project','integration','global')", name="ck_budget_scope"),)
-    id: Mapped[int] = mapped_column(PK, primary_key=True)
-    name: Mapped[str] = mapped_column(String(120))
-    scope: Mapped[str] = mapped_column(String(20))
-    scope_id: Mapped[int | None] = mapped_column(BigInteger)
-    limit_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
-    currency: Mapped[str] = mapped_column(String(3), default="USD")
-    alert_threshold_pct: Mapped[int] = mapped_column(Integer, default=80)
-    last_alerted_period: Mapped[str] = mapped_column(String(7), default="")
-
-
-class Runbook(TimestampMixin, Model):
-    __tablename__ = "runbooks"
-    id: Mapped[int] = mapped_column(PK, primary_key=True)
-    title: Mapped[str] = mapped_column(String(200))
-    body: Mapped[str] = mapped_column(Text, default="")
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
-    resource_id: Mapped[int | None] = mapped_column(ForeignKey("resources.id", ondelete="SET NULL"))
-    tags: Mapped[list[str]] = mapped_column(ARRAY(String(40)), default=list)
-    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    project: Mapped[Project | None] = relationship()
-    resource: Mapped[Resource | None] = relationship()
 
 
 class AuditEvent(Model):
@@ -423,7 +327,7 @@ class ProductAction(TimestampMixin, Model):
 
 
 __all__ = [
-    "Alert", "AppSetting", "AuditEvent", "Budget", "DeliveryLink", "Integration", "Job", "Monitor",
-    "MonitorCheck", "NotificationChannel", "Product", "ProductAction", "Project", "Resource", "Role",
-    "Runbook", "Schedule", "SecretRef", "StockItem", "UsageRecord", "User", "user_roles",
+    "Alert", "AppSetting", "AuditEvent", "DeliveryLink", "Integration", "Job", "NotificationChannel",
+    "Product", "ProductAction", "Project", "Role", "Schedule", "SecretRef", "StockItem", "User",
+    "user_roles",
 ]

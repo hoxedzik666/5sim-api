@@ -1,19 +1,19 @@
-"""Enqueue due schedules, monitor checks and system jobs. Safe to run in several copies."""
+"""Enqueue due schedules and system jobs. Safe to run in several copies."""
 from __future__ import annotations
 
 import logging
 import time
 from datetime import datetime, timedelta
 
-from sqlalchemy import or_, text
+from sqlalchemy import text
 
 from app.extensions import db
 from app.jobs.core import create_job, now, push
-from app.models import Job, Monitor, Schedule
+from app.models import Job, Schedule
 
 log = logging.getLogger(__name__)
 _LOCK_KEY = 5_317_001
-SYSTEM_JOBS = (("budget.evaluate", 3600), ("maintenance.prune", 86400), ("links.expire", 300), ("stock.purge", 3600))
+SYSTEM_JOBS = (("maintenance.prune", 86400), ("links.expire", 300), ("stock.purge", 3600))
 
 
 def next_run(schedule: Schedule, current: datetime) -> datetime | None:
@@ -51,18 +51,6 @@ def tick(current: datetime | None = None) -> list[Job]:
         sched.next_run_at = next_run(sched, current)
         if sched.next_run_at is None:
             sched.enabled = False
-
-    monitors = db.session.scalars(
-        db.select(Monitor).where(Monitor.enabled.is_(True)).where(
-            or_(Monitor.last_checked_at.is_(None),
-                Monitor.last_checked_at <= current - db.func.make_interval(0, 0, 0, 0, 0, 0, Monitor.interval_s))
-        )
-    ).all()
-    for mon in monitors:
-        bucket = ts // max(mon.interval_s, 30)
-        job, new = create_job("monitor.check", {"monitor_id": mon.id}, idempotency_key=f"monitor:{mon.id}:{bucket}")
-        if new:
-            created.append(job)
 
     for job_type, period in SYSTEM_JOBS:
         job, new = create_job(job_type, {}, idempotency_key=f"system:{job_type}:{ts // period}")

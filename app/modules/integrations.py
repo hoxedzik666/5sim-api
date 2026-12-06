@@ -10,11 +10,11 @@ from app.common.validation import F, validate
 from app.extensions import db
 from app.jobs.core import enqueue, now
 from app.jobs.core import serialize as job_json
-from app.models import Integration, Job, Monitor, Product, ProductAction, Project, SecretRef
+from app.models import Integration, Job, Product, ProductAction, Project, SecretRef
 from app.modules import api, options, ui
 
 TELEGRAM_BASE = "https://api.telegram.org"
-DIAGNOSTIC_JOB_TYPES = ("integration.test", "integration.send_test", "bot.sync")
+DIAGNOSTIC_JOB_TYPES = ("integration.test", "integration.send_test")
 
 
 def secret_json(ref: SecretRef | None) -> dict:
@@ -115,7 +115,6 @@ def _detail(i: Integration) -> dict:
         "jobs": db.session.scalars(db.select(Job).where(Job.type.in_(DIAGNOSTIC_JOB_TYPES),
                                                         Job.params["integration_id"].astext == str(i.id))
                                    .order_by(Job.id.desc()).limit(10)).all(),
-        "monitors": db.session.scalars(db.select(Monitor).where(Monitor.integration_id == i.id)).all(),
     }
 
 
@@ -255,33 +254,6 @@ def integration_rotate_api(obj_id: int):
     integration = get_or_404(integrations_spec, obj_id)
     _rotate(integration, request.get_json(silent=True) or {})
     return jsonify(integration_json(integration))
-
-
-# ── Telegram Bots (official Bot API only) ────────────────────────────────────
-@ui.route("/bots/")
-@require("view")
-def bots():
-    rows = db.session.scalars(db.select(Integration).where(Integration.provider == "telegram_bot")
-                              .order_by(Integration.name)).all()
-    return render_template("integrations/bots.html", bots=rows)
-
-
-@ui.route("/bots/<int:obj_id>/sync", methods=["POST"])
-@require("bots.write")
-def bot_sync_page(obj_id: int):
-    integration = get_or_404(integrations_spec, obj_id)
-    if integration.provider != "telegram_bot":
-        raise ApiError("not_a_bot", "Integration is not a Telegram bot", 422)
-    job = _queue_test(integration, "bot.sync")
-    flash("flash.job_queued", "success")
-    return redirect(url_for("ui.job_detail", job_id=job.id))
-
-
-@api.route("/bots")
-@require("view")
-def bots_api():
-    rows = db.session.scalars(db.select(Integration).where(Integration.provider == "telegram_bot")).all()
-    return jsonify({"items": [integration_json(i) for i in rows], "total": len(rows)})
 
 
 # ── One configuration surface: /settings/integrations ────────────────────────

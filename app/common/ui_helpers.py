@@ -13,8 +13,9 @@ from app.common.i18n import t
 
 # Delivery Hub navigation (ADR-009). The panel reads as a top bar of a few tabs, each grouping the
 # routes a seller thinks of together; second-level items render as a sub-nav under the active tab.
-# Operations Hub leftovers (projects, resources, runbooks, monitors, alerts, channels, usage, costs,
-# budgets) and schedules are intentionally absent from the menu — their routes still exist.
+# The Operations Hub modules (projects, resources, runbooks, monitors, usage, costs, budgets, bots)
+# were removed by migration 0007; alerts and notification channels keep their tables and helpers but
+# have no screens yet. Schedules are intentionally absent from the menu — their routes still exist.
 # Each item is (endpoint, label-key, permission, prefixes) where `prefixes` are endpoint prefixes
 # that also light up the tab (so a detail/new/edit route keeps its parent tab active).
 NAV = [
@@ -31,7 +32,7 @@ NAV = [
     ]),
     ("settings.integrations", "bi-plugin", [
         ("ui.integration_settings_page", "settings.integrations", "integrations.write",
-         ("ui.integration", "ui.actions_", "ui.action_", "ui.bot", "ui.rotate")),
+         ("ui.integration", "ui.actions_", "ui.action_", "ui.rotate")),
     ]),
     ("nav.group.settings", "bi-gear", [
         ("ui.settings_page", "nav.settings", "settings.manage", ("ui.settings_",)),
@@ -60,8 +61,9 @@ _WARNING = {"paused", "deprecated", "acknowledged", "warning", "expired", "revok
 _DANGER = {"down", "failed", "critical", "open", "false"}
 _INFO = {"running", "queued", "reserved", "claimed"}
 
-DETAIL_ENDPOINTS = {"project": "ui.projects_detail", "integration": "ui.integrations_detail",
-                    "resource": "ui.resources_detail", "monitor": "ui.monitors_detail", "product": "ui.products_detail"}
+#: `ref` columns link to the detail page of the referenced object; a kind without an entry renders
+#: as plain text (projects have no screen until the integration projects of stage 2).
+DETAIL_ENDPOINTS = {"integration": "ui.integrations_detail", "product": "ui.products_detail"}
 
 
 def badge_class(value: Any) -> str:
@@ -120,12 +122,6 @@ def fmt_money(value: Any, currency: str = "") -> str:
     return f"{text} {currency}".strip()
 
 
-def pct_bucket(pct: float | None) -> int:
-    if pct is None:
-        return 0
-    return int(min(100, max(0, round(pct / 10) * 10)))
-
-
 def cell(spec, obj, column) -> Markup:
     """Render one list-table cell according to Column.kind."""
     kind = column.kind
@@ -156,15 +152,6 @@ def cell(spec, obj, column) -> Markup:
         if value is None:
             return badge("untested", "test")
         return badge("ok" if value else "failed", "test")
-    if kind == "budget":
-        from app.jobs.handlers import budget_spend
-
-        spend = budget_spend(obj)
-        pct = float(spend * 100 / obj.limit_amount) if obj.limit_amount else 0.0
-        level = "is-danger" if pct >= 100 else ("is-warning" if pct >= obj.alert_threshold_pct else "")
-        return Markup('<div class="bar {} bar-{}" role="img" aria-label="{}"><span></span></div>'
-                      '<span class="subtle">{} · {}%</span>').format(
-            level, pct_bucket(pct), f"{pct:.0f}%", fmt_money(spend, obj.currency), f"{pct:.0f}")
     if value is None or value == "":
         return Markup('<span class="subtle">—</span>')
     return escape(value)
@@ -183,7 +170,7 @@ def register(app: Flask) -> None:
     app.jinja_env.globals.update(NAV=NAV, NAV_ICONS=NAV_ICONS, NAV_ICON_DEFAULT=NAV_ICON_DEFAULT,
                                  badge=badge, fmt_dt=fmt_dt, fmt_interval=fmt_interval,
                                  fmt_money=fmt_money, cell=cell, page_url=page_url, field_error=field_error,
-                                 pct_bucket=pct_bucket, badge_class=badge_class)
+                                 badge_class=badge_class)
     app.jinja_env.filters["format_role"] = lambda name: t(f"role.{name}")
     app.jinja_env.filters["tuple_role"] = lambda name: (name, t(f"role.{name}"))
 

@@ -206,14 +206,14 @@ def test_stock_history_comes_from_the_audit_log(app, admin):
 
 # ── 4. 403 for a role-denied action ──────────────────────────────────────────
 def test_role_denied_page_answers_403_with_the_forbidden_copy(app, viewer):
-    resp = viewer.get("/projects/new")
+    resp = viewer.get("/stock/new")
     assert resp.status_code == 403
     html = resp.get_data(as_text=True)
     for fragment in FORBIDDEN_PL:
         assert fragment in html, fragment
 
     viewer.client.set_cookie("lang", "en")
-    html = viewer.get("/projects/new").get_data(as_text=True)
+    html = viewer.get("/stock/new").get_data(as_text=True)
     assert "No access" in html and "Your role does not allow this action." in html
 
 
@@ -273,5 +273,5 @@ def test_integration_settings_page_never_prints_credential_values(app, admin):
 
 
 def test_old_integration_and_action_routes_still_work(app, admin):
-    for path in ("/integrations/", "/bots/", "/actions/", "/settings/"):
+    for path in ("/integrations/", "/actions/", "/settings/"):
         assert admin.get(path).status_code == 200, path

@@ -4,37 +4,22 @@ import json
 import os
 import secrets as pysecrets
 from datetime import datetime, timedelta, timezone
-from typing import Any
 
 from flask import Response, current_app, flash, jsonify, redirect, render_template, request, session, url_for
 from flask_login import current_user
 
 from app.common import audit
 from app.common.auth import ROLES, hash_password, permissions_for, require, role
-from app.common.crud import create as crud_create
 from app.common.crud import iso
 from app.common.errors import ApiError, not_found
 from app.common.exports import csv_safe
 from app.common.validation import F, validate
 from app.extensions import db
 from app.jobs import core as jobs
-from app.models import (
-    AppSetting,
-    AuditEvent,
-    Budget,
-    Integration,
-    Monitor,
-    NotificationChannel,
-    Project,
-    Resource,
-    Runbook,
-    Schedule,
-    User,
-)
+from app.models import AppSetting, AuditEvent, Integration, Project, Schedule, User
 from app.modules import api, ui
 
 SETTINGS_SCHEMA = {
-    "retention.monitor_checks_days": F("int", min_value=1, max_value=3650, default=30),
     "retention.jobs_days": F("int", min_value=1, max_value=3650, default=90),
     "retention.delivered_secret_days": F("int", min_value=1, max_value=365, default=14),
     "ui.default_currency": F("currency", default="USD"),
@@ -396,96 +381,71 @@ def settings_update_api():
 EXPORT_VERSION = 1
 
 
+def project_json(p: Project) -> dict:
+    return {"id": p.id, "name": p.name, "slug": p.slug, "description": p.description, "status": p.status,
+            "tags": list(p.tags or []), "owner_id": p.owner_id}
+
+
 def export_config() -> dict:
-    from app.modules.catalog import project_json, resource_json, runbook_json
-    from app.modules.finance import budget_json
+    """Configuration of the surviving modules; secrets are never part of an export."""
     from app.modules.integrations import integration_json
-    from app.modules.operations import channel_json, monitor_json, schedule_json
+    from app.modules.operations import schedule_json
 
     def strip(d: dict, *keys: str) -> dict:
         return {k: v for k, v in d.items() if k not in keys}
 
     return {
-        "format": "operations-hub-config", "version": EXPORT_VERSION,
+        "format": "delivery-hub-config", "version": EXPORT_VERSION,
         "exported_at": datetime.now(timezone.utc).isoformat(),
-        "projects": [strip(project_json(p), "created_at", "updated_at") for p in db.session.scalars(db.select(Project))],
-        "resources": [strip(resource_json(r), "created_at", "updated_at") for r in db.session.scalars(db.select(Resource))],
+        "projects": [project_json(p) for p in db.session.scalars(db.select(Project))],
         "integrations": [strip(integration_json(i), "created_at", "updated_at", "last_test")
                          for i in db.session.scalars(db.select(Integration))],
-        "monitors": [strip(monitor_json(m), "last_status", "last_checked_at", "consecutive_failures")
-                     for m in db.session.scalars(db.select(Monitor))],
         "schedules": [strip(schedule_json(s), "next_run_at", "last_job_id", "created_at")
                       for s in db.session.scalars(db.select(Schedule))],
-        "runbooks": [strip(runbook_json(r), "created_at", "updated_at") for r in db.session.scalars(db.select(Runbook))],
-        "channels": [channel_json(c) for c in db.session.scalars(db.select(NotificationChannel))],
-        "budgets": [strip(budget_json(b), "current_spend", "used_pct") for b in db.session.scalars(db.select(Budget))],
         "settings": get_settings(),
     }
 
 
-IMPORT_SECTIONS = {"projects": 1000, "resources": 5000, "runbooks": 2000}
+MAX_IMPORT_PROJECTS = 1000
+PROJECT_IMPORT_SCHEMA = {
+    "name": F("str", required=True, max_len=120),
+    "slug": F("slug", required=True),
+    "description": F("text", max_len=4000, default=""),
+    "status": F("str", choices=("active", "paused", "deprecated", "archived"), default="active"),
+    "tags": F("tags"),
+}
 
 
-def _import_rows(data: dict, section: str) -> list[dict]:
-    rows = data.get(section, [])
+def _import_rows(data: dict) -> list[dict]:
+    rows = data.get("projects", [])
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
         raise ApiError("validation_error", "Validation failed", 422, fields={"file": "invalid_format"})
-    if len(rows) > IMPORT_SECTIONS[section]:
+    if len(rows) > MAX_IMPORT_PROJECTS:
         raise ApiError("validation_error", "Validation failed", 422, fields={"file": "too_large"})
     return rows
 
 
 def import_config(data: dict) -> dict:
-    """Insert projects, resources and runbooks that do not exist yet, in one transaction: either every
-    row is imported or none is. Other sections of an export (integrations, monitors, schedules,
-    channels, budgets, settings) are not imported, and secrets are never part of an export."""
-    from app.modules.catalog import projects_spec, resources_spec, runbooks_spec
-
-    if not isinstance(data, dict) or data.get("format") != "operations-hub-config":
-        raise ApiError("invalid_format", "Not an Operations Hub config export", 422)
-    sections = {name: _import_rows(data, name) for name in IMPORT_SECTIONS}
-    created = {"projects": 0, "resources": 0, "runbooks": 0, "skipped": 0}
-    slug_to_id: dict[str, int] = {}
-    old_project_ids: dict[Any, str | None] = {}
-
-    def map_project(old_id):
-        slug = old_project_ids.get(old_id)
-        return slug_to_id.get(slug) if slug else None
-
-    section, index = "projects", 0
+    """Insert the projects that do not exist yet, in one transaction: either every row is imported or
+    none is. The other sections of an export (integrations, schedules, settings) are not imported."""
+    if not isinstance(data, dict) or data.get("format") not in ("delivery-hub-config", "operations-hub-config"):
+        raise ApiError("invalid_format", "Not a Delivery Hub config export", 422)
+    rows = _import_rows(data)
+    created = {"projects": 0, "skipped": 0}
+    index = 0
     try:
-        for index, p in enumerate(sections["projects"]):  # noqa: B007 - read in the except handler
-            old_project_ids[p.get("id")] = p.get("slug")
-            existing = db.session.scalar(db.select(Project).where(Project.slug == p.get("slug")))
-            if existing:
-                slug_to_id[existing.slug] = existing.id
+        for index, row in enumerate(rows):  # noqa: B007 - read in the except handler
+            clean = validate(row, PROJECT_IMPORT_SCHEMA)
+            if db.session.scalar(db.select(Project).where(Project.slug == clean["slug"])):
                 created["skipped"] += 1
                 continue
-            obj = crud_create(projects_spec, {k: p.get(k) for k in ("name", "slug", "description", "status", "tags")},
-                              commit=False)
-            slug_to_id[obj.slug] = obj.id
+            db.session.add(Project(created_by=current_user.id, **clean))
+            db.session.flush()
             created["projects"] += 1
-        section = "resources"
-        for index, r in enumerate(sections["resources"]):  # noqa: B007 - read in the except handler
-            if db.session.scalar(db.select(Resource).where(Resource.name == r.get("name"), Resource.kind == r.get("kind"))):
-                created["skipped"] += 1
-                continue
-            payload = {k: r.get(k) for k in ("name", "kind", "environment", "status", "url", "tags", "notes")}
-            payload["project_id"] = map_project(r.get("project_id"))
-            crud_create(resources_spec, payload, commit=False)
-            created["resources"] += 1
-        section = "runbooks"
-        for index, rb in enumerate(sections["runbooks"]):  # noqa: B007 - read in the except handler
-            if db.session.scalar(db.select(Runbook).where(Runbook.title == rb.get("title"))):
-                created["skipped"] += 1
-                continue
-            crud_create(runbooks_spec, {"title": rb.get("title"), "body": rb.get("body"), "tags": rb.get("tags"),
-                                        "project_id": map_project(rb.get("project_id"))}, commit=False)
-            created["runbooks"] += 1
     except ApiError as exc:
         db.session.rollback()
-        raise ApiError(exc.code, f"Import failed at {section}[{index}]: nothing was imported", exc.status,
-                       fields={f"{section}[{index}].{k}": v for k, v in (exc.fields or {}).items()} or None) from None
+        raise ApiError(exc.code, f"Import failed at projects[{index}]: nothing was imported", exc.status,
+                       fields={f"projects[{index}].{k}": v for k, v in (exc.fields or {}).items()} or None) from None
     audit.record("config.imported", "settings", "", created)
     db.session.commit()
     return created
@@ -497,7 +457,7 @@ def config_export():
     audit.record("config.exported", "settings", "")
     db.session.commit()
     return Response(json.dumps(export_config(), indent=1, default=str), mimetype="application/json",
-                    headers={"Content-Disposition": "attachment; filename=operations-hub-config.json"})
+                    headers={"Content-Disposition": "attachment; filename=delivery-hub-config.json"})
 
 
 @ui.route("/settings/import", methods=["POST"])

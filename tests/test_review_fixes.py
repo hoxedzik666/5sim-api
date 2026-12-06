@@ -2,7 +2,6 @@
 import json
 import socket
 from datetime import timedelta
-from decimal import Decimal
 from io import BytesIO
 
 import pytest
@@ -10,7 +9,7 @@ import requests
 
 from app.extensions import db
 from app.jobs import core
-from app.models import Alert, Budget, Job, Project, UsageRecord
+from app.models import Job, Project
 from app.services import outbound
 from tests.conftest import csrf_token, make_user
 
@@ -107,12 +106,12 @@ def test_retry_and_run_now_respect_the_job_type_permission(app, operator, admin)
     assert resp.status_code == 403
 
 
-def test_csv_export_escapes_all_formula_prefixes(app, admin):
-    for note in ("\t=cmd", "\r=cmd", "|cmd", "@SUM(1)"):
-        assert admin.post("/api/v1/usage", json={"metric": "m", "quantity": "1", "unit_cost": "1", "note": note}).status_code == 201
-    text = admin.get("/usage/export").get_data(as_text=True)
-    lines = text.splitlines()[1:]
-    assert len(lines) == 4 and all(line.split(",manual,")[1].startswith("'") for line in lines)
+def test_csv_export_escapes_all_formula_prefixes():
+    from app.common.exports import csv_safe
+
+    for value in ("\t=cmd", "\r=cmd", "|cmd", "@SUM(1)", "=HYPERLINK(\"http://evil\")", "-2+3"):
+        assert csv_safe(value).startswith("'"), value
+    assert csv_safe("plain") == "plain"
 
 
 def test_basic_auth_and_short_secrets_show_no_characters(app, admin):
@@ -132,51 +131,19 @@ def test_text_logs_are_redacted(caplog):
 
 
 # ── Correctness ─────────────────────────────────────────────────────────────
-def test_usage_quantity_zero_and_overflow(app, admin):
-    zero = admin.post("/api/v1/usage", json={"metric": "m", "quantity": "0", "unit_cost": "5"})
-    assert zero.status_code == 201 and Decimal(zero.get_json()["cost"]) == 0
-    huge = admin.post("/api/v1/usage", json={"metric": "m", "quantity": "1000000", "unit_cost": "1000"})
-    assert huge.status_code == 422 and huge.get_json()["error"]["fields"] == {"quantity": "too_large"}
-    assert admin.post("/api/v1/usage", json={"metric": "m", "unit_cost": "1000000"}).status_code == 422
-
-
-def test_budget_escalates_to_critical_once(app):
-    with app.test_request_context():
-        db.session.add(Budget(name="B", scope="global", limit_amount=Decimal("10"), currency="USD", alert_threshold_pct=80))
-        db.session.add(UsageRecord(metric="m", quantity=1, unit_cost=8.5, cost=Decimal("8.5"), currency="USD"))
-        db.session.commit()
-        core.enqueue("budget.evaluate", {})
-        alert = db.session.scalars(db.select(Alert)).one()
-        assert alert.severity == "warning"
-        db.session.add(UsageRecord(metric="m", quantity=1, unit_cost=5, cost=Decimal("5"), currency="USD"))
-        db.session.commit()
-        core.enqueue("budget.evaluate", {})
-        core.enqueue("budget.evaluate", {})
-        db.session.expire_all()
-        alerts = db.session.scalars(db.select(Alert)).all()
-        assert len(alerts) == 1 and alerts[0].severity == "critical"
-        notify = db.session.scalars(db.select(Job).where(Job.type == "alert.notify")).all()
-        assert len(notify) == 2  # warning + escalation, not one per evaluation
-
-
 def test_config_import_is_atomic_and_type_checked(app, admin):
     def upload(data):
         return admin.post("/settings/import", data={"file": (BytesIO(json.dumps(data).encode()), "c.json")},
                           content_type="multipart/form-data")
 
-    base = {"format": "operations-hub-config"}
-    bad_row = {**base, "projects": [{"id": 1, "name": "Kept?", "slug": "kept"}],
-               "resources": [{"name": "ok", "kind": "service"}, {"name": "bad", "kind": "not-a-kind"}]}
+    base = {"format": "delivery-hub-config"}
+    bad_row = {**base, "projects": [{"name": "Kept?", "slug": "kept"}, {"name": "bad", "slug": "NOT A SLUG"}]}
     assert upload(bad_row).status_code in (302, 422)
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Project.id))) == 0  # nothing half-imported
     assert upload({**base, "projects": {"not": "a list"}}).status_code in (302, 422)
     assert upload({**base, "projects": ["not a dict"]}).status_code in (302, 422)
-
-
-def test_new_monitor_from_query_prefill_is_enabled_by_default(app, admin):
-    page = admin.get("/monitors/new?kind=integration").get_data(as_text=True)
-    assert 'name="enabled"' in page and "checked" in page.split('name="enabled"')[1].split(">")[0]
+    assert upload({"format": "something-else", "projects": []}).status_code in (302, 422)
 
 
 def test_cancel_wins_over_a_running_job(app):
@@ -205,9 +172,8 @@ def test_user_idempotency_keys_cannot_claim_system_keys(app, operator, admin):
 
 
 def test_not_null_clear_is_a_validation_error(app, admin):
-    u = admin.post("/api/v1/usage", json={"metric": "m", "quantity": "1", "unit_cost": "1"}).get_json()
-    resp = admin.patch(f"/api/v1/usage/{u['id']}", json={"metric": None})
-    assert resp.status_code == 422
+    body = _integration(admin)
+    assert admin.patch(f"/api/v1/integrations/{body['id']}", json={"name": None}).status_code == 422
 
 
 def test_renaming_a_schedule_keeps_its_next_run(app, admin):

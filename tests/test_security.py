@@ -3,16 +3,18 @@ import pytest
 
 from tests.conftest import csrf_token, make_user
 
+INTEGRATION = {"name": "X", "provider": "generic_rest", "base_url": "https://x.example"}
+
 
 def test_csrf_token_required_for_forms_and_api(app, admin):
-    assert admin.client.post("/projects/new", data={"name": "X", "slug": "xx"}).status_code == 400
-    resp = admin.client.post("/api/v1/projects", json={"name": "X", "slug": "xx"})
+    assert admin.client.post("/integrations/new", data=INTEGRATION).status_code == 400
+    resp = admin.client.post("/api/v1/integrations", json=INTEGRATION)
     assert resp.status_code == 400 and resp.get_json()["error"]["code"] == "csrf_failed"
-    assert admin.post("/api/v1/projects", json={"name": "X", "slug": "xx"}).status_code == 201
+    assert admin.post("/api/v1/integrations", json=INTEGRATION).status_code == 201
 
 
 def test_cross_origin_post_is_rejected(app, admin):
-    resp = admin.post("/api/v1/projects", json={"name": "X", "slug": "xx"}, headers={"Origin": "https://evil.example"})
+    resp = admin.post("/api/v1/integrations", json=INTEGRATION, headers={"Origin": "https://evil.example"})
     assert resp.status_code == 403
     # Its own code, distinct from RBAC's "forbidden" (test_rbac_viewer_is_read_only): this is
     # a missing/mismatched Origin/Referer, not a permission problem.
@@ -54,27 +56,26 @@ def test_legacy_generator_routes_are_gone(app, admin, path, method):
 
 
 def test_rbac_viewer_is_read_only(app, viewer):
-    assert viewer.get("/projects/").status_code == 200
-    assert viewer.get("/projects/new").status_code == 403
-    resp = viewer.post("/api/v1/projects", json={"name": "X", "slug": "xx"})
+    assert viewer.get("/integrations/").status_code == 200
+    assert viewer.get("/integrations/new").status_code == 403
+    resp = viewer.post("/api/v1/integrations", json=INTEGRATION)
     assert resp.status_code == 403 and resp.get_json()["error"]["code"] == "forbidden"
     assert viewer.get("/admin/users/").status_code == 403
     assert viewer.get("/settings/").status_code == 403
     assert viewer.post("/jobs/run", data={"type": "integration.test", "target_id": "1"}).status_code == 403
-    assert "/projects/new" not in viewer.get("/projects/").get_data(as_text=True)
+    assert "/integrations/new" not in viewer.get("/integrations/").get_data(as_text=True)
 
 
 def test_rbac_operator_cannot_manage_users_or_settings(app, operator):
-    assert operator.post("/api/v1/projects", json={"name": "X", "slug": "xx"}).status_code == 201
+    assert operator.post("/api/v1/integrations", json=INTEGRATION).status_code == 201
     assert operator.get("/admin/users/").status_code == 403
     assert operator.post("/api/v1/users", json={"email": "z@example.com", "role": "admin"}).status_code == 403
     assert operator.get("/settings/").status_code == 403
-    assert operator.post("/api/v1/channels", json={"name": "c", "kind": "email", "target": "a@b.co"}).status_code == 403
     assert "/admin/users/" not in operator.get("/").get_data(as_text=True)
 
 
 def test_api_requires_login(app):
-    resp = app.test_client().get("/api/v1/projects")
+    resp = app.test_client().get("/api/v1/integrations")
     assert resp.status_code == 401 and resp.get_json()["error"]["code"] == "unauthorized"
 
 

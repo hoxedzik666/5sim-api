@@ -18,14 +18,13 @@ from app.extensions import db, login_manager
 from app.models import Role, User
 
 TOTP_STEP = 30
-TOTP_ISSUER = "Operations Hub"
+TOTP_ISSUER = "Delivery Hub"
 ROLES = ("admin", "operator", "viewer")
 
 _READ = {"view"}
 _OPERATE = _READ | {
-    "projects.write", "resources.write", "integrations.write", "integrations.test", "jobs.run",
-    "jobs.cancel", "schedules.write", "monitors.write", "alerts.manage", "usage.write",
-    "budgets.write", "runbooks.write", "bots.write", "audit.export", "export.config",
+    "projects.write", "integrations.write", "integrations.test", "jobs.run", "jobs.cancel",
+    "schedules.write", "alerts.manage", "audit.export", "export.config",
     "products.write", "stock.write", "links.write",
 }
 ROLE_PERMISSIONS: dict[str, set[str]] = {

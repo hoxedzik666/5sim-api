@@ -7,16 +7,7 @@
   {% if spec.name == "schedules" and can("jobs.run") %}
     {{ m.post_button(url_for('ui.schedule_run_now', obj_id=obj.id), t("action.run_now"), "btn") }}
   {% endif %}
-  {% if spec.name == "channels" and can("channels.write") %}
-    {{ m.post_button(url_for('ui.channel_test', obj_id=obj.id), t("action.send_test"), "btn") }}
-  {% endif %}
-  {% if spec.name == "monitors" and can("monitors.write") %}
-    {{ m.post_button(url_for('ui.monitor_check_now', obj_id=obj.id), t("action.check_now"), "btn") }}
-  {% endif %}
   {% if spec.name == "integrations" %}
-    {% if obj.provider == "telegram_bot" and can("bots.write") %}
-    {{ m.post_button(url_for('ui.bot_sync_page', obj_id=obj.id), t("action.sync_bot"), "btn") }}
-    {% endif %}
     {% if can("integrations.test") %}{{ m.post_button(url_for('ui.integration_test_page', obj_id=obj.id), t("action.test_connection"), "btn") }}{% endif %}
     {% if can("integrations.write") and obj.auth_type != "none" %}<a class="btn" href="{{ url_for('ui.integration_rotate_page', obj_id=obj.id) }}">{{ t("action.rotate_secret") }}</a>{% endif %}
   {% endif %}
@@ -40,7 +31,7 @@
         {% elif value is mapping %}{% if value %}<pre class="json">{{ value | tojson(indent=2) }}</pre>{% else %}<span class="subtle">—</span>{% endif %}
         {% elif value is sameas true or value is sameas false %}{{ badge("true" if value else "false", "bool") }}
         {% elif key in ("status", "last_status") %}{{ badge(value) }}
-        {% elif key in ("kind", "job_type", "min_severity", "scope", "provider", "auth_type", "environment") %}{{ t({"kind": "channelkind" if spec.name == "channels" else "kind", "job_type": "jobtype", "min_severity": "severity", "scope": "scope", "provider": "provider", "auth_type": "auth", "environment": "env"}[key] ~ "." ~ value) }}
+        {% elif key in ("kind", "job_type", "provider", "auth_type") %}{{ t({"kind": "actionkind" if spec.name == "actions" else "kind", "job_type": "jobtype", "provider": "provider", "auth_type": "auth"}[key] ~ "." ~ value) }}
         {% elif key == "interval_s" %}{{ fmt_interval(value) }}
         {% elif key.endswith("_at") %}<time datetime="{{ value }}">{{ value[:16] | replace("T", " ") }} UTC</time>
         {% elif value is iterable and value is not string %}{% for v in value %}<span class="tag">{{ v }}</span>{% endfor %}

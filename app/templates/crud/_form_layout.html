@@ -35,55 +35,10 @@
                  "fields": ["health_path", "auth_header", "rate_limit_per_min", "cost_per_call", "currency"], "grid": true},
     "show_when": {"auth_header": ("auth_type", "header")},
   },
-  "monitors": {
-    "sections": [
-      ("form.sec.monitor", ["name", "kind", "enabled"], false),
-      ("form.sec.target", ["target", "integration_id", "project_id"], false),
-      ("form.sec.timing", ["interval_s"], false),
-    ],
-    "advanced": {"title": "form.adv.monitor", "hint": "form.adv.monitor_hint",
-                 "fields": ["timeout_s", "expected_status", "failure_threshold"], "grid": true},
-  },
   "schedules": {
     "sections": [
       ("form.sec.job", ["name", "job_type", "target_id", "enabled"], false),
       ("form.sec.timing", ["interval_min", "run_at"], true),
-    ],
-  },
-  "channels": {
-    "sections": [
-      ("form.sec.channel", ["name", "kind", "target"], false),
-      ("form.sec.notify", ["integration_id", "min_severity", "enabled"], false),
-    ],
-  },
-  "budgets": {
-    "sections": [
-      ("form.sec.budget", ["name", "scope", "scope_id", "limit_amount", "currency"], true),
-      ("form.sec.alerting", ["alert_threshold_pct"], false),
-    ],
-  },
-  "usage": {
-    "sections": [
-      ("form.sec.usage", ["metric", "quantity", "unit_cost", "currency"], true),
-      ("form.sec.context", ["project_id", "integration_id", "occurred_at", "note"], true),
-    ],
-  },
-  "resources": {
-    "sections": [
-      ("form.sec.resource", ["name", "kind", "project_id", "environment", "status", "url"], true),
-      ("form.sec.meta", ["tags", "owner_id", "notes"], false),
-    ],
-  },
-  "projects": {
-    "sections": [
-      ("form.sec.project", ["name", "slug", "status"], true),
-      ("form.sec.meta", ["description", "tags", "owner_id"], false),
-    ],
-  },
-  "runbooks": {
-    "sections": [
-      ("form.sec.runbook", ["title", "project_id", "resource_id", "tags"], true),
-      ("form.sec.content", ["body"], false),
     ],
   },
 } %}

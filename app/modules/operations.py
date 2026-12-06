@@ -1,21 +1,21 @@
 from datetime import timedelta
 
-from flask import abort, flash, jsonify, redirect, render_template, request, url_for
+from flask import flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
 
 from app.common import audit
 from app.common.auth import can, require
-from app.common.crud import Column, CrudSpec, FormField, ensure_exists, get_or_404, iso, paginate, register
+from app.common.crud import Column, CrudSpec, FormField, get_or_404, iso, paginate, register
 from app.common.errors import ApiError, not_found
 from app.common.validation import F, validate
 from app.extensions import db
 from app.jobs import core as jobs
 from app.jobs.handlers import open_alert  # noqa: F401  (handlers register on import)
-from app.models import Alert, Integration, Job, Monitor, MonitorCheck, NotificationChannel, Project, Schedule
-from app.modules import api, options, ui
+from app.models import Job, Schedule
+from app.modules import api, ui
 
 JOB_STATUSES = ("queued", "running", "succeeded", "failed", "cancelled")
-MANUAL_PARAMS = {"integration.test": "integration_id", "bot.sync": "integration_id", "monitor.check": "monitor_id"}
+MANUAL_PARAMS = {"integration.test": "integration_id"}
 
 
 # ── Jobs ─────────────────────────────────────────────────────────────────────
@@ -239,209 +239,5 @@ def schedule_run_now(obj_id: int):
     job, _ = jobs.enqueue(sched.job_type, sched.params, owner_id=current_user.id, schedule_id=sched.id)
     audit.record("schedule.run_now", "schedule", sched.id, {"job_id": job.id})
     db.session.commit()
-    flash("flash.job_queued", "success")
-    return redirect(url_for("ui.job_detail", job_id=job.id))
-
-
-# ── Monitors ─────────────────────────────────────────────────────────────────
-def _monitor_save(obj: Monitor, data: dict, is_new: bool) -> None:
-    ensure_exists(Integration, data.get("integration_id"), "integration_id")
-    ensure_exists(Project, data.get("project_id"), "project_id")
-    kind = data.get("kind", obj.kind)
-    if kind == "http" and not (data.get("target") or obj.target):
-        raise ApiError("validation_error", "Validation failed", 422, fields={"target": "required"})
-    if kind == "integration" and not (data.get("integration_id") or obj.integration_id):
-        raise ApiError("validation_error", "Validation failed", 422, fields={"integration_id": "required"})
-
-
-def monitor_json(m: Monitor) -> dict:
-    return {"id": m.id, "name": m.name, "kind": m.kind, "target": m.target, "integration_id": m.integration_id,
-            "project_id": m.project_id, "interval_s": m.interval_s, "timeout_s": m.timeout_s,
-            "expected_status": m.expected_status, "failure_threshold": m.failure_threshold, "enabled": m.enabled,
-            "last_status": m.last_status, "last_checked_at": iso(m.last_checked_at),
-            "consecutive_failures": m.consecutive_failures}
-
-
-def _monitor_detail(m: Monitor) -> dict:
-    checks = db.session.scalars(db.select(MonitorCheck).where(MonitorCheck.monitor_id == m.id)
-                                .order_by(MonitorCheck.checked_at.desc()).limit(50)).all()
-    ok = sum(1 for c in checks if c.ok)
-    latencies = [c.latency_ms for c in checks if c.latency_ms is not None]
-    return {"checks": checks, "uptime_pct": round(ok * 100 / len(checks), 1) if checks else None,
-            "avg_latency": int(sum(latencies) / len(latencies)) if latencies else None,
-            "alerts": db.session.scalars(db.select(Alert).where(Alert.source_type == "monitor", Alert.source_id == m.id)
-                                         .order_by(Alert.opened_at.desc()).limit(10)).all()}
-
-
-monitors_spec = CrudSpec(
-    name="monitors", model=Monitor, write_perm="monitors.write",
-    schema={
-        "name": F("str", required=True, max_len=120),
-        "kind": F("str", required=True, choices=options.MONITOR_KINDS),
-        "target": F("url", default=""),
-        "integration_id": F("id"),
-        "project_id": F("id"),
-        "interval_s": F("int", min_value=30, max_value=86400, default=300),
-        "timeout_s": F("int", min_value=1, max_value=60, default=10),
-        "expected_status": F("int", min_value=100, max_value=599, default=200),
-        "failure_threshold": F("int", min_value=1, max_value=20, default=2),
-        "enabled": F("bool"),
-    },
-    form=[FormField("name"), FormField("kind", "select", options.enum(options.MONITOR_KINDS, "monitorkind"), translate_options=True),
-          FormField("target", "url", help=True), FormField("integration_id", "select", options.integrations()),
-          FormField("project_id", "select", options.projects), FormField("interval_s", "number"),
-          FormField("timeout_s", "number"), FormField("expected_status", "number"),
-          FormField("failure_threshold", "number", help=True), FormField("enabled", "checkbox")],
-    columns=[Column("name", "link"), Column("kind", "enum:monitorkind"), Column("last_status", "status"),
-             Column("last_checked_at", "datetime"), Column("enabled", "bool")],
-    order_by=Monitor.name, serialize=monitor_json, before_save=_monitor_save,
-    detail_template="operations/monitor_detail.html", detail_context=_monitor_detail,
-)
-register(ui, api, monitors_spec)
-
-
-@ui.route("/monitors/<int:obj_id>/check", methods=["POST"])
-@require("monitors.write")
-def monitor_check_now(obj_id: int):
-    mon = get_or_404(monitors_spec, obj_id)
-    job, _ = jobs.enqueue("monitor.check", {"monitor_id": mon.id}, owner_id=current_user.id)
-    audit.record("monitor.check_requested", "monitor", mon.id, {"job_id": job.id})
-    db.session.commit()
-    flash("flash.job_queued", "success")
-    return redirect(url_for("ui.job_detail", job_id=job.id))
-
-
-@api.route("/monitors/<int:obj_id>/checks")
-@require("view")
-def monitor_checks_api(obj_id: int):
-    get_or_404(monitors_spec, obj_id)
-    checks = db.session.scalars(db.select(MonitorCheck).where(MonitorCheck.monitor_id == obj_id)
-                                .order_by(MonitorCheck.checked_at.desc()).limit(200)).all()
-    return jsonify({"items": [{"ok": c.ok, "status_code": c.status_code, "latency_ms": c.latency_ms,
-                               "message": c.message, "checked_at": iso(c.checked_at)} for c in checks]})
-
-
-# ── Alerts ───────────────────────────────────────────────────────────────────
-def alert_json(a: Alert) -> dict:
-    return {"id": a.id, "source_type": a.source_type, "source_id": a.source_id, "severity": a.severity,
-            "title": a.title, "message": a.message, "status": a.status, "opened_at": iso(a.opened_at),
-            "acknowledged_by": a.acknowledged_by, "resolved_at": iso(a.resolved_at)}
-
-
-def _alert_query(args):
-    query = db.select(Alert).order_by(Alert.opened_at.desc())
-    status = args.get("status", "active")
-    if status == "active":
-        query = query.where(Alert.status != "resolved")
-    elif status in {"open", "acknowledged", "resolved"}:
-        query = query.where(Alert.status == status)
-    if args.get("severity") in options.SEVERITIES:
-        query = query.where(Alert.severity == args["severity"])
-    return query
-
-
-def _alert_action(alert_id: int, action: str) -> Alert:
-    alert = db.session.get(Alert, alert_id)
-    if alert is None:
-        raise not_found("alert")
-    if action == "acknowledge":
-        if alert.status != "open":
-            raise ApiError("invalid_state", "Only open alerts can be acknowledged", 409)
-        alert.status = "acknowledged"
-        alert.acknowledged_by = current_user.id
-    elif action == "resolve":
-        if alert.status == "resolved":
-            raise ApiError("invalid_state", "Alert already resolved", 409)
-        alert.status = "resolved"
-        alert.resolved_at = jobs.now()
-    else:
-        abort(404)
-    audit.record(f"alert.{action}d" if action == "resolve" else "alert.acknowledged", "alert", alert.id)
-    db.session.commit()
-    return alert
-
-
-@ui.route("/alerts/")
-@require("view")
-def alerts_list():
-    args = {k: v for k, v in request.args.items() if v}
-    page = int(args["page"]) if args.get("page", "").isdigit() else 1
-    items, total = paginate(_alert_query(args), page)
-    return render_template("operations/alerts.html", items=items, total=total, page=page, args=args)
-
-
-@ui.route("/alerts/<int:alert_id>/<action>", methods=["POST"])
-@require("alerts.manage")
-def alert_action_page(alert_id: int, action: str):
-    _alert_action(alert_id, action)
-    flash("flash.saved", "success")
-    return redirect(request.referrer if (request.referrer or "").startswith(request.host_url) else url_for("ui.alerts_list"))
-
-
-@api.route("/alerts")
-@require("view")
-def alerts_api():
-    args = {k: v for k, v in request.args.items() if v}
-    items = db.session.scalars(_alert_query(args).limit(200)).all()
-    return jsonify({"items": [alert_json(a) for a in items], "total": len(items)})
-
-
-@api.route("/alerts/<int:alert_id>/<action>", methods=["POST"])
-@require("alerts.manage")
-def alert_action_api(alert_id: int, action: str):
-    return jsonify(alert_json(_alert_action(alert_id, action)))
-
-
-# ── Notification channels ────────────────────────────────────────────────────
-def _channel_save(obj: NotificationChannel, data: dict, is_new: bool) -> None:
-    kind = data.get("kind", obj.kind)
-    if kind == "email":
-        validate({"target": data.get("target", obj.target)}, {"target": F("email", required=True)})
-        data["integration_id"] = None
-    else:
-        integration_id = data.get("integration_id", obj.integration_id)
-        bot = db.session.get(Integration, integration_id) if integration_id else None
-        if bot is None or bot.provider != "telegram_bot":
-            raise ApiError("validation_error", "Validation failed", 422, fields={"integration_id": "bot_required"})
-
-
-def channel_json(c: NotificationChannel) -> dict:
-    return {"id": c.id, "name": c.name, "kind": c.kind, "target": c.target, "integration_id": c.integration_id,
-            "min_severity": c.min_severity, "enabled": c.enabled}
-
-
-channels_spec = CrudSpec(
-    name="channels", model=NotificationChannel, write_perm="channels.write",
-    schema={
-        "name": F("str", required=True, max_len=120),
-        "kind": F("str", required=True, choices=options.CHANNEL_KINDS),
-        "target": F("str", required=True, max_len=254),
-        "integration_id": F("id"),
-        "min_severity": F("str", choices=options.SEVERITIES, default="warning"),
-        "enabled": F("bool"),
-    },
-    form=[FormField("name"), FormField("kind", "select", options.enum(options.CHANNEL_KINDS, "channelkind"), translate_options=True),
-          FormField("target", help=True), FormField("integration_id", "select", options.integrations("telegram_bot")),
-          FormField("min_severity", "select", options.enum(options.SEVERITIES, "severity"), translate_options=True),
-          FormField("enabled", "checkbox")],
-    columns=[Column("name", "link"), Column("kind", "enum:channelkind"), Column("target"),
-             Column("min_severity", "enum:severity"), Column("enabled", "bool")],
-    order_by=NotificationChannel.name, serialize=channel_json, before_save=_channel_save, sets_created_by=False,
-)
-register(ui, api, channels_spec)
-
-
-@ui.route("/channels/<int:obj_id>/test", methods=["POST"])
-@require("channels.write")
-def channel_test(obj_id: int):
-    channel = get_or_404(channels_spec, obj_id)
-    alert = Alert(source_type="channel_test", source_id=channel.id, severity="critical", status="resolved",
-                  title=f"Test notification: {channel.name}", message="This is a test from Operations Hub.",
-                  resolved_at=jobs.now())
-    db.session.add(alert)
-    db.session.flush()
-    audit.record("channel.tested", "channel", channel.id)
-    db.session.commit()
-    job, _ = jobs.enqueue("alert.notify", {"alert_id": alert.id, "channel_id": channel.id}, owner_id=current_user.id)
     flash("flash.job_queued", "success")
     return redirect(url_for("ui.job_detail", job_id=job.id))

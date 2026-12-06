@@ -113,20 +113,16 @@
       {% if can("integrations.test") %}
       {{ m.post_button(url_for('ui.integration_test_page', obj_id=c.id), t("action.test_connection")) }}
       {% endif %}
-      {% if c.provider == "telegram_bot" and can("bots.write") %}
-      {{ m.post_button(url_for('ui.bot_sync_page', obj_id=c.id), t("action.sync_bot")) }}
-      {% endif %}
       {% if can("integrations.write") %}
       <a class="btn btn-sm" href="{{ url_for('ui.integration_rotate_page', obj_id=c.id) }}">{{ t("action.rotate_secret") }}</a>
       {% endif %}
     </div>
     {% endfor %}
+    {% if can("stock.write") %}
     <div class="filters">
-      <a class="btn btn-sm" href="{{ url_for('ui.bots') }}">{{ t("nav.bots") }}</a>
-      {% if can("stock.write") %}
       <a class="btn btn-sm" href="{{ url_for('ui.telegram_hub') }}">{{ t("nav.telegram") }}</a>
-      {% endif %}
     </div>
+    {% endif %}
   </div>
 </section>
 

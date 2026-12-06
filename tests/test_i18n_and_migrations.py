@@ -35,21 +35,20 @@ def test_every_static_key_exists():
 def test_every_enum_and_field_is_translated(app):
     from app.common.crud import CrudSpec
     from app.jobs.core import HANDLERS
-    from app.modules import catalog, delivery, finance, integrations, operations, options
+    from app.modules import delivery, integrations, operations, options
 
     en = _catalog("en")
-    for prefix, values in (("status", options.STATUSES), ("kind", options.RESOURCE_KINDS), ("env", options.ENVIRONMENTS),
+    for prefix, values in (("status", options.STATUSES), ("env", options.ENVIRONMENTS),
                            ("provider", options.PROVIDERS), ("auth", options.AUTH_TYPES), ("severity", options.SEVERITIES),
-                           ("channelkind", options.CHANNEL_KINDS), ("monitorkind", options.MONITOR_KINDS),
-                           ("scope", options.BUDGET_SCOPES), ("jobtype", list(HANDLERS)),
+                           ("channelkind", options.CHANNEL_KINDS), ("jobtype", list(HANDLERS)),
                            ("status", operations.JOB_STATUSES), ("productkind", options.PRODUCT_KINDS),
                            ("bundlemode", options.BUNDLE_MODES), ("actionkind", options.ACTION_KINDS),
                            ("linkstatus", options.LINK_STATUSES), ("stock.status", options.STOCK_STATUSES)):
         for value in values:
             assert f"{prefix}.{value}" in en, f"{prefix}.{value}"
-    specs = list({v.name: v for m in (catalog, finance, integrations, operations, delivery)
+    specs = list({v.name: v for m in (integrations, operations, delivery)
                   for v in vars(m).values() if isinstance(v, CrudSpec)}.values())
-    assert len(specs) == 11  # + delivery: products, actions
+    assert len(specs) == 4  # integrations, schedules + delivery: products, actions
     for spec in specs:
         for key in ("plural", "new", "edit", "empty"):
             assert f"entity.{spec.name}.{key}" in en
@@ -79,12 +78,16 @@ def test_roles_seeded_and_audit_log_is_append_only(app):
 
 
 def test_legacy_migration_keeps_metadata_drops_secrets_and_moves_totp(app):
-    """Downgrade to 0001, recreate the old tables with fake data, upgrade again."""
+    """Downgrade to 0001, recreate the old tables with fake data, upgrade again.
+
+    The legacy accounts land in `resources`, a table that migration 0007 drops: the metadata is
+    checked at revision 0006, then the upgrade continues to head.
+    """
     import pyotp
     from flask_migrate import downgrade, upgrade
 
     from app.common import crypto
-    from app.models import Resource, User
+    from app.models import User
 
     secret = pyotp.random_base32()
     with app.app_context():
@@ -104,17 +107,53 @@ def test_legacy_migration_keeps_metadata_drops_secrets_and_moves_totp(app):
         app.config["BOOTSTRAP_PASSWORD"] = "legacy panel password"
         app.config["BOOTSTRAP_EMAIL"] = "Owner@Example.com"
         try:
-            upgrade()
+            upgrade(revision="0006")
         finally:
             app.config["BOOTSTRAP_PASSWORD"] = ""
         inspector = db.inspect(db.engine)
         assert not inspector.has_table("tgacc") and not inspector.has_table("panel_auth")
-        resource = db.session.scalars(db.select(Resource)).one()
-        assert resource.name == "Telegram account ••2233" and resource.kind == "telegram_account"
-        dumped = json.dumps({"n": resource.name, "a": resource.attributes, "notes": resource.notes})
+        row = db.session.execute(text("SELECT name, kind, attributes, notes FROM resources")).one()
+        assert row.name == "Telegram account ••2233" and row.kind == "telegram_account"
+        dumped = json.dumps({"n": row.name, "a": row.attributes, "notes": row.notes})
         for leaked in ("SESSIONSTRING", "2fa-secret", "apihash", "apiid", "600 111", "sessions/"):
             assert leaked not in dumped
         admin = db.session.scalars(db.select(User)).one()
         assert admin.email == "owner@example.com" and admin.must_change_password and "admin" in admin.role_names
         with app.test_request_context():
             assert crypto.decrypt(admin.mfa_secret_enc) == secret
+        upgrade()  # 0007 removes `resources` again; leave the database at head
+        assert not db.inspect(db.engine).has_table("resources")
+
+
+V1_TABLES = ("monitor_checks", "monitors", "usage_records", "runbooks", "budgets", "resources")
+KEPT_TABLES = ("projects", "alerts", "notification_channels", "integrations")
+
+
+def test_migration_0007_drops_the_v1_modules_both_ways(app):
+    """Round trip: the six v1 tables come back on downgrade and go again on upgrade, while
+    projects, alerts, notification_channels and integrations.project_id survive both directions."""
+    from flask_migrate import downgrade, upgrade
+
+    def tables():
+        inspector = db.inspect(db.engine)
+        return {t for t in V1_TABLES + KEPT_TABLES if inspector.has_table(t)}
+
+    def integration_columns():
+        return {c["name"] for c in db.inspect(db.engine).get_columns("integrations")}
+
+    with app.app_context():
+        assert tables() == set(KEPT_TABLES)
+        downgrade(revision="0006")
+        assert tables() == set(V1_TABLES) | set(KEPT_TABLES)
+        assert "project_id" in integration_columns()
+        inspector = db.inspect(db.engine)
+        indexes = {i["name"] for table in V1_TABLES for i in inspector.get_indexes(table)}
+        assert {"ix_resources_project_kind", "ix_monitor_checks_monitor_time", "ix_usage_time"} <= indexes
+        db.session.execute(text("INSERT INTO app_settings (key, value) VALUES "
+                                "('retention.monitor_checks_days', '30'::jsonb) ON CONFLICT (key) DO NOTHING"))
+        db.session.commit()
+        upgrade()
+        assert tables() == set(KEPT_TABLES)
+        assert "project_id" in integration_columns()
+        assert db.session.scalar(
+            text("SELECT count(*) FROM app_settings WHERE key = 'retention.monitor_checks_days'")) == 0
