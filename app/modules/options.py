@@ -12,11 +12,11 @@ SEVERITIES = ("info", "warning", "critical")
 CHANNEL_KINDS = ("email", "telegram_bot")
 MONITOR_KINDS = ("http", "integration")
 BUDGET_SCOPES = ("global", "project", "integration")
-PRODUCT_KINDS = ("secret_bundle", "action_only")
+PRODUCT_KINDS = ("secret_bundle", "action_only", "telegram_account")
 BUNDLE_MODES = ("pool", "shared")
 ACTION_KINDS = ("webhook", "telegram_message")
 STOCK_STATUSES = ("available", "reserved", "delivered", "disabled", "failed")
-LINK_STATUSES = ("active", "claimed", "delivered", "failed", "expired", "revoked")
+LINK_STATUSES = ("active", "claimed", "delivered", "failed", "expired", "revoked", "handoff")
 
 
 def enum(values, prefix: str):

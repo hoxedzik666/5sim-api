@@ -406,7 +406,7 @@ def test_key_download_requires_the_claim_cookie(app, admin):
     assert stranger.get(f"/d/{token}/key.asc").status_code == 404  # active: nothing delivered yet
     claim(owner, token)
     assert stranger.get(f"/d/{token}/key.asc").status_code == 404
-    assert stranger.get(f"/d/{token}/status").status_code == 403
+    assert stranger.get(f"/d/{token}/status").status_code == 401
     resp = owner.get(f"/d/{token}/key.asc")
     assert resp.status_code == 200 and resp.mimetype == "application/pgp-keys"
     assert "attachment" in resp.headers["Content-Disposition"] and KEY_MARKER in resp.get_data(as_text=True)

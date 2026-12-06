@@ -107,10 +107,7 @@ the owner's bot). **Decision.**
 - Delivered payloads are purged after `retention.delivered_secret_days` (default 14).
 - Old Operations Hub modules leave the navigation now and the code later (plan stage E).
 
-**Out of scope (not implemented):** the `telegram_account` product type, the 5SIM generator, Telegram
-login/session import, relaying login codes and handing accounts over (plan stage D, decisions D1 and
-D6). ADR-001 stays in force; Telegram's terms do not allow transferring accounts, and the panel does
-not provide that.
+**Telegram accounts:** initially deferred (stage D decisions D1/D6 pending). Superseded by ADR-011.
 
 **Consequences.** Losing `APP_ENCRYPTION_KEY` loses the stock: keep a copy of the key off the server,
 separate from database backups. A `shared` bundle leaks to everyone if one buyer leaks it; prefer a
@@ -133,3 +130,26 @@ pool or one key per release.
 **Accepted risk.** Sessions are signed cookies: logging out clears the cookie in that browser but a
 copied cookie stays valid until it expires (8 h). "Sign out everywhere" (session version bump)
 revokes all of a user's sessions; server-side session storage is the follow-up if this matters.
+
+## ADR-011: Stage D — Telegram account product type in scope (2026-12-06)
+
+**Status:** Accepted (supersedes the "out of scope" note in ADR-009 for Telegram accounts).
+
+**Decision.** The owner has explicitly requested Stage D: `telegram_account` as a third product type,
+including the 5SIM generator, manual login, session import and OTP relay delivery (port of
+`_sell_push_code_flow` from `ffcbc64`). This supersedes the deferral in ADR-009.
+
+Implementation constraints (all from the plan §3 and §6):
+- Sessions stored only in `stock_items.payload_enc` (Fernet); no `sessions/` files; session strings
+  never sent to the browser or written to logs.
+- Delivery page shows the buyer only the phone number and 2FA password; the OTP code from 777000
+  is shown via polling `/d/<token>/status` (requires claim cookie).
+- A separate `telegram` RQ queue with its own worker and 15-minute job timeout, so long handoff jobs
+  do not block the main queue.
+- The 5SIM API key, Telegram API ID and API hash stored as env vars only (`FIVESIM_API_KEY`,
+  `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`); never hardcoded.
+- Tests mock Telethon and 5SIM; no real network calls in the test suite.
+
+**Known risk (documented in plan §8).** Telegram's terms prohibit transferring accounts. The panel
+does not eliminate account blocks; a complaints policy (replacement within 24 h) is recommended. The
+owner accepts this risk.

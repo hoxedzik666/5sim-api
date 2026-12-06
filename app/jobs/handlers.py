@@ -381,3 +381,229 @@ def stock_purge(params: dict[str, Any], job: Job) -> dict[str, Any]:
     from app.services import delivery
 
     return delivery.purge_delivered()
+
+
+# ── Telegram account delivery (ADR-011) ─────────────────────────────────────
+
+@handler("tg_generator", queue="telegram", timeout=360, max_attempts=1,
+         manual=True, permission="stock.write")
+def tg_generator(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
+    import time
+
+    from app.extensions import db
+    from app.models import Product
+    from app.services import delivery
+    from app.services import fivesim as fsvc
+    from app.services import telegram as tgsvc
+
+    product_id = params["product_id"]
+    order_id = params["order_id"]
+    phone = params["phone"]
+    phone_code_hash = params.get("phone_code_hash", "")
+    created_by = params.get("created_by")
+
+    client = fsvc.FiveSimClient(current_app.config["FIVESIM_API_KEY"])
+    product = db.session.get(Product, product_id)
+    if not product:
+        raise PermanentJobError(f"product {product_id} not found")
+
+    code = ""
+    for _ in range(60):   # up to 5 min
+        time.sleep(5)
+        data = client.check_order(order_id)
+        if data.get("status") == "RECEIVED":
+            sms = data.get("sms") or []
+            if sms:
+                text = sms[-1].get("text", "")
+                m = re.search(r"\b(\d{5,6})\b", text)
+                if m:
+                    code = m.group(1)
+                    break
+        if data.get("status") in ("CANCELLED", "TIMEOUT", "BANNED"):
+            raise PermanentJobError(f"order {order_id} status: {data.get('status')}")
+
+    if not code:
+        client.cancel_order(order_id)
+        raise PermanentJobError(f"no SMS code received for order {order_id}")
+
+    try:
+        session_string = tgsvc.start_session(phone, code, phone_code_hash, None,
+                                              current_app.config)
+        label = f"5sim-{order_id}"
+        delivery.add_tg_stock(product, label, phone, session_string, "", created_by)
+        db.session.commit()
+        client.finish_order(order_id)
+    except Exception:
+        client.cancel_order(order_id)
+        raise
+    return {"order_id": order_id}
+
+
+@handler("tg_manual_login", queue="telegram", timeout=720, max_attempts=1,
+         manual=True, permission="stock.write")
+def tg_manual_login(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
+    import time
+
+    from app.extensions import db, get_redis
+    from app.models import Product
+    from app.services import delivery
+    from app.services import telegram as tgsvc
+
+    product_id = params["product_id"]
+    phone = params["phone"]
+    phone_code_hash = params["phone_code_hash"]
+    created_by = params.get("created_by")
+
+    product = db.session.get(Product, product_id)
+    if not product:
+        raise PermanentJobError(f"product {product_id} not found")
+
+    r = get_redis()
+    r.setex(f"tg:awaiting_code:{job.id}", 720, "1")
+
+    code = None
+    for _ in range(200):   # up to ~600 s
+        time.sleep(3)
+        raw = r.get(f"tg:input:{job.id}")
+        if raw:
+            code = raw.decode().strip()
+            r.delete(f"tg:input:{job.id}")
+            break
+
+    if not code:
+        r.delete(f"tg:awaiting_code:{job.id}")
+        raise PermanentJobError("no code received within timeout")
+
+    r.delete(f"tg:awaiting_code:{job.id}")
+    password = None
+
+    try:
+        session_string = tgsvc.start_session(phone, code, phone_code_hash, None,
+                                              current_app.config)
+    except Exception as exc:
+        if "SessionPasswordNeeded" in type(exc).__name__ or "SessionPasswordNeededError" in str(exc):
+            r.setex(f"tg:awaiting_2fa:{job.id}", 180, "1")
+            for _ in range(50):
+                time.sleep(3)
+                raw = r.get(f"tg:input:{job.id}")
+                if raw:
+                    password = raw.decode().strip()
+                    r.delete(f"tg:input:{job.id}")
+                    break
+            r.delete(f"tg:awaiting_2fa:{job.id}")
+            if not password:
+                raise PermanentJobError("2FA password not provided in time") from exc
+            session_string = tgsvc.start_session(phone, code, phone_code_hash, password,
+                                                  current_app.config)
+        else:
+            raise
+
+    label = f"manual-{phone[-4:]}"
+    delivery.add_tg_stock(product, label, phone, session_string, password or "", created_by)
+    db.session.commit()
+    return {"phone": phone[-4:]}  # masked
+
+
+@handler("tg_import_session", queue="telegram", timeout=60, max_attempts=1,
+         manual=True, permission="stock.write")
+def tg_import_session(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
+    import base64
+
+    from app.extensions import db
+    from app.models import Product
+    from app.services import delivery
+    from app.services import telegram as tgsvc
+
+    product_id = params["product_id"]
+    phone = params["phone"]
+    session_b64 = params["session_b64"]
+    password_2fa = params.get("password_2fa", "")
+    label = params.get("label", f"import-{phone[-4:]}")
+    created_by = params.get("created_by")
+
+    session_string = base64.b64decode(session_b64.encode()).decode()
+
+    product = db.session.get(Product, product_id)
+    if not product:
+        raise PermanentJobError(f"product {product_id} not found")
+
+    if not tgsvc.validate_session(session_string, current_app.config):
+        raise PermanentJobError("invalid_session")
+
+    delivery.add_tg_stock(product, label, phone, session_string, password_2fa, created_by)
+    db.session.commit()
+    return {"phone": phone[-4:]}
+
+
+@handler("tg_handoff", queue="telegram", timeout=960, max_attempts=1,
+         manual=False, permission="links.write")
+def tg_handoff(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
+    from app.common import crypto
+    from app.extensions import db, get_redis
+    from app.models import DeliveryLink, StockItem
+    from app.services import telegram as tgsvc
+
+    link_id = params["link_id"]
+    item_id = params["item_id"]
+
+    r = get_redis()
+
+    item = db.session.get(StockItem, item_id)
+    if not item or not item.payload_enc:
+        raise PermanentJobError(f"stock item {item_id} not found or purged")
+
+    payload = json.loads(crypto.decrypt(item.payload_enc))
+    session_string = payload["session_string"]  # only in memory, never logged
+
+    r.setex(f"tg:status:{link_id}", 960, "listening")
+
+    def _on_code(code: str) -> None:
+        r.setex(f"tg:code:{link_id}", 600, code)
+        r.setex(f"tg:status:{link_id}", 960, "code_shown")
+
+    # run_handoff_flow: listens for 777000 messages, detects new auth, cleans up
+    login_detected = tgsvc.run_handoff_flow(session_string, current_app.config, on_code=_on_code)
+
+    del session_string  # clear from local scope
+
+    # Purge the session from the DB regardless of outcome
+    db.session.execute(
+        db.update(StockItem).where(StockItem.id == item_id).values(payload_enc="", status="delivered")
+        .execution_options(synchronize_session=False)
+    )
+
+    if login_detected:
+        r.setex(f"tg:status:{link_id}", 60, "delivered")
+        db.session.execute(
+            db.update(DeliveryLink)
+            .where(DeliveryLink.id == link_id, DeliveryLink.status.in_(["claimed", "handoff"]))
+            .values(status="delivered")
+        )
+    else:
+        r.setex(f"tg:status:{link_id}", 60, "timeout")
+
+    db.session.commit()
+    return {"delivered": login_detected}
+
+
+@handler("tg_cleanup", queue="telegram", timeout=60, max_attempts=2,
+         manual=True, permission="stock.write")
+def tg_cleanup(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
+    from app.common import crypto
+    from app.extensions import db
+    from app.models import StockItem
+    from app.services import telegram as tgsvc
+
+    item_id = params["item_id"]
+    item = db.session.get(StockItem, item_id)
+    if not item or not item.payload_enc:
+        return None
+
+    payload = json.loads(crypto.decrypt(item.payload_enc))
+    session_string = payload.get("session_string", "")
+    if session_string:
+        tgsvc.cleanup_session(session_string, current_app.config)
+
+    item.status = "disabled"
+    db.session.commit()
+    return {"item_id": item_id}

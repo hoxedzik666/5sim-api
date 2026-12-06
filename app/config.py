@@ -93,6 +93,11 @@ class Config:
     BACKUP_DIR = os.getenv("BACKUP_DIR", os.path.join(os.path.dirname(os.path.dirname(__file__)), "backups"))
     OUTBOUND_TIMEOUT_SEC = _int("OUTBOUND_TIMEOUT_SEC", 10)
 
+    # Stage D — Telegram account delivery (ADR-011)
+    FIVESIM_API_KEY: str = os.getenv("FIVESIM_API_KEY", "")
+    TELEGRAM_API_ID: str = os.getenv("TELEGRAM_API_ID", "")
+    TELEGRAM_API_HASH: str = os.getenv("TELEGRAM_API_HASH", "")
+
     def validate(self) -> None:
         if not self.SECRET_KEY:
             raise RuntimeError("FLASK_SECRET_KEY is required — set it in .env")

@@ -101,9 +101,98 @@ def claim(token: str):
 def status(token: str):
     link = _link(token)
     if not delivery.holds_claim(link, _claim_cookie()):
-        return jsonify({"error": {"code": "forbidden", "message": "Claim this link first"}}), 403
+        abort(401)
+    if link.product.kind == "telegram_account":
+        from app.extensions import get_redis
+        r = get_redis()
+        status_raw = r.get(f"tg:status:{link.id}")
+        tg_status = status_raw.decode() if status_raw else "waiting"
+        tg_code = None
+        if tg_status == "code_shown":
+            code_raw = r.get(f"tg:code:{link.id}")
+            tg_code = code_raw.decode() if code_raw else None
+        response = jsonify({"status": tg_status, "code": tg_code})
+        response.headers["Cache-Control"] = "no-store"
+        return response
     return jsonify({"status": link.status, "actions": delivery.action_progress(link),
                     "results": len(delivery.link_results(link))})
+
+
+@bp.route("/<token>/start-handoff", methods=["POST"])
+def start_handoff(token: str):
+    """Enqueue tg_handoff for a claimed telegram_account link (buyer triggers code-relay mode)."""
+    link = _link(token)
+    if not delivery.holds_claim(link, _claim_cookie()):
+        abort(401)
+    if link.product.kind != "telegram_account":
+        abort(404)
+    if link.stock_item_id is None:
+        abort(409)
+    from app.extensions import get_redis
+    from app.jobs.core import enqueue as _enqueue
+    r = get_redis()
+    tg_job, created = _enqueue("tg_handoff", {"link_id": link.id, "item_id": link.stock_item_id})
+    if created:
+        from app.extensions import db as _db
+        from app.models import DeliveryLink as _DL
+        _db.session.execute(
+            _db.update(_DL).where(_DL.id == link.id).values(tg_job_id=str(tg_job.id))
+        )
+        r.setex(f"tg:status:{link.id}", 1200, "listening")
+        _db.session.commit()
+    response = jsonify({"ok": True, "job_id": tg_job.id})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@bp.route("/<token>/session", methods=["POST"])
+def session_download(token: str):
+    """Synchronously prepare and return the session JSON for a claimed telegram_account link."""
+    link = _link(token)
+    if not delivery.holds_claim(link, _claim_cookie()):
+        abort(401)
+    if link.product.kind != "telegram_account":
+        abort(404)
+    item = link.stock_item
+    if item is None or not item.payload_enc:
+        abort(410)  # already purged
+    import json as _json
+
+    from app.common import crypto
+    from app.extensions import db as _db
+    from app.extensions import get_redis
+    from app.models import DeliveryLink as _DL
+    from app.models import StockItem as _SI
+    from app.services.telegram import prepare_session_for_download
+
+    full = _json.loads(crypto.decrypt(item.payload_enc))
+    phone = full.get("phone", "")
+    session_string = full.get("session_string", "")
+    del full  # clear references
+
+    result = prepare_session_for_download(session_string, phone, current_app.config)
+    del session_string  # clear from local scope
+
+    # Purge the session from DB and mark delivered
+    _db.session.execute(
+        _db.update(_SI).where(_SI.id == item.id).values(payload_enc="", status="delivered")
+        .execution_options(synchronize_session=False)
+    )
+    _db.session.execute(
+        _db.update(_DL).where(_DL.id == link.id, _DL.status == "claimed")
+        .values(status="delivered").execution_options(synchronize_session=False)
+    )
+    r = get_redis()
+    r.setex(f"tg:status:{link.id}", 60, "delivered")
+    audit.record("link.delivered", "delivery_link", link.id, {"product_id": link.product_id,
+                                                               "via": "session_download"}, actor_label="buyer")
+    _db.session.commit()
+
+    import json as _json2
+    name = f"session_{phone[-4:]}.json" if phone else "session.json"
+    return Response(_json2.dumps(result), mimetype="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"',
+                             "Cache-Control": "no-store"})
 
 
 @bp.route("/<token>/key.asc")

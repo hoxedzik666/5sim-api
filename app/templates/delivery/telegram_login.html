@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("telegram.login_title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("telegram.login_title"), "", t("nav.telegram"), url_for('ui.stock_list')) %}{% endcall %}
+<section class="panel">
+  <div class="panel-body">
+    {{ m.form_error(errors) }}
+    <form method="post" class="form">
+      {{ m.csrf() }}
+      {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, required=True) }}
+      {{ m.field("phone", t("telegram.phone_label"), values.get("phone", ""), errors, required=True) }}
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit">{{ t("telegram.start_login") }}</button>
+        <a class="btn" href="{{ url_for('ui.stock_list') }}">{{ t("action.cancel") }}</a>
+      </div>
+    </form>
+  </div>
+</section>
+{% endblock %}

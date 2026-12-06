@@ -23,7 +23,7 @@ from flask import current_app, request
 
 from app.common import audit, crypto
 from app.common.errors import ApiError
-from app.extensions import db
+from app.extensions import db, get_redis
 from app.jobs.core import create_job, now, push
 from app.models import AppSetting, DeliveryLink, Job, Product, ProductAction, StockItem
 
@@ -67,7 +67,7 @@ def bundle_payload(key_asc: str, password: str, files_url: str = "") -> dict[str
 
 
 def add_stock(product: Product, label: str, payload: dict[str, str]) -> StockItem:
-    if product.kind != "secret_bundle":
+    if product.kind not in ("secret_bundle",):
         raise ApiError("not_allowed", "This product type has no stock", 409)
     label = (label or "").strip()[:120]
     if not label:
@@ -75,6 +75,32 @@ def add_stock(product: Product, label: str, payload: dict[str, str]) -> StockIte
     item = StockItem(product_id=product.id, label=label, status="available",
                      payload_enc=crypto.encrypt(json.dumps(payload)), meta={"source": "manual"},
                      created_by=_user_id())
+    db.session.add(item)
+    db.session.flush()
+    audit.record("stock.added", "stock_item", item.id, {"product_id": product.id})
+    return item
+
+
+def add_tg_stock(product: Product, label: str, phone: str,
+                 session_string: str, password_2fa: str,
+                 created_by: int | None) -> StockItem:
+    """Add a Telegram account stock item. The session string is stored encrypted; never logged."""
+    if product.kind != "telegram_account":
+        raise ApiError("not_allowed", "Not a telegram_account product", 409)
+    if product.bundle_mode == "shared":
+        raise ApiError("not_allowed", "telegram_account products cannot use shared mode", 409)
+    label = (label or "").strip()[:120]
+    if not label:
+        label = f"tg-{phone[-4:]}" if phone else "tg-import"
+    payload = {"phone": phone, "session_string": session_string, "password_2fa": password_2fa}
+    item = StockItem(
+        product_id=product.id,
+        label=label,
+        status="available",
+        payload_enc=crypto.encrypt(json.dumps(payload)),
+        meta={"source": "telegram"},
+        created_by=created_by,
+    )
     db.session.add(item)
     db.session.flush()
     audit.record("stock.added", "stock_item", item.id, {"product_id": product.id})
@@ -137,7 +163,7 @@ def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | 
                         status="active", expires_at=now() + timedelta(hours=ttl_h or product.default_ttl_h),
                         max_views=max_views or product.default_max_views, created_by=_user_id())
     item = None
-    if product.kind == "secret_bundle":
+    if product.kind in ("secret_bundle", "telegram_account"):
         query = db.select(StockItem).where(StockItem.product_id == product.id, StockItem.status == "available")
         if product.bundle_mode == "pool":
             item = db.session.scalar(query.order_by(StockItem.id).limit(1).with_for_update(skip_locked=True))
@@ -195,6 +221,14 @@ def claim(link: DeliveryLink) -> str | None:
         db.session.execute(db.update(StockItem).where(StockItem.id == link.stock_item_id)
                            .values(status="delivered", delivered_at=current, purge_after=current + timedelta(days=days))
                            .execution_options(synchronize_session=False))
+    # Telegram account products: set waiting status in Redis; stay "claimed".
+    # The buyer triggers handoff via POST /d/<token>/start-handoff (or downloads session directly).
+    if product.kind == "telegram_account":
+        r = get_redis()
+        r.setex(f"tg:status:{link.id}", 1200, "waiting")
+        db.session.commit()
+        return claim_token
+
     _transition(link.id, ("claimed",), status="delivered", delivered_at=current)
     audit.record("link.delivered", "delivery_link", link.id, {"product_id": product.id}, actor_label="buyer")
     jobs = []
@@ -239,11 +273,27 @@ def can_download(link: DeliveryLink, claim_token: str | None) -> bool:
 
 
 def buyer_content(link: DeliveryLink) -> dict[str, Any]:
-    payload: dict[str, Any] = {}
     item = link.stock_item
+    if link.product.kind == "telegram_account":
+        r = get_redis()
+        tg_status = (r.get(f"tg:status:{link.id}") or b"waiting").decode()
+        tg_code = None
+        if tg_status == "code_shown":
+            raw = r.get(f"tg:code:{link.id}")
+            tg_code = raw.decode() if raw else None
+        tg_payload: dict = {}
+        if item is not None and item.payload_enc:
+            full = json.loads(crypto.decrypt(item.payload_enc))
+            # session_string is NEVER included in buyer_content
+            tg_payload = {"phone": full.get("phone", ""), "password_2fa": full.get("password_2fa", "")}
+        return {"telegram": True, "tg_status": tg_status, "tg_code": tg_code,
+                "payload": tg_payload, "results": link_results(link), "purged": False}
+    payload: dict[str, Any] = {}
     if item is not None and item.payload_enc:
         payload = json.loads(crypto.decrypt(item.payload_enc))
     return {"payload": payload, "results": link_results(link), "purged": item is not None and not item.payload_enc}
+
+
 
 
 def link_results(link: DeliveryLink) -> list[str]:

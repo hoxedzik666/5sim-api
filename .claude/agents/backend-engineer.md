@@ -23,7 +23,7 @@ Before editing, read the blueprint, its helpers, the model and the tests. Rules 
   migration; destructive steps need owner approval and a backup.
 - New env vars go through `app/config.py` with a default, and into the docs.
 - Flash and error messages are i18n keys that must exist in both `app/i18n/pl.json` and `en.json`.
-- Never add account acquisition, OTP/2FA interception, session-string or account-selling features. Never call real external services to test a change.
+- Telegram account delivery (ADR-011): sessions only in `payload_enc` (Fernet); never in files, logs, API responses or the browser. Never store or log OTP codes beyond the Redis TTL. Never call real Telegram or 5SIM in tests — always mock.
 
 Verify with `.venv/bin/ruff check .`, `.venv/bin/mypy app`, `POSTGRES_HOST=localhost .venv/bin/python -m pytest -q` and,
 when the stack is up (`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db redis`),

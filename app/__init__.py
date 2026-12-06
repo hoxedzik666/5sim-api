@@ -136,7 +136,8 @@ def _register_cli(app: Flask) -> None:
 
     @jobs_cli.command("worker")
     @click.option("--burst", is_flag=True)
-    def worker(burst: bool):
+    @click.option("--queue", default=None, help="Override RQ queue name (default: derived from DB name).")
+    def worker(burst: bool, queue: str | None):
         """Run an RQ worker with the built-in delayed-job scheduler."""
         from rq import Queue, Worker
 
@@ -144,5 +145,6 @@ def _register_cli(app: Flask) -> None:
         from app.jobs import handlers  # noqa: F401
 
         redis = get_redis()
-        Worker([Queue(app.config["RQ_QUEUE"], connection=redis)], connection=redis).work(
+        q_name = queue or app.config["RQ_QUEUE"]
+        Worker([Queue(q_name, connection=redis)], connection=redis).work(
             with_scheduler=True, burst=burst, logging_level="INFO")

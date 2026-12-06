@@ -5,10 +5,12 @@ one item at a time (`stock.reveal`, audited). A link URL is shown once, right af
 """
 from __future__ import annotations
 
+import base64
+import contextlib
 import json
 from typing import Any
 
-from flask import Response, flash, jsonify, redirect, render_template, request, url_for
+from flask import Response, current_app, flash, jsonify, redirect, render_template, request, url_for
 
 from app.common import audit
 from app.common.auth import can, require
@@ -438,6 +440,152 @@ def link_extend_api(link_id: int):
     link = _link_or_404(link_id)
     delivery.extend(link, data["hours"])
     return jsonify(link_json(link))
+
+
+# ── Telegram account stock (ADR-011) ─────────────────────────────────────────
+
+def _tg_products():
+    return options.products(kind="telegram_account")()
+
+
+@ui.route("/telegram/generator", methods=["GET", "POST"])
+@require("stock.write")
+def telegram_generator():
+    values: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    if request.method == "POST":
+        values = {k: request.form.get(k, "") for k in ("product_id", "country", "operator")}
+        try:
+            product_id = int(values["product_id"]) if str(values.get("product_id", "")).isdigit() else None
+            if product_id is None:
+                raise ApiError("validation_error", "Validation failed", 422, fields={"product_id": "required"})
+            from app.services.fivesim import FiveSimClient
+            client = FiveSimClient(current_app.config["FIVESIM_API_KEY"])
+            order = client.buy_number(values["country"], values["operator"])
+            phone = order.get("phone", "")
+            order_id = order.get("id")
+            from app.jobs import core as jobs_core
+            created_by = None
+            with contextlib.suppress(Exception):
+                from flask_login import current_user
+                created_by = current_user.id if current_user.is_authenticated else None
+            jobs_core.enqueue("tg_generator", {
+                "product_id": product_id,
+                "phone": phone,
+                "order_id": order_id,
+                "country": values["country"],
+                "operator": values["operator"],
+                "created_by": created_by,
+            })
+            flash("flash.created", "success")
+            return redirect(url_for("ui.jobs_list"))
+        except ApiError as exc:
+            if exc.status != 422:
+                raise
+            db.session.rollback()
+            errors = exc.fields or {"_form": exc.code}
+        except Exception as exc:
+            errors = {"_form": str(exc)[:200]}
+    return render_template("delivery/telegram_generator.html", values=values, errors=errors,
+                           products=_tg_products()), (422 if errors else 200)
+
+
+@ui.route("/telegram/login", methods=["GET", "POST"])
+@require("stock.write")
+def telegram_login():
+    values: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    if request.method == "POST":
+        values = {k: request.form.get(k, "") for k in ("product_id", "phone")}
+        try:
+            product_id = int(values["product_id"]) if str(values.get("product_id", "")).isdigit() else None
+            if product_id is None:
+                raise ApiError("validation_error", "Validation failed", 422, fields={"product_id": "required"})
+            phone = values["phone"].strip()
+            if not phone:
+                raise ApiError("validation_error", "Validation failed", 422, fields={"phone": "required"})
+            from app.services.telegram import request_code
+            phone_code_hash = request_code(phone, current_app.config)
+            created_by = None
+            with contextlib.suppress(Exception):
+                from flask_login import current_user
+                created_by = current_user.id if current_user.is_authenticated else None
+            from app.jobs import core as jobs_core
+            jobs_core.enqueue("tg_manual_login", {
+                "product_id": product_id,
+                "phone": phone,
+                "phone_code_hash": phone_code_hash,
+                "created_by": created_by,
+            })
+            flash("flash.created", "success")
+            return redirect(url_for("ui.jobs_list"))
+        except ApiError as exc:
+            if exc.status != 422:
+                raise
+            db.session.rollback()
+            errors = exc.fields or {"_form": exc.code}
+        except Exception as exc:
+            errors = {"_form": str(exc)[:200]}
+    return render_template("delivery/telegram_login.html", values=values, errors=errors,
+                           products=_tg_products()), (422 if errors else 200)
+
+
+@ui.route("/telegram/import", methods=["GET", "POST"])
+@require("stock.write")
+def telegram_import():
+    values: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    if request.method == "POST":
+        values = {k: request.form.get(k, "") for k in ("product_id", "phone", "session_string", "password_2fa", "label")}
+        try:
+            product_id = int(values["product_id"]) if str(values.get("product_id", "")).isdigit() else None
+            if product_id is None:
+                raise ApiError("validation_error", "Validation failed", 422, fields={"product_id": "required"})
+            phone = values["phone"].strip()
+            session_string = values["session_string"].strip()
+            if not phone:
+                raise ApiError("validation_error", "Validation failed", 422, fields={"phone": "required"})
+            if not session_string:
+                raise ApiError("validation_error", "Validation failed", 422, fields={"session_string": "required"})
+            session_b64 = base64.b64encode(session_string.encode()).decode()
+            created_by = None
+            with contextlib.suppress(Exception):
+                from flask_login import current_user
+                created_by = current_user.id if current_user.is_authenticated else None
+            from app.jobs import core as jobs_core
+            jobs_core.enqueue("tg_import_session", {
+                "product_id": product_id,
+                "phone": phone,
+                "session_b64": session_b64,
+                "password_2fa": values["password_2fa"],
+                "label": values["label"] or f"import-{phone[-4:]}",
+                "created_by": created_by,
+            })
+            flash("flash.created", "success")
+            return redirect(url_for("ui.jobs_list"))
+        except ApiError as exc:
+            if exc.status != 422:
+                raise
+            db.session.rollback()
+            errors = exc.fields or {"_form": exc.code}
+        except Exception as exc:
+            errors = {"_form": str(exc)[:200]}
+    return render_template("delivery/telegram_import.html", values=values, errors=errors,
+                           products=_tg_products()), (422 if errors else 200)
+
+
+@api.route("/jobs/<int:job_id>/input", methods=["POST"])
+@require("stock.write")
+def job_input_api(job_id: int):
+    """Write operator input (OTP / 2FA password) to Redis for a waiting tg_manual_login job."""
+    body = request.get_json(silent=True) or {}
+    value = str(body.get("input", "")).strip()
+    if not value:
+        raise ApiError("validation_error", "Validation failed", 422, fields={"input": "required"})
+    from app.extensions import get_redis
+    r = get_redis()
+    r.setex(f"tg:input:{job_id}", 300, value)
+    return jsonify({"ok": True})
 
 
 def delivery_overview() -> dict:

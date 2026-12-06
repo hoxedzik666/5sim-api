@@ -26,6 +26,7 @@ class Handler:
     max_attempts: int
     manual: bool
     permission: str
+    queue: str | None = None
 
 
 HANDLERS: dict[str, Handler] = {}
@@ -36,9 +37,9 @@ class PermanentJobError(Exception):
 
 
 def handler(type_: str, *, timeout: int = 120, max_attempts: int = 3, manual: bool = False,
-            permission: str = "jobs.run"):
+            permission: str = "jobs.run", queue: str | None = None):
     def deco(fn):
-        HANDLERS[type_] = Handler(type_, fn, timeout, max_attempts, manual, permission)
+        HANDLERS[type_] = Handler(type_, fn, timeout, max_attempts, manual, permission, queue)
         return fn
     return deco
 
@@ -47,16 +48,26 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _queue():
+def _queue(queue_name: str | None = None):
     from rq import Queue
 
-    return Queue(current_app.config["RQ_QUEUE"], connection=get_redis(),
+    q_name = queue_name or current_app.config["RQ_QUEUE"]
+    return Queue(q_name, connection=get_redis(),
                  is_async=not current_app.config.get("RQ_SYNC", False))
+
+
+def _handler_queue(type_: str) -> str:
+    """Return the queue name for a given handler type, falling back to the app default."""
+    h = HANDLERS.get(type_)
+    if h is not None and h.queue:
+        return h.queue
+    return current_app.config["RQ_QUEUE"]
 
 
 def rq_id(job: Job, attempt: int | None = None) -> str:
     """RQ job id, namespaced by queue (= database) so ids never collide across installs."""
-    return f"{current_app.config['RQ_QUEUE']}-{job.id}-{job.attempts if attempt is None else attempt}"
+    q_name = _handler_queue(job.type)
+    return f"{q_name}-{job.id}-{job.attempts if attempt is None else attempt}"
 
 
 def create_job(type_: str, params: dict[str, Any] | None = None, *, owner_id: int | None = None,
@@ -85,7 +96,9 @@ def create_job(type_: str, params: dict[str, Any] | None = None, *, owner_id: in
 
 def push(job: Job, delay_s: int | None = None) -> None:
     try:
-        queue = _queue()
+        h = HANDLERS.get(job.type)
+        q_name = h.queue if (h is not None and h.queue) else None
+        queue = _queue(q_name)
         opts = {"job_id": rq_id(job), "job_timeout": job.timeout_s, "result_ttl": 3600, "failure_ttl": 86400}
         if delay_s and not current_app.config.get("RQ_SYNC", False):
             queue.enqueue_in(timedelta(seconds=delay_s), run_job, job.id, **opts)

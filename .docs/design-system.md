@@ -62,10 +62,10 @@ switch by `data-theme` on `<html>`: `dark` (default), `light`, `auto` (follows t
 | Table | `.table-wrap`, `.data`, `.nowrap`, `pagination()` | horizontal scroll wrapper on small screens |
 | Badge | `.badge` + `-success` / `-warning` / `-danger` / `-info`; helper `badge(status)` | link and stock statuses map to these |
 | Key–value | `kv(rows)` → `.kv` | detail pages |
-| Flash | `.flash` + `-success` / `-error` / `-info` | messages are i18n keys |
+| Flash | `.flash` + `-success` / `-warning` / `-error` / `-info` | messages are i18n keys |
 | Empty state | `empty(title, text, action)` → `.empty` | every list has one |
 | Secret display | `.secret-field` (panel, one-time link and reveal), `.copy-row` (input + copy button), `.onetime-*` (one-time view wrappers), `.timeline` (delivery steps), `.progress-note` | `user-select: all`, monospace |
-| Buyer page | `.public-page`, `.public-card`, `.public-kicker`, `.public-copy`, `.public-secret` | standalone, no panel shell or links |
+| Buyer page | `public/_layout.html`; `.public-page`, `.public-card` (`.public-card-wide`), `.public-brand`, `.public-kicker`, `.public-copy`, `.public-section`, `.public-actions`, `.public-result`, `.public-meta`; macros `secret_field()`, `copy_button()` | standalone, no panel shell or links |
 | Auth | `.auth`, `.auth-card`, `.auth-tools`, `.qr`, `.code-input`, `.steps` | login, TOTP setup |
 | Utilities | `.muted`, `.subtle`, `.visually-hidden`, `.preserve-lines`, `.prose`, `.grid-2`, `.grid-3`, `.spinner` | |
 
@@ -103,13 +103,29 @@ primary button, no external fonts or scripts, PL/EN from the same catalogue.
 |---|---|---|
 | G1 | 24 hardcoded sizes in `app.css` (e.g. `.auth-card` 26rem, `.qr` 13rem, `.copy-row` 54rem, `.public-card h1` clamp, breakpoints 960px / 520px) | add `--layout-*` component tokens (auth card, QR, content width) and document breakpoints as constants (CSS variables do not work in media queries) |
 | G2 | The light semantic block is duplicated inside `@media (prefers-color-scheme: light) [data-theme="auto"]` | keep one source: generate both from `design-tokens.json` with `generate-tokens.cjs`, or accept and note "edit both" |
-| G3 | Buyer content page shows the passphrase as plain text | plan §2: hidden by default with **Show** and **Copy** buttons (`app.js`, no inline script) |
+| G3 | Buyer content page showed the passphrase as plain text | **Fixed** — `secret_field()` macro: readable without JS, masked by `app.js` with **Show**/**Copy** |
 | G4 | `public/content.html` phone/login-code section | **Fixed** — removed (Stage D Telegram delivery handled separately via tg_handoff job and polling) |
 | G5 | Buyer pages were always light (`data-theme="light"`) | **Fixed** — changed to `data-theme="auto"` |
 | G6 | No action-progress polling on the buyer page | **Fixed** — `app.js` polls `/d/<token>/status` every 3 s (×1.5 backoff, ≤30 s, cap 40 polls) |
 | G7 | `--font-sans` names Inter, which is not bundled | intended: falls back to the system font; keep it that way (no external font requests on buyer pages) |
 
-## 5. Rules for new UI
+## 5. Figma
+
+File: https://www.figma.com/design/6tXSvnBYsRrDgLTqghpTIQ (team "Magiczny's team", Starter plan).
+
+- **Design system** page: variables `Primitives`, `Color` (dark), `Color Light`, `Spacing` (space + radius),
+  code syntax = the CSS variable; text styles (Inter / JetBrains Mono) and effect styles; components
+  Button, Badge, Flash, Field, Nav item, Stat, Secret field, Timeline step, Sidebar, Topbar,
+  Table row / Stock, Table row / Link, List item. Each component description names its CSS class/macro.
+- **Screens — Panel**: overview, link created, link detail (dark). **Screens — Buyer**: landing, content,
+  claimed, unavailable (desktop dark), landing + content mobile, landing + content light.
+- Starter plan limits: 3 pages and one mode per variable collection, so Dark and Light are two collections
+  with identical names; light frames are clones rebound to `Color Light`. On a paid plan merge them into one
+  `Color` collection with Dark/Light modes.
+- Source of truth stays `tokens.css`: change a token in code first, then in Figma (or the other way round
+  in one change), and keep the names identical.
+
+## 6. Rules for new UI
 
 1. Only `var(--…)` semantic/component tokens in components; new raw values go into `tokens.css` first.
 2. New text goes through `t("key")` in both `pl.json` and `en.json`.
