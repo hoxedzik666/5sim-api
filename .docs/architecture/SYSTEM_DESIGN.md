@@ -1,9 +1,12 @@
 # 5sim · Delivery Hub — system design
 
 Status: Accepted (2026-12-06), replaces the "Operations & Integrations Hub" design. Decisions:
-ADR-009 (Delivery Hub) and ADR-010 (hardening) in `ADR.md`. Plan: `5sim-api-plan-rozwoju-i-audyt.md`
-v2. The `telegram_account` product type, the 5SIM generator and Telegram session handling (plan
-stage D) are **out of scope** (ADR-001, ADR-009).
+ADR-009 (Delivery Hub), ADR-010 (hardening) and ADR-011 (Telegram accounts) in `ADR.md`. Plan:
+`5sim-api-plan-rozwoju-i-audyt.md` v2. The `telegram_account` product type, the 5SIM generator,
+manual login, session import and the login-code hand-off (plan stage D) are **in scope** per
+ADR-011, which supersedes the earlier deferral in ADR-009. Sessions live only in
+`stock_items.payload_enc` (Fernet) plus an optional encrypted backup file in `SESSIONS_DIR`; Telegram
+jobs run on a dedicated `telegram` queue and worker.
 
 ## 1. Requirements
 
