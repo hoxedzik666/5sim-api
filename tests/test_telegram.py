@@ -131,6 +131,13 @@ def test_handoff_login_detected(app, admin):
     item_id = add_tg_stock_item(app, product_id)
     link_id, _ = new_link(admin, product_id)
 
+    # The buyer claims before starting the handoff; the job only delivers a claimed/handoff link.
+    with app.app_context():
+        db.session.execute(
+            db.update(DeliveryLink).where(DeliveryLink.id == link_id).values(status="claimed")
+        )
+        db.session.commit()
+
     # Mock run_handoff_flow: call on_code callback, then return True (login detected)
     def _fake_flow(session_string, cfg, on_code):
         on_code("54321")
@@ -205,9 +212,10 @@ def test_handoff_enqueue_idempotent(app, admin):
                                        idempotency_key=ikey)
             job2, created2 = _enqueue("tg_handoff", {"link_id": link_id, "item_id": 1},
                                        idempotency_key=ikey)
+        job1_id, job2_id = job1.id, job2.id
     assert created1 is True
     assert created2 is False
-    assert job1.id == job2.id
+    assert job1_id == job2_id
 
 
 # ── 6. tg_generator — success ────────────────────────────────────────────────
@@ -385,6 +393,28 @@ def test_buyer_content_no_session_string(app, admin):
     assert content["telegram"] is True
     assert content["tg_status"] == "waiting"
     assert SESSION_STRING not in json.dumps(content)
+
+
+# ── 11b. claim keeps the Telegram item reserved until handoff ────────────────
+
+def test_claim_keeps_tg_item_reserved(app, admin):
+    """Claiming a telegram_account link must NOT mark the stock item delivered yet;
+    delivery happens only after the handoff or session download completes."""
+    product_id = make_tg_product(app)
+    item_id = add_tg_stock_item(app, product_id)
+    link_id, token = new_link(admin, product_id)
+
+    b = buyer_client(app)
+    resp = b.post(f"/d/{token}/claim")
+    assert resp.status_code in (200, 302, 303)
+
+    with app.app_context():
+        item = db.session.get(StockItem, item_id)
+        assert item.status == "reserved"
+        assert item.delivered_at is None
+        assert item.payload_enc != ""  # session still present for the handoff
+        link = db.session.get(DeliveryLink, link_id)
+        assert link.status == "claimed"
 
 
 # ── 12. telegram_account shared mode rejected ────────────────────────────────

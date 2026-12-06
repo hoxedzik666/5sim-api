@@ -216,7 +216,9 @@ def claim(link: DeliveryLink) -> str | None:
     audit.record("link.claimed", "delivery_link", link.id, actor_label="buyer")
     db.session.refresh(link)
     product = link.product
-    if link.stock_item_id is not None and product.bundle_mode == "pool":
+    # Telegram accounts stay "reserved" until the handoff (or session download) actually delivers them.
+    if (link.stock_item_id is not None and product.bundle_mode == "pool"
+            and product.kind != "telegram_account"):
         days = int(_setting("retention.delivered_secret_days", 14))
         db.session.execute(db.update(StockItem).where(StockItem.id == link.stock_item_id)
                            .values(status="delivered", delivered_at=current, purge_after=current + timedelta(days=days))
