@@ -1,0 +1,57 @@
+/* Third-party CSS, kept out of the project's own cascade.
+   Bootstrap lives in its own layer: any unlayered rule in app.css always wins over it
+   (CSS cascade layers), so existing component classes that share a Bootstrap name
+   (.btn, .badge, .nav-link, .pagination, .check, ...) keep the Delivery Hub look.
+   Bootstrap's grid, spacing/utility classes and JS-driven components (modal, tooltip,
+   dropdown) stay usable and retheme themselves below via --bs-*.
+   Bootstrap Icons only adds "bi bi-*" glyph classes, which nothing here defines, so it
+   loads unlayered and needs no cascade protection. */
+@import url("../vendor/bootstrap/bootstrap.min.css") layer(bootstrap);
+@import url("../vendor/bootstrap-icons/bootstrap-icons.min.css");
+
+/* Retheme Bootstrap's own variables onto the Delivery Hub tokens (tokens.css). Unlayered,
+   so these beat the layered defaults above regardless of selector or source order. */
+:root {
+  --bs-font-sans-serif: var(--font-sans);
+  --bs-font-monospace: var(--font-mono);
+  --bs-body-font-family: var(--font-sans);
+  --bs-body-font-size: var(--text-base);
+  --bs-body-line-height: var(--leading-normal);
+  --bs-body-color: var(--color-text);
+  --bs-body-bg: var(--color-bg);
+  --bs-emphasis-color: var(--color-text);
+  --bs-secondary-color: var(--color-text-muted);
+  --bs-tertiary-color: var(--color-text-subtle);
+  --bs-tertiary-bg: var(--color-surface-sunken);
+  --bs-secondary-bg: var(--color-surface-raised);
+  --bs-border-color: var(--color-border);
+  --bs-border-color-translucent: var(--color-border-strong);
+  --bs-border-radius: var(--radius-md);
+  --bs-border-radius-sm: var(--radius-sm);
+  --bs-border-radius-lg: var(--radius-lg);
+  --bs-border-radius-xl: var(--radius-lg);
+  --bs-box-shadow: var(--shadow-md);
+  --bs-box-shadow-sm: var(--shadow-sm);
+  --bs-primary: var(--color-primary-bg);
+  --bs-link-color: var(--color-primary);
+  --bs-link-hover-color: var(--color-primary-strong);
+  --bs-focus-ring-color: var(--color-focus);
+}
+
+/* Components actually used from Bootstrap JS: themed explicitly, since several of their
+   variables fall back to hardcoded colors rather than the root --bs-* tokens above. */
+.modal-content {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  border-color: var(--color-border);
+}
+.modal-header, .modal-footer { border-color: var(--color-border); }
+/* Bootstrap's close icon is a dark SVG; invert it on dark surfaces, same three theme
+   states as tokens.css (dark default, light, auto following the OS). */
+.btn-close, [data-theme="dark"] .btn-close { filter: invert(1) grayscale(100%); }
+[data-theme="light"] .btn-close { filter: none; }
+@media (prefers-color-scheme: light) {
+  [data-theme="auto"] .btn-close { filter: none; }
+}
+
+.tooltip-inner { border-radius: var(--radius-sm); font-size: var(--text-xs); }

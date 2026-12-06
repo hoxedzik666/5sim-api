@@ -5,6 +5,34 @@ Templates: `app/templates/base.html` (panel shell), `app/templates/_macros.html`
 macros), `app/templates/public/*` (buyer pages). Audited 2026-12-06 with the `design-system` skill
 (`validate-tokens.cjs`).
 
+## 0. Third-party CSS/JS (panel shell only)
+
+`base.html` (panel, auth and admin pages — anything that extends it) loads, all vendored under
+`app/static/vendor/` and served same-origin (CSP is `script-src 'self'; style-src 'self'`, so no
+CDN links):
+
+- **Bootstrap 5** (`bootstrap.min.css`, `bootstrap.bundle.min.js`, which includes Popper). The CSS
+  is imported inside `@layer bootstrap` from `app/static/css/vendor.css`, so any unlayered rule in
+  `app.css` — i.e. every existing component class — always wins the cascade regardless of
+  specificity or order. Several of our class names coincide with Bootstrap's own
+  (`.btn`, `.badge`, `.nav-link`, `.pagination`, `.check`), so this keeps the Delivery Hub look
+  intact while leaving Bootstrap's grid, utility classes (`.d-flex`, `.row`/`.col-*`, `.gap-*`, …)
+  and JS components (modal, tooltip, dropdown, accordion, offcanvas, toast — only the modal is
+  wired up today) usable. `vendor.css` also remaps Bootstrap's own `--bs-*` variables onto the
+  semantic tokens (`--bs-body-bg: var(--color-bg)`, `--bs-border-radius: var(--radius-md)`, …) so
+  anything built from Bootstrap tracks the active theme automatically; `.modal-content` and
+  `.btn-close` are themed explicitly since their Bootstrap variables don't all fall back to the
+  root ones.
+- **Bootstrap Icons** (`bootstrap-icons.min.css` + `fonts/*.woff2`), loaded unlayered (`bi bi-*`
+  classes don't collide with anything in `app.css`). Used today in the sidebar nav
+  (`NAV_ICONS`/`NAV_ICON_DEFAULT` in `app/common/ui_helpers.py`, one `bi-*` class per endpoint) and
+  the topbar (language, theme, account, sign-out).
+- **jQuery**, used only by `app/static/js/animations.js` (see §7). `app.js` stays vanilla; the two
+  files don't depend on each other.
+
+Buyer pages (`public/_layout.html`) intentionally do **not** extend `base.html` and load none of
+this (§3: "no external fonts or scripts") — don't add it there.
+
 ## 1. Token architecture
 
 ```
@@ -132,3 +160,21 @@ File: https://www.figma.com/design/6tXSvnBYsRrDgLTqghpTIQ (team "Magiczny's team
 3. No inline `<script>` or `style` attributes (CSP); behaviour lives in `app/static/js/app.js`.
 4. Every list has an empty state; every form shows field errors; every destructive action confirms.
 5. Check both themes and a 360px-wide screen before reporting.
+6. Reuse a Delivery Hub class before reaching for a Bootstrap one of the same name (§0); Bootstrap
+   is for grid/utilities and JS components that don't already have one.
+7. A new `bi-*` icon goes next to text, never as the only label — `aria-hidden="true"` on the
+   `<i>`, same as `NAV_ICONS` in `app/common/ui_helpers.py`.
+
+## 7. Confirm dialog and motion
+
+- Destructive `post_button(confirm=...)` / `data-confirm` forms (`_macros.html`) open the shared
+  `#confirm-modal` (Bootstrap modal, markup in `base.html`, wired in `app.js`) instead of
+  `window.confirm()`; it falls back to `window.confirm()` if Bootstrap's JS failed to load. No
+  template changes needed to opt in — any form with `data-confirm="<message>"` gets it.
+- `app/static/js/animations.js` (jQuery) holds the project's few deliberate motion effects: the
+  flash message eases in once on load and can be clicked to dismiss; a copy button pulses
+  (`.is-pulse`, `app.css`) when clicked; a secret value fades when shown/hidden. No blanket
+  hover or entrance effects — add a new one only when it answers a specific user action.
+  `prefers-reduced-motion` is honoured (own check for the jQuery `.animate()` calls; the existing
+  global CSS rule in `app.css` already zeroes transitions/CSS animations, which covers `.is-pulse`
+  and the Bootstrap modal fade).

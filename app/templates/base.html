@@ -7,9 +7,13 @@
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>{% block title %}{{ t("app.name") }}{% endblock %} · {{ t("app.name") }}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/vendor.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
   <link rel="icon" href="data:,">
+  <script src="{{ url_for('static', filename='vendor/jquery/jquery.min.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='vendor/bootstrap/bootstrap.bundle.min.js') }}" defer></script>
   <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/animations.js') }}" defer></script>
 </head>
 <body>
 {% block body %}
@@ -25,7 +29,7 @@
         {% for endpoint, label, perm in visible %}
         {% set active = request.endpoint == endpoint or (request.endpoint and endpoint.endswith("_list") and request.endpoint.startswith(endpoint[:-4])) %}
         <li><a class="nav-link" href="{{ url_for(endpoint) }}"{% if active %} aria-current="page"{% endif %}>
-          <span>{{ t(label) }}</span>
+          <span><i class="bi {{ NAV_ICONS.get(endpoint, NAV_ICON_DEFAULT) }}" aria-hidden="true"></i> {{ t(label) }}</span>
           {% if endpoint == "ui.alerts_list" and alerts_open %}<span class="nav-count" aria-label="{{ t('nav.open_alerts', n=alerts_open) }}">{{ alerts_open }}</span>{% endif %}
         </a></li>
         {% endfor %}
@@ -46,24 +50,42 @@
     </details>
     <header class="topbar">
       <nav aria-label="{{ t('nav.preferences') }}" class="page-actions">
-        <a class="btn btn-ghost btn-sm" href="{{ url_for('auth.set_lang', code='en' if lang() == 'pl' else 'pl') }}" lang="{{ 'en' if lang() == 'pl' else 'pl' }}">{{ "English" if lang() == "pl" else "Polski" }}</a>
+        <a class="btn btn-ghost btn-sm" href="{{ url_for('auth.set_lang', code='en' if lang() == 'pl' else 'pl') }}" lang="{{ 'en' if lang() == 'pl' else 'pl' }}"><i class="bi bi-translate" aria-hidden="true"></i> {{ "English" if lang() == "pl" else "Polski" }}</a>
         {% set next_theme = {"dark": "light", "light": "auto", "auto": "dark"}[theme()] %}
-        <a class="btn btn-ghost btn-sm" href="{{ url_for('auth.set_theme', mode=next_theme) }}" title="{{ t('theme.switch') }}">{{ t("theme." ~ theme()) }}</a>
+        {% set theme_icon = {"dark": "bi-moon-stars", "light": "bi-sun", "auto": "bi-circle-half"}[theme()] %}
+        <a class="btn btn-ghost btn-sm" href="{{ url_for('auth.set_theme', mode=next_theme) }}" title="{{ t('theme.switch') }}"><i class="bi {{ theme_icon }}" aria-hidden="true"></i> {{ t("theme." ~ theme()) }}</a>
       </nav>
-      <a class="user" href="{{ url_for('auth.account') }}">{{ current_user.display_name or current_user.email }}</a>
+      <a class="user" href="{{ url_for('auth.account') }}"><i class="bi bi-person-circle" aria-hidden="true"></i> {{ current_user.display_name or current_user.email }}</a>
       <form method="post" action="{{ url_for('auth.logout') }}" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit" class="btn btn-sm">{{ t("action.logout") }}</button>
+        <button type="submit" class="btn btn-sm"><i class="bi bi-box-arrow-right" aria-hidden="true"></i> {{ t("action.logout") }}</button>
       </form>
     </header>
     <main id="main" class="content" tabindex="-1">
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% for category, message in messages %}
-        <div class="flash flash-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ t(message) }}</div>
+        <div class="flash flash-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}" data-flash>{{ t(message) }}</div>
         {% endfor %}
       {% endwith %}
       {% block content %}{% endblock %}
     </main>
+  </div>
+</div>
+{#- Shared confirm dialog for post_button(confirm=...) / data-confirm forms; filled and
+    wired by app.js. Falls back to window.confirm() if Bootstrap's JS failed to load. -#}
+<div class="modal fade" id="confirm-modal" tabindex="-1" aria-labelledby="confirm-modal-title" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title" id="confirm-modal-title">{{ t("confirm.title") }}</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ t('action.cancel') }}"></button>
+      </div>
+      <div class="modal-body" data-confirm-body></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-bs-dismiss="modal">{{ t("action.cancel") }}</button>
+        <button type="button" class="btn btn-danger" data-confirm-ok>{{ t("action.confirm") }}</button>
+      </div>
+    </div>
   </div>
 </div>
 {% endblock %}

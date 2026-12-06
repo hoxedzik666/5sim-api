@@ -198,7 +198,10 @@ code, .mono { font-family: var(--font-mono); font-size: 0.92em; }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--color-text-muted); }
 .btn-sm { min-height: 1.875rem; padding: 0 var(--space-3); font-size: var(--text-xs); }
 .btn[disabled] { opacity: 0.5; cursor: not-allowed; }
+.btn { transition: background var(--duration-fast) var(--ease-standard), transform var(--duration-fast) var(--ease-standard); }
+.btn.is-pulse { transform: scale(1.08); }
 .inline-form { display: inline; margin: 0; }
+.nav-link .bi { opacity: 0.85; }
 
 /* ── Cards / panels ─────────────────────────────────────────────────────── */
 .panel { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: var(--card-radius); box-shadow: var(--shadow-sm); }

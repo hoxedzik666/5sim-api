@@ -34,6 +34,23 @@ NAV = [
     ]),
 ]
 
+# Bootstrap Icons (bi-*) per nav endpoint; endpoints without an entry get NAV_ICON_DEFAULT.
+NAV_ICONS = {
+    "ui.overview": "bi-speedometer2",
+    "ui.links_list": "bi-link-45deg",
+    "ui.products_list": "bi-box-seam",
+    "ui.stock_list": "bi-archive",
+    "ui.telegram_hub": "bi-telegram",
+    "ui.actions_list": "bi-lightning-charge",
+    "ui.integrations_list": "bi-plug",
+    "ui.jobs_list": "bi-list-task",
+    "ui.schedules_list": "bi-clock-history",
+    "ui.audit_list": "bi-journal-text",
+    "ui.users_list": "bi-people",
+    "ui.settings_page": "bi-gear",
+}
+NAV_ICON_DEFAULT = "bi-dot"
+
 _SUCCESS = {"active", "up", "succeeded", "ok", "resolved", "true", "available", "delivered"}
 _WARNING = {"paused", "deprecated", "acknowledged", "warning", "expired", "revoked", "disabled"}
 _DANGER = {"down", "failed", "critical", "open", "false"}
@@ -159,7 +176,8 @@ def field_error(code: str | None) -> str:
 
 
 def register(app: Flask) -> None:
-    app.jinja_env.globals.update(NAV=NAV, badge=badge, fmt_dt=fmt_dt, fmt_interval=fmt_interval,
+    app.jinja_env.globals.update(NAV=NAV, NAV_ICONS=NAV_ICONS, NAV_ICON_DEFAULT=NAV_ICON_DEFAULT,
+                                 badge=badge, fmt_dt=fmt_dt, fmt_interval=fmt_interval,
                                  fmt_money=fmt_money, cell=cell, page_url=page_url, field_error=field_error,
                                  pct_bucket=pct_bucket, badge_class=badge_class)
     app.jinja_env.filters["format_role"] = lambda name: t(f"role.{name}")
