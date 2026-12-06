@@ -19,6 +19,7 @@ NAV = [
         ("ui.links_list", "nav.links", "view"),
         ("ui.products_list", "nav.products", "view"),
         ("ui.stock_list", "nav.stock", "view"),
+        ("ui.telegram_hub", "nav.telegram", "stock.write"),
         ("ui.actions_list", "nav.actions", "view"),
         ("ui.integrations_list", "nav.integrations", "view"),
     ]),

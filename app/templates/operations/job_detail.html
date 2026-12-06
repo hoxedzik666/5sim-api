@@ -32,6 +32,31 @@
     <div class="panel-body">{% if job.params %}<pre class="json">{{ job.params | tojson(indent=2) }}</pre>{% else %}<span class="subtle">—</span>{% endif %}</div>
   </section>
 </div>
+{% if awaiting_code or awaiting_2fa %}
+<section class="panel stack">
+  <div class="panel-head"><h2>{{ t("telegram.input_title") }}</h2></div>
+  <div class="panel-body">
+    <p class="muted">{{ t("telegram.prompt_2fa") if awaiting_2fa else t("telegram.prompt_code") }}</p>
+    <form class="form" method="post" action="{{ url_for('api.job_input_api', job_id=job.id) }}"
+          data-tg-input data-error="{{ t('telegram.input_error') }}" data-no-disable>
+      {{ m.csrf() }}
+      <div class="field">
+        <label for="f-tg-input">{{ t("telegram.2fa_label") if awaiting_2fa else t("telegram.code_label") }}</label>
+        <input class="input" id="f-tg-input" name="input"
+               type="{{ 'password' if awaiting_2fa else 'text' }}"
+               {% if not awaiting_2fa %}inputmode="numeric" {% endif %}autocomplete="off"
+               autocapitalize="off" spellcheck="false" required aria-describedby="h-tg-input">
+        <div class="help" id="h-tg-input">{{ t("help.telegram.input_2fa") if awaiting_2fa else t("help.telegram.input_code") }}</div>
+      </div>
+      <p class="help" data-tg-input-nojs>{{ t("telegram.input_requires_js") }}</p>
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit" hidden data-requires-js>{{ t("telegram.send_input") }}</button>
+      </div>
+      <p class="help" role="status" aria-live="polite" data-tg-input-status hidden></p>
+    </form>
+  </div>
+</section>
+{% endif %}
 <section class="panel stack">
   <div class="panel-head"><h2>{{ t("field.result") }}</h2></div>
   <div class="panel-body">

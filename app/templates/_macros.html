@@ -49,7 +49,7 @@
 <div class="field{% if err %} has-error{% endif %}">
   <label for="f-{{ name }}">{{ label }}{% if required %} <span aria-hidden="true">*</span>{% endif %}</label>
   {% if type == "textarea" %}
-  <textarea class="input" id="f-{{ name }}" name="{{ name }}"{% if err %} aria-invalid="true" aria-describedby="e-{{ name }}"{% elif help %} aria-describedby="h-{{ name }}"{% endif %}>{{ value if value is not none else "" }}</textarea>
+  <textarea class="input" id="f-{{ name }}" name="{{ name }}"{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if err %} aria-invalid="true" aria-describedby="e-{{ name }}"{% elif help %} aria-describedby="h-{{ name }}"{% endif %} {{ attrs | safe }}>{{ value if value is not none else "" }}</textarea>
   {% else %}
   <input class="input" id="f-{{ name }}" name="{{ name }}" type="{{ type }}"{% if type != "password" %} value="{{ value if value is not none else '' }}"{% endif %}{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if err %} aria-invalid="true" aria-describedby="e-{{ name }}"{% elif help %} aria-describedby="h-{{ name }}"{% endif %} {{ attrs | safe }}>
   {% endif %}

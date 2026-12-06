@@ -2,18 +2,18 @@
 {% import "_macros.html" as m %}
 {% block title %}{{ t("telegram.generator_title") }}{% endblock %}
 {% block content %}
-{% call m.page_head(t("telegram.generator_title"), "", t("nav.telegram"), url_for('ui.stock_list')) %}{% endcall %}
+{% call m.page_head(t("telegram.generator_title"), t("telegram.generator_lead"), t("nav.telegram"), url_for('ui.telegram_hub')) %}{% endcall %}
 <section class="panel">
   <div class="panel-body">
     {{ m.form_error(errors) }}
     <form method="post" class="form">
       {{ m.csrf() }}
       {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, required=True) }}
-      {{ m.field("country", t("telegram.country_label"), values.get("country", "russia"), errors, required=True) }}
-      {{ m.field("operator", t("telegram.operator_label"), values.get("operator", "any"), errors, required=True) }}
+      {{ m.field("country", t("telegram.country_label"), values.get("country", "russia"), errors, required=True, help=t("help.telegram.country")) }}
+      {{ m.field("operator", t("telegram.operator_label"), values.get("operator", "any"), errors, required=True, help=t("help.telegram.operator")) }}
       <div class="form-actions">
         <button class="btn btn-primary" type="submit">{{ t("telegram.start_generator") }}</button>
-        <a class="btn" href="{{ url_for('ui.stock_list') }}">{{ t("action.cancel") }}</a>
+        <a class="btn" href="{{ url_for('ui.telegram_hub') }}">{{ t("action.cancel") }}</a>
       </div>
     </form>
   </div>

@@ -135,6 +135,44 @@
     schedule();
   }
 
+  // Telegram manual-login operator input: POST JSON {input} to the job input API.
+  // No-JS users cannot use the JSON endpoint, so the submit button is hidden until JS runs
+  // (data-requires-js) and a note explains the requirement; JS hides the note and wires submit.
+  var tgInput = document.querySelector("[data-tg-input]");
+  if (tgInput && window.fetch) {
+    var tgNote = tgInput.querySelector("[data-tg-input-nojs]");
+    if (tgNote) tgNote.hidden = true;
+    var tgStatus = tgInput.querySelector("[data-tg-input-status]");
+    if (tgStatus) tgStatus.hidden = false;
+    tgInput.addEventListener("submit", function (event) {
+      event.preventDefault();
+      var field = tgInput.querySelector("[name=input]");
+      var value = field ? field.value.trim() : "";
+      if (!value) { if (field) field.focus(); return; }
+      var meta = document.querySelector('meta[name="csrf-token"]');
+      var submit = tgInput.querySelector("button[type=submit]");
+      if (submit) submit.disabled = true;
+      if (tgStatus) tgStatus.textContent = "";
+      var fail = function () {
+        if (tgStatus) tgStatus.textContent = tgInput.getAttribute("data-error") || "";
+        if (submit) submit.disabled = false;
+      };
+      fetch(tgInput.getAttribute("action"), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-CSRFToken": meta ? meta.getAttribute("content") : ""
+        },
+        body: JSON.stringify({ input: value })
+      }).then(function (r) {
+        if (r.ok) { window.location.reload(); return; }
+        fail();
+      }).catch(fail);
+    });
+  }
+
   // Product action form: show only the fields used by the selected action.
   var actionKind = document.getElementById("f-kind");
   if (actionKind) {

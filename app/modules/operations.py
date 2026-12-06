@@ -49,7 +49,18 @@ def jobs_list():
 @ui.route("/jobs/<int:job_id>")
 @require("view")
 def job_detail(job_id: int):
-    return render_template("operations/job_detail.html", job=_job_or_404(job_id))
+    job = _job_or_404(job_id)
+    awaiting_code = awaiting_2fa = False
+    if job.type == "tg_manual_login" and job.status == "running":
+        from contextlib import suppress
+
+        from app.extensions import get_redis
+        with suppress(Exception):
+            r = get_redis()
+            awaiting_code = bool(r.get(f"tg:awaiting_code:{job_id}"))
+            awaiting_2fa = bool(r.get(f"tg:awaiting_2fa:{job_id}"))
+    return render_template("operations/job_detail.html", job=job,
+                           awaiting_code=awaiting_code, awaiting_2fa=awaiting_2fa)
 
 
 def _cancel(job: Job) -> Job:

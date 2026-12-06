@@ -448,6 +448,12 @@ def _tg_products():
     return options.products(kind="telegram_account")()
 
 
+@ui.route("/telegram/")
+@require("stock.write")
+def telegram_hub():
+    return render_template("delivery/telegram_hub.html", products=_tg_products())
+
+
 @ui.route("/telegram/generator", methods=["GET", "POST"])
 @require("stock.write")
 def telegram_generator():
