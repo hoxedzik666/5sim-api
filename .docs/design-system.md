@@ -24,9 +24,9 @@ CDN links):
   `.btn-close` are themed explicitly since their Bootstrap variables don't all fall back to the
   root ones.
 - **Bootstrap Icons** (`bootstrap-icons.min.css` + `fonts/*.woff2`), loaded unlayered (`bi bi-*`
-  classes don't collide with anything in `app.css`). Used today in the sidebar nav
+  classes don't collide with anything in `app.css`). Used today in the top-bar tabs
   (`NAV_ICONS`/`NAV_ICON_DEFAULT` in `app/common/ui_helpers.py`, one `bi-*` class per endpoint) and
-  the topbar (language, theme, account, sign-out).
+  the header's right side (language, theme, account, sign-out).
 - **jQuery**, used only by `app/static/js/animations.js` (see §7). `app.js` stays vanilla; the two
   files don't depend on each other.
 
@@ -70,7 +70,7 @@ switch by `data-theme` on `<html>`: `dark` (default), `light`, `auto` (follows t
 
 | Component | Tokens |
 |---|---|
-| Shell | `--shell-sidebar-width`, `--shell-sidebar-bg`, `--shell-topbar-height`, `--nav-item-color`, `--nav-item-active-bg`, `--nav-item-active-color` |
+| Shell | `--shell-header-height`, `--shell-subnav-height`, `--shell-scroll-offset`, `--header-bg`, `--content-max`, `--accent-gradient`, `--logo-gradient`, `--nav-item-color`, `--nav-item-active-bg`, `--nav-item-active-color` |
 | Button | `--button-height`, `--button-radius`, `--button-primary-bg(-hover)`, `--button-primary-text`, `--button-secondary-bg`, `--button-secondary-border`, `--button-danger-bg` |
 | Input | `--input-height`, `--input-bg`, `--input-border`, `--input-border-focus`, `--input-radius` |
 | Card / panel | `--card-bg`, `--card-border`, `--card-radius`, `--card-padding` |
@@ -81,7 +81,7 @@ switch by `data-theme` on `<html>`: `dark` (default), `light`, `auto` (follows t
 
 | Component | Classes / macro | Notes |
 |---|---|---|
-| App shell | `.shell`, `.sidebar`, `.topbar`, `.main`, `.content`, `.mobile-nav`, `.skip-link` | sidebar from `NAV` in `app/common/ui_helpers.py`; below 960px the sidebar becomes a `<details>` menu |
+| App shell | `.shell`, `.app-header` (+ `.app-header-inner`, `.app-header-right`, `.brand`, `.brand-mark`), `.subnav` (+ `.subnav-wrap`, `.subnav-link`), `.mobile-menu` (+ `.mobile-menu-panel`), `.content`, `.skip-link` | sticky 64px top bar of tabs built from `NAV` in `app/common/ui_helpers.py`; the active tab with more than one item shows a second-level `.subnav`; on narrow screens the tabs collapse into a `<details>` `.mobile-menu` (no JS). `.skip-link` sits above the header (z-index 200) |
 | Page header | `page_head(title, subtitle, crumb)` → `.page-head`, `.breadcrumb`, `.page-actions` | one `h1` per page |
 | Button | `.btn` + `.btn-primary` / `.btn-danger` / `.btn-ghost`, sizes `.btn-sm`, `.btn-large`; `post_button(action, label, confirm)` | POST actions are forms with CSRF; `confirm` adds a native confirm dialog via `app.js` |
 | Form | `field()`, `select()`, `checkbox()`, `form_error()` → `.form`, `.field`, `.input`, `.check`, `.form-actions` | errors are i18n keys under the field; `aria-describedby` links help and error |
