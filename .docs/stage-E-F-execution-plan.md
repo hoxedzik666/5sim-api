@@ -1,7 +1,7 @@
 # Plan wykonawczy — Etap E (Sprzątanie) i Etap F (API linków)
 
 **Data:** 6 grudnia 2026 r.
-**Status:** przygotowany read-only, do wdrożenia **po zacommitowaniu Etapu D** (konta Telegram).
+**Status:** Etap E wdrożony (migracja 0007). Etap F wdrożony 2026-12-07 (migracja 0009), przegląd security i code-review wykonany; szczegóły w §2.5.
 **Podstawa:** `5sim-api-plan-rozwoju-i-audyt.md` §6–§7, kod `app/` w stanie z 2026-12-06.
 **Zasada:** żadnej pracy w `app/` nie zaczynać, dopóki sesja D nie zacommituje swoich zmian
 (`models.py`, `jobs/core.py`, `jobs/handlers.py`, `modules/{delivery,options,public}.py`,
@@ -184,6 +184,21 @@ Wzorzec jak `delivery_links.token_hash`: generacja `secrets.token_urlsafe(32)`, 
 Token tylko jako hash; zły/wyłączony/bez-scope token → 401/403; poprawny token tworzy link przez
 `create_link`; wyczerpana pula → błąd bez utworzenia linku; rate limit; token nie trafia do logów
 ani audytu w postaci jawnej.
+
+### 2.5 Jak wdrożono (2026-12-07)
+- Trasa maszynowa to `POST /api/v1/external/links`, a nie `POST /api/v1/links`. Ta druga już
+  istnieje z sesją i CSRF. Osobny widok pozwala zachować dla niej CSRF, a proxy może wystawić
+  wyłącznie `/api/v1/external/`.
+- Tabela `api_tokens` (migracja 0009). Panel to `/settings/api-tokens`, dostępny tylko dla admina
+  (`api_tokens.manage`). Token `dhk_…` jest pokazywany raz; w bazie zostaje SHA-256 i maska.
+- Limity: per IP liczone są tylko nieudane uwierzytelnienia (`API_TOKEN_IP_MAX_FAILURES`), a per token
+  wszystkie żądania (`API_TOKEN_MAX_REQUESTS`). Przy niedostępnym Redisie trasa odmawia (503).
+- Nagłówek `Idempotency-Key` sprawia, że ponowienie zwraca ten sam link (TTL 24 h, klucz w Redisie
+  per token). Link i `last_used_at` zapisują się w jednym commicie.
+- Audyt: `api_token.used` wypadł, bo `link.created` z `actor_label=api_token:<id>` niesie tę samą
+  informację.
+- Integracja przy tokenie jest tylko etykietą. Ograniczenie tokenu do wybranych produktów to
+  propozycja z przeglądu security, czeka na decyzję właściciela.
 
 ### Gotowe gdy (F)
 Integracja z tokenem `links.create` tworzy link `POST /api/v1/links`, dostaje publiczny URL,

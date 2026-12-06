@@ -77,6 +77,10 @@ docker compose exec web flask setup code            # one-time code for the firs
   built from it. Without it the panel's own address is used.
 - Buyer-page limits per 5 minutes: `DELIVERY_IP_MAX_REQUESTS` (default 60 per client IP) and
   `DELIVERY_TOKEN_MAX_REQUESTS` (default 30 per link). Without Redis the buyer pages answer 503.
+- Shop API (`POST /api/v1/external/links`, section 5 *API tokens*): `API_TOKEN_IP_MAX_FAILURES`
+  (default 20 failed token checks per client IP), `API_TOKEN_MAX_REQUESTS` (default 60 per token),
+  `API_TOKEN_WINDOW_SEC` (default 300). Behind a proxy set `TRUSTED_PROXIES=1`, otherwise every
+  client shares the proxy's address for the failure limit.
 - The access log replaces link tokens with `/d/<redacted>` (`gunicorn.conf.py`). Keep it that way if you
   change the gunicorn command, and do not log full URLs at the proxy either.
 - Behind HTTPS keep `SESSION_COOKIE_SECURE=true`. Set `ENABLE_HSTS=true` once TLS is permanent, and
@@ -172,6 +176,7 @@ secrets and authenticators unreadable, so set `APP_ENCRYPTION_KEY` first.
 | endpoints (integrations), schedules, test integrations, run/cancel jobs | | ✓ | ✓ |
 | export audit log and configuration | | ✓ | ✓ |
 | reveal one stock item's secret or re-show one link's address (audited), users, settings, backups | | | ✓ |
+| API tokens for shops and bots (create, disable, delete) | | | ✓ |
 | delete a product that still has links or stock (with the typed product name as confirmation) | | | ✓ |
 
 At least one active admin must remain, and admins cannot disable themselves.
@@ -363,6 +368,36 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   top-level tab. An endpoint's own page lists what depends on it ("Used in": product actions and
   notification channels) before you edit or delete it. Needs `integrations.write` (operator or
   admin).
+- **Notifications** (`/notifications`) — the feed of things the hub noticed, and the bell in the top
+  bar (count of open items, the ten newest in a dropdown). Two layers on purpose: the **feed** always
+  gets the event, so it can be acknowledged (*seen, I am on it*) or resolved (*over*); a **channel**
+  gets a message only when the event is at least as severe as that channel's *Send from severity*,
+  which defaults to `warning`. So routine `info` events stay in the panel instead of waking anyone
+  up. Neither action is reversible: a new occurrence of the same source opens a fresh notification.
+  Reading needs `view`; acknowledge and resolve need `alerts.manage` (operator or admin).
+  What raises one (`app/services/notify.py`):
+
+  | Event | Severity | Raised by | Clears itself |
+  |---|---|---|---|
+  | A delivery was claimed and handed over | `info` | `delivery.claim` | — |
+  | A product ran out of available items | `warning` | the link that took the last one | yes, when stock is added |
+  | A background job used up its attempts | `warning` | `jobs.core` | — |
+  | A post-delivery action failed for good | `critical` | the same hook, by job type | — |
+  | A connection test failed | `warning` | `integration.test` | yes, when a test passes |
+
+  One notification exists per source at a time, so a flapping connection or an empty product cannot
+  bury the feed. Failures of `alert.notify` and `channel.test` deliberately raise **nothing** — an
+  alert about a broken notification path would try to send itself through that same path.
+- **Notification settings** (`/settings/notifications`, needs `channels.write`, admin) — the channels
+  and the step-by-step for wiring one: add a Telegram bot connection, add the bot to your channel as
+  an **administrator** with permission to post, then create a channel with `@your_channel` (or the
+  numeric chat id such as `-1001234567890`) as the target. **Send a test notification** queues
+  `channel.test`, which sends one real message so you can watch it arrive; the job result says only
+  whether it worked, never the token. An e-mail channel uses the server's mail settings and cannot
+  hold a connection; a Telegram channel without a bot connection is refused on the form (422).
+  Notification text is built from metadata only — a product name, a link id, a job type, a redacted
+  job error. A delivery token, a stock payload or a bot token never reaches it, and
+  `tests/test_notifications.py` enforces that.
 - **Jobs** — every background task with status, attempts, parameters, result and a redacted error.
   Failed jobs retry with backoff up to the job's limit. Configuration errors fail at once.
 - **Schedules** — run a manual job type every N minutes or once at a set time. System jobs (link
@@ -402,6 +437,58 @@ name of a *new* QR code: entries already enrolled in an authenticator app keep w
 part of the label, not of the secret), so nobody has to re-enrol.
 
 UI language: Polish or English (top bar, stored in a cookie). Theme: dark, light or system.
+
+### API tokens (shop integration)
+
+A shop or bot can create a delivery link by itself after a payment, without a panel login. An
+**admin** creates a token in **Settings → API tokens** (`/settings/api-tokens`): a name and,
+optionally, an integration as a label (it only tells you which shop uses the token; it does not
+limit what the token can do). The token (`dhk_…`) is shown **once**, on the
+page right after creation; the hub stores only its SHA-256 hash and a masked hint (`••••` + last 4
+characters), so a lost token cannot be shown again — create a new one and delete the old. The list
+can disable, re-enable and delete tokens. Every token has the scope `links.create` only: it cannot
+read stock, links or anything else.
+
+```bash
+curl -X POST https://host/api/v1/external/links \
+  -H "Authorization: Bearer dhk_…" -H "Content-Type: application/json" \
+  -d '{"product_id": 1, "note": "order 123"}'
+```
+
+The body is the same as for `POST /api/v1/links`: `product_id` (required), optional `ttl_h`,
+`max_views` and `note`. Answer **201**:
+
+```json
+{"id": 42, "product_id": 1, "status": "active", "expires_at": "2026-12-09T12:00:00+00:00",
+ "max_views": 3, "url": "https://shop.example.com/d/<token>"}
+```
+
+Send `url` to the buyer.
+
+**Retries.** Send a header `Idempotency-Key: <your order id>` (1–100 characters `A-Z a-z 0-9 . _ : -`).
+A repeated request with the same key and token within 24 hours returns the link created the first
+time (**200**, header `Idempotent-Replayed: true`, audited as `link.revealed`) instead of a second
+link; **409** `idempotency_in_progress` while the first request is still running,
+`idempotency_link_gone` if that link was deleted, **400** `invalid_idempotency_key`. Without the
+header every request creates a new link and takes a new item from a `pool` product. Errors use the usual `{"error": {"code", "message"}}` shape:
+**401** `invalid_token` (missing, malformed, unknown or disabled token — always the same answer, with
+`WWW-Authenticate: Bearer`), **403** `insufficient_scope`, **422** `validation_error` (e.g. unknown
+product), **409** `out_of_stock` / `product_inactive` (no link is created), **429** `rate_limited`,
+**503** `limiter_unavailable` (Redis down: the endpoint fails closed).
+
+Limits per window (`API_TOKEN_WINDOW_SEC`, default 300 s): `API_TOKEN_IP_MAX_FAILURES` (default 20
+failed token checks per client IP; requests with a valid token are not counted, so garbage traffic
+cannot lock out the shop) and `API_TOKEN_MAX_REQUESTS` (default 60 per token). The audit log gets
+`api_token.created` / `.enabled` / `.disabled` / `.deleted` from the panel and, per call,
+`link.created` with the actor `api_token:<id>` — never the token. The token's *last used* time is
+saved in the same transaction as the link.
+
+It is a separate path from the panel's `POST /api/v1/links` on purpose: that one is authenticated by
+the session cookie and protected by CSRF and a same-origin check, which the machine endpoint cannot
+use. Keeping them apart leaves the cookie API fully protected, and lets the reverse proxy expose
+exactly `/api/v1/external/` — do that **only** if a shop outside the VPN needs it, e.g. in the Caddy
+example of section 3 add `/api/v1/external/*` to the `@public` paths. Everything else under `/api/`
+should stay private.
 
 ## 6. Backups and restore
 
@@ -453,6 +540,8 @@ rewrite). The test suite runs every migration from an empty database.
 | Adding an endpoint answers 409 `provider_limit` | that provider already has 3 configurations: `flask integrations report-limits` lists them; retire or archive one, nothing is removed for you |
 | Deleting a project answers 409 `project_in_use` | move its endpoints to another project first |
 | The 5SIM generator uses the wrong key | an **active** `fivesim` endpoint wins over `FIVESIM_API_KEY`; pause or delete it to fall back to the variable |
+| A notification never reaches Telegram | the channel's *Send from severity* may be above the event's severity; `info` never leaves the panel. Then check the bot is an administrator of the channel and press **Send a test notification** |
+| The bell shows a count but the feed looks empty | the count is open items only, the feed defaults to every status: clear the status filter |
 
 Logs are JSON on stdout (`LOG_FORMAT=text` for development). Tokens, `key=value` secrets and bearer
 values are redacted; the gunicorn access log shows delivery links as `/d/<redacted>`.

@@ -19,6 +19,8 @@ from sqlalchemy import (
     Table,
     Text,
     func,
+    text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -326,8 +328,25 @@ class ProductAction(TimestampMixin, Model):
         return str((self.config or {}).get("text", ""))
 
 
+class ApiToken(TimestampMixin, Model):
+    """Machine credential for `POST /api/v1/external/links` (stage F). Only the SHA-256 of the raw
+    token is stored; the raw value is shown once, on the page that created it."""
+    __tablename__ = "api_tokens"
+    id: Mapped[int] = mapped_column(PK, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    integration_id: Mapped[int | None] = mapped_column(ForeignKey("integrations.id", ondelete="SET NULL"))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    hint: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    scopes: Mapped[list[str]] = mapped_column(JSONB, default=lambda: ["links.create"],
+                                              server_default=text("""'["links.create"]'::jsonb"""))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    integration: Mapped[Integration | None] = relationship()
+
+
 __all__ = [
-    "Alert", "AppSetting", "AuditEvent", "DeliveryLink", "Integration", "Job", "NotificationChannel",
+    "Alert", "ApiToken", "AppSetting", "AuditEvent", "DeliveryLink", "Integration", "Job", "NotificationChannel",
     "Product", "ProductAction", "Project", "Role", "Schedule", "SecretRef", "StockItem", "User",
     "user_roles",
 ]

@@ -31,6 +31,7 @@ from app.common.errors import ApiError
 from app.extensions import db, get_redis
 from app.jobs.core import create_job, now, push
 from app.models import AppSetting, DeliveryLink, Job, Product, ProductAction, StockItem
+from app.services import notify
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +92,7 @@ def add_stock(product: Product, label: str, payload: dict[str, str]) -> StockIte
     db.session.add(item)
     db.session.flush()
     audit.record("stock.added", "stock_item", item.id, {"product_id": product.id})
+    notify.stock_refilled(product)
     return item
 
 
@@ -119,6 +121,7 @@ def add_tg_stock(product: Product, label: str, phone: str,
     db.session.add(item)
     db.session.flush()
     audit.record("stock.added", "stock_item", item.id, {"product_id": product.id})
+    notify.stock_refilled(product)
     return item
 
 
@@ -319,7 +322,8 @@ def public_url(token: str) -> str:
 
 
 def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | None = None,
-                note: str = "") -> tuple[DeliveryLink, str]:
+                note: str = "", actor_label: str | None = None) -> tuple[DeliveryLink, str]:
+    """`actor_label` names a non-session caller in the audit log (e.g. `api_token:<id>`)."""
     if not product.is_active:
         raise ApiError("product_inactive", "This product is not active", 409)
     token = secrets.token_urlsafe(TOKEN_BYTES)
@@ -341,8 +345,13 @@ def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | 
     db.session.flush()
     if item is not None and product.bundle_mode == "pool":
         item.status, item.reserved_link_id = "reserved", link.id
+        # Warn when this link took the last one: the next buyer would find an empty shelf.
+        if not db.session.scalar(db.select(StockItem.id).where(
+                StockItem.product_id == product.id, StockItem.status == "available").limit(1)):
+            notify.stock_empty(product)
     audit.record("link.created", "delivery_link", link.id, {"product_id": product.id, "expires_at": link.expires_at.isoformat(),
-                                                            "max_views": link.max_views})
+                                                            "max_views": link.max_views},
+                 actor_label=actor_label)
     db.session.commit()
     return link, token
 
@@ -411,6 +420,7 @@ def claim(link: DeliveryLink) -> str | None:
 
     _transition(link.id, ("claimed",), status="delivered", delivered_at=current)
     audit.record("link.delivered", "delivery_link", link.id, {"product_id": product.id}, actor_label="buyer")
+    notify.delivery_delivered(link)
     jobs = []
     actions = db.session.scalars(db.select(ProductAction).where(ProductAction.product_id == product.id,
                                                                 ProductAction.enabled.is_(True))

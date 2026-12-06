@@ -36,6 +36,9 @@ NAV = [
         ("ui.settings_page", "nav.settings", "settings.manage", ("ui.settings_",)),
         ("ui.integration_settings_page", "settings.integrations", "integrations.write",
          ("ui.integration", "ui.actions_", "ui.action_", "ui.rotate")),
+        ("ui.notification_settings_page", "settings.notifications", "channels.write",
+         ("ui.notification", "ui.channels_", "ui.channel_")),
+        ("ui.api_tokens_list", "nav.api_tokens", "api_tokens.manage", ("ui.api_token",)),
         ("ui.projects_list", "nav.projects", "projects.write", ("ui.projects_", "ui.project_")),
         ("ui.users_list", "nav.users", "users.manage", ("ui.users_", "ui.user_")),
         ("ui.audit_list", "nav.audit", "view", ("ui.audit_",)),
@@ -55,6 +58,8 @@ NAV_ICONS = {
     "ui.audit_list": "bi-journal-text",
     "ui.users_list": "bi-people",
     "ui.settings_page": "bi-gear",
+    "ui.notification_settings_page": "bi-bell",
+    "ui.api_tokens_list": "bi-key",
 }
 NAV_ICON_DEFAULT = "bi-dot"
 
@@ -189,8 +194,9 @@ def register(app: Flask) -> None:
         if not getattr(current_user, "is_authenticated", False) or request.path.startswith("/api/"):
             return {}
 
+        from app.extensions import db
+
         def open_alerts() -> int:
-            from app.extensions import db
             from app.models import Alert
 
             try:
@@ -199,4 +205,13 @@ def register(app: Flask) -> None:
                 db.session.rollback()
                 return 0
 
-        return {"open_alerts": open_alerts}
+        def recent_alerts() -> list:
+            from app.modules.notifications import recent_alerts as fetch
+
+            try:
+                return fetch()
+            except Exception:  # same rule as the count: the bell never breaks a page
+                db.session.rollback()
+                return []
+
+        return {"open_alerts": open_alerts, "recent_alerts": recent_alerts}

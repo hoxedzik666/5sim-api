@@ -10,6 +10,7 @@
 {#- Field names carry dots ("retention.jobs_days"), so the labels map is keyed by the full name. -#}
 {% set labels = {
   "retention.jobs_days": t("settings.jobs_days"),
+  "retention.alerts_days": t("settings.alerts_days"),
   "ui.default_currency": t("settings.default_currency"),
   "sessions.backup_files": t("settings.backup_files"),
   "telegram.handoff_timeout_min": t("settings.handoff_timeout_min"),
@@ -29,6 +30,7 @@
       <form method="post" class="form" {{ m.validate_attrs() }}>
         {{ m.csrf() }}
         {{ m.field("retention.jobs_days", t("settings.jobs_days"), values.get("retention.jobs_days"), errors, "text", None, False, None, 'inputmode="numeric"', "number") }}
+        {{ m.field("retention.alerts_days", t("settings.alerts_days"), values.get("retention.alerts_days"), errors, "text", None, False, None, 'inputmode="numeric"', "number") }}
         {{ m.field("ui.default_currency", t("settings.default_currency"), values.get("ui.default_currency"), errors, attrs='autocapitalize="characters" maxlength="3"') }}
         <p class="subtle">{{ t("settings.retention_help") }}</p>
         {{ m.form_actions(t("action.save")) }}

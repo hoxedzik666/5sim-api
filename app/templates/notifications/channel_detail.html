@@ -1,0 +1,50 @@
+{# One notification channel. Like integrations/detail.html: the generic CRUD detail page with a
+   readable summary instead of the raw serializer dump, plus the one action that proves the channel
+   works (a real test message, sent as a background job). #}
+{% extends "crud/detail.html" %}
+{% import "_macros.html" as m %}
+{#- A macro so the connection row can carry a link; its output is escaped markup, never |safe. -#}
+{% macro connection_link() %}<a href="{{ url_for('ui.integrations_detail', obj_id=obj.integration_id) }}">{{ obj.integration.name }}</a>{% endmacro %}
+{% block detail %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>{{ t("section.details") }}</h2>
+    {{ badge("true" if obj.enabled else "false", "bool") }}
+  </div>
+  <div class="panel-body">
+    {{ m.kv([
+      (t("field.kind"), t("channelkind." ~ obj.kind)),
+      (t("field.target"), obj.target),
+      (t("field.min_severity"), badge(obj.min_severity, "severity")),
+      (t("field.enabled"), badge("true" if obj.enabled else "false", "bool")),
+      (t("field.integration"), connection_link() if obj.integration_id and obj.integration else None),
+    ]) }}
+  </div>
+</section>
+{% endblock %}
+{% block extra %}
+<section class="panel" aria-labelledby="channel-test-heading">
+  <div class="panel-head"><h2 id="channel-test-heading">{{ t("channels.test") }}</h2></div>
+  <div class="panel-body">
+    {% if can("channels.write") %}
+    {{ m.post_button(url_for('ui.channel_test_page', channel_id=obj.id), t("channels.test"), "btn btn-primary") }}
+    {% endif %}
+    <p class="help">{{ t("channels.test_help") }}</p>
+  </div>
+</section>
+<section class="panel">
+  <div class="panel-head"><h2>{{ t("section.recent_jobs") }}</h2></div>
+  {% if jobs %}
+  <ul class="list">
+    {% for j in jobs %}
+    <li>
+      <a href="{{ url_for('ui.job_detail', job_id=j.id) }}">#{{ j.id }} {{ t("jobtype." ~ j.type) }}</a>
+      <span class="list-meta">{{ badge(j.status) }}{{ fmt_dt(j.queued_at) }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="panel-body">{{ m.empty(t("empty.jobs")) }}</div>
+  {% endif %}
+</section>
+{% endblock %}

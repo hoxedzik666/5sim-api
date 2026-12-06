@@ -1,0 +1,107 @@
+{# The alert feed: what the hub noticed, newest first.
+   Titles and messages are plain English data written by app/services/notify.py (like job.error) —
+   they are rendered as text, never translated. Filters, pagination and the empty states follow
+   operations/jobs.html; the source column links to the page that explains the alert. #}
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% set source_types = ("delivery", "stock", "job", "integration") %}
+{% set filtered = args | reject("equalto", "page") | list %}
+{% block title %}{{ t("notifications.title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("notifications.title"), t("notifications.lead")) %}{% endcall %}
+
+{#- Without a channel nothing leaves the panel: say so once, where the owner is looking. -#}
+{% if not channels %}
+<p class="inline-hint is-info" role="status">
+  <i class="bi bi-info-circle" aria-hidden="true"></i>
+  <span class="hint-body"><strong>{{ t("notifications.feed_only") }}</strong> {{ t("entity.channels.empty_text") }}</span>
+  {% if can("channels.write") %}
+  <a class="btn btn-sm" href="{{ url_for('ui.notification_settings_page') }}">{{ t("settings.notifications") }}</a>
+  {% endif %}
+</p>
+{% endif %}
+
+<form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}">
+  <div class="field">
+    <label class="visually-hidden" for="flt-severity">{{ t("filter.severity") }}</label>
+    <select class="input" id="flt-severity" name="severity" data-autosubmit>
+      <option value="">{{ t("filter.severity") }}: {{ t("filter.all") }}</option>
+      {% for s in severities %}<option value="{{ s }}"{% if args.get("severity") == s %} selected{% endif %}>{{ t("severity." ~ s) }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label class="visually-hidden" for="flt-status">{{ t("filter.status") }}</label>
+    <select class="input" id="flt-status" name="status" data-autosubmit>
+      <option value="">{{ t("filter.status") }}: {{ t("filter.all") }}</option>
+      {% for s in statuses %}
+      <option value="{{ s }}"{% if args.get("status") == s %} selected{% endif %}>{{ t("status." ~ s) }}{% if counts.get(s) %} ({{ counts[s] }}){% endif %}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label class="visually-hidden" for="flt-source">{{ t("filter.source_type") }}</label>
+    <select class="input" id="flt-source" name="source_type" data-autosubmit>
+      <option value="">{{ t("filter.source_type") }}: {{ t("filter.all") }}</option>
+      {% for s in source_types %}<option value="{{ s }}"{% if args.get("source_type") == s %} selected{% endif %}>{{ t("source." ~ s) }}</option>{% endfor %}
+    </select>
+  </div>
+  <button type="submit" class="btn">{{ t("action.filter") }}</button>
+  {% if filtered %}<a class="btn btn-ghost" href="{{ url_for(request.endpoint) }}">{{ t("action.clear") }}</a>{% endif %}
+</form>
+
+<div class="panel">
+{% if items %}
+  {% call m.table_wrap(t("notifications.title")) %}
+  <table class="data">
+    <caption class="visually-hidden">{{ t("notifications.title") }}</caption>
+    <thead><tr>
+      <th scope="col">{{ t("field.severity") }}</th>
+      <th scope="col">{{ t("field.details") }}</th>
+      <th scope="col">{{ t("field.source") }}</th>
+      <th scope="col">{{ t("field.opened_at") }}</th>
+      <th scope="col">{{ t("field.status") }}</th>
+      {% if can("alerts.manage") %}<th scope="col"><span class="visually-hidden">{{ t("field.actions") }}</span></th>{% endif %}
+    </tr></thead>
+    <tbody>
+    {% for a in items %}
+      <tr>
+        <td>{{ badge(a.severity, "severity") }}</td>
+        <td>
+          <div class="alert-title">{{ a.title }}</div>
+          {% if a.message %}<p class="alert-message">{{ a.message }}</p>{% endif %}
+        </td>
+        <td>
+          {%- set label = t("source." ~ a.source_type) -%}
+          {%- if a.source_id and a.source_type == "delivery" %}<a href="{{ url_for('ui.link_detail', link_id=a.source_id) }}">{{ label }}</a>
+          {%- elif a.source_id and a.source_type == "job" %}<a href="{{ url_for('ui.job_detail', job_id=a.source_id) }}">{{ label }}</a>
+          {%- elif a.source_id and a.source_type == "integration" %}<a href="{{ url_for('ui.integrations_detail', obj_id=a.source_id) }}">{{ label }}</a>
+          {%- elif a.source_id and a.source_type == "stock" %}<a href="{{ url_for('ui.products_detail', obj_id=a.source_id) }}">{{ label }}</a>
+          {%- else %}{{ label }}{%- endif %}
+        </td>
+        <td>{{ fmt_dt(a.opened_at) }}</td>
+        <td>{{ badge(a.status) }}</td>
+        {% if can("alerts.manage") %}
+        <td>
+          <div class="alert-actions">
+            {% if a.status == "open" %}
+            {{ m.post_button(url_for('ui.notification_action_page', alert_id=a.id, action='acknowledge'), t("action.acknowledge"), "btn btn-sm") }}
+            {% endif %}
+            {% if a.status != "resolved" %}
+            {{ m.post_button(url_for('ui.notification_action_page', alert_id=a.id, action='resolve'), t("action.resolve"), "btn btn-sm") }}
+            {% endif %}
+          </div>
+        </td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endcall %}
+  {{ m.pagination(page, total) }}
+{% elif filtered %}
+  {{ m.empty(t("empty.filtered"), t("empty.filtered_text"), url_for(request.endpoint), t("action.clear"), icon="bi-funnel") }}
+{% else %}
+  {{ m.empty(t("notifications.empty"), t("notifications.empty_text"), icon="bi-bell") }}
+{% endif %}
+</div>
+{% endblock %}

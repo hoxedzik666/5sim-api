@@ -61,7 +61,34 @@
       </a>
       <nav class="app-tabs" aria-label="{{ t('nav.main') }}">{{ tabs() }}</nav>
       <div class="app-header-right">
-        {% if alerts_open %}<a class="status-pill is-alert" href="{{ url_for('ui.jobs_list') }}" aria-label="{{ t('nav.open_alerts', n=alerts_open) }}"><span class="status-dot" aria-hidden="true"></span>{{ alerts_open }}</a>{% endif %}
+        {#- Notifications bell: a CSS-only <details> disclosure (strict CSP, no JS), open to every
+            signed-in user because the feed itself only needs "view". -#}
+        {% if recent_alerts is defined %}
+        <details class="bell">
+          <summary aria-label="{{ t('notifications.bell', n=alerts_open) }}">
+            <i class="bi bi-bell" aria-hidden="true"></i>
+            {% if alerts_open %}<span class="bell-count" aria-hidden="true">{{ alerts_open }}</span>{% endif %}
+          </summary>
+          <div class="bell-panel">
+            {% set alerts = recent_alerts() %}
+            {% if alerts %}
+            <ul class="bell-list">
+              {% for a in alerts %}
+              <li>
+                <a class="bell-item" href="{{ url_for('ui.notifications_list') }}">
+                  <span class="bell-item-head">{{ badge(a.severity, "severity") }}<span class="bell-item-time">{{ fmt_dt(a.opened_at) }}</span></span>
+                  <span class="bell-item-title">{{ a.title }}</span>
+                </a>
+              </li>
+              {% endfor %}
+            </ul>
+            {% else %}
+            <p class="bell-empty">{{ t("notifications.bell_empty") }}</p>
+            {% endif %}
+            <a class="bell-all" href="{{ url_for('ui.notifications_list') }}">{{ t("notifications.see_all") }}</a>
+          </div>
+        </details>
+        {% endif %}
         <a class="icon-btn" href="{{ url_for('auth.set_lang', code='en' if lang() == 'pl' else 'pl') }}" lang="{{ 'en' if lang() == 'pl' else 'pl' }}" title="{{ 'English' if lang() == 'pl' else 'Polski' }}"><i class="bi bi-translate" aria-hidden="true"></i> {{ "EN" if lang() == "pl" else "PL" }}</a>
         {% set next_theme = {"dark": "light", "light": "auto", "auto": "dark"}[theme()] %}
         {% set theme_icon = {"dark": "bi-moon-stars", "light": "bi-sun", "auto": "bi-circle-half"}[theme()] %}

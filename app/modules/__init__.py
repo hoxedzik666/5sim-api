@@ -7,10 +7,12 @@ api = Blueprint("api", __name__, url_prefix="/api/v1")
 def register_all(app) -> None:
     from app.modules import (  # noqa: F401  (route registration side effects)
         admin,
+        api_tokens,
         dashboard,
         delivery,
         health,
         integrations,
+        notifications,
         operations,
     )
     from app.modules.auth_routes import bp as auth_bp

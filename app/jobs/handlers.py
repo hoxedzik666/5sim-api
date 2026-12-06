@@ -13,9 +13,14 @@ from flask import current_app
 
 from app.common import audit
 from app.extensions import db
-from app.jobs.core import PermanentJobError, create_job, handler, now, push
+from app.jobs.core import PermanentJobError, handler, now
 from app.models import Alert, AppSetting, DeliveryLink, Integration, Job, NotificationChannel, ProductAction
-from app.services import outbound
+from app.services import notify, outbound
+
+#: Re-exported so existing callers keep one implementation (now `app/services/notify.py`).
+open_alert = notify.open_alert
+resolve_alerts = notify.resolve_alerts
+notify_later = notify.notify_later
 
 SEVERITY_ORDER = {"info": 0, "warning": 1, "critical": 2}
 
@@ -23,36 +28,6 @@ SEVERITY_ORDER = {"info": 0, "warning": 1, "critical": 2}
 def _setting(key: str, default: Any) -> Any:
     row = db.session.get(AppSetting, key)
     return row.value if row is not None else default
-
-
-def open_alert(source_type: str, source_id: int | None, title: str, message: str, severity: str = "warning") -> Alert | None:
-    existing = db.session.scalar(db.select(Alert).where(
-        Alert.source_type == source_type, Alert.source_id == source_id, Alert.status != "resolved"))
-    if existing is not None:
-        return None
-    alert = Alert(source_type=source_type, source_id=source_id, title=title[:200], message=message[:1000],
-                  severity=severity, status="open")
-    db.session.add(alert)
-    db.session.flush()
-    audit.record("alert.opened", "alert", alert.id, {"source": source_type, "severity": severity}, actor_label="system")
-    return alert
-
-
-def resolve_alerts(source_type: str, source_id: int | None) -> int:
-    alerts = db.session.scalars(db.select(Alert).where(
-        Alert.source_type == source_type, Alert.source_id == source_id, Alert.status != "resolved")).all()
-    for alert in alerts:
-        alert.status = "resolved"
-        alert.resolved_at = now()
-        audit.record("alert.resolved", "alert", alert.id, {"auto": True}, actor_label="system")
-    return len(alerts)
-
-
-def notify_later(alert: Alert) -> None:
-    job, created = create_job("alert.notify", {"alert_id": alert.id}, idempotency_key=f"notify:{alert.id}:{alert.severity}")
-    db.session.commit()
-    if created:
-        push(job)
 
 
 @handler("integration.test", timeout=60, max_attempts=1, manual=True, permission="integrations.test")
@@ -69,11 +44,16 @@ def integration_test(params: dict[str, Any], job: Job) -> dict[str, Any]:
                                   "bot_username": result.data.get("username", ""),
                                   "bot_id": result.data.get("id")}
     audit.record("integration.tested", "integration", integration.id, {"ok": result.ok}, actor_label="system")
+    if result.ok:
+        notify.integration_test_ok(integration)
+    else:
+        notify.integration_test_failed(integration, result.message)
     db.session.commit()
     return result.as_dict()
 
 
 TEST_MESSAGE = "Delivery Hub: test message {stamp}"
+CHANNEL_TEST_MESSAGE = "Delivery Hub: {name} is wired up correctly ({stamp})."
 
 
 @handler("integration.send_test", timeout=60, max_attempts=1, manual=False, permission="integrations.test")
@@ -152,16 +132,54 @@ def alert_notify(params: dict[str, Any], job: Job) -> dict[str, Any]:
     return {"sent": sent, "failed": failed}
 
 
+@handler("channel.test", timeout=60, max_attempts=1, manual=False, permission="channels.write")
+def channel_test(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    """Send one real message to a single notification channel, so the owner can prove it arrives.
+
+    The result says whether it worked, never why in terms of the credential: a bot token and an
+    e-mail password stay out of the job row.
+    """
+    channel = db.session.get(NotificationChannel, int(params["channel_id"]))
+    if channel is None:
+        raise PermanentJobError("channel_not_found")
+    text = CHANNEL_TEST_MESSAGE.format(stamp=now().isoformat(timespec="seconds"), name=channel.name)
+    if channel.kind == "email":
+        outbound.send_email(channel.target, "Delivery Hub: test notification", text)
+    elif channel.kind == "telegram_bot":
+        integration = db.session.get(Integration, channel.integration_id) if channel.integration_id else None
+        token = outbound.integration_secret(integration) if integration else None
+        if not token:
+            raise PermanentJobError("bot_token_missing: pick a Telegram bot connection with a token")
+        sent = outbound.telegram_call(token, "sendMessage", {"chat_id": channel.target, "text": text})
+        if not sent.ok:
+            # `telegram_call` already scrubs the token out of the description.
+            raise PermanentJobError(f"telegram_rejected: {sent.message}")
+    else:
+        raise PermanentJobError("not_supported")
+    audit.record("channel.tested", "notification_channel", channel.id, {"kind": channel.kind},
+                 actor_label="system")
+    db.session.commit()
+    return {"ok": True, "kind": channel.kind}
+
+
 @handler("maintenance.prune", timeout=300, max_attempts=2)
 def maintenance_prune(params: dict[str, Any], job: Job) -> dict[str, Any]:
     jobs_days = int(_setting("retention.jobs_days", 90))
+    alerts_days = int(_setting("retention.alerts_days", 30))
     current = now()
     removed_jobs = db.session.execute(
         db.delete(Job).where(Job.finished_at.is_not(None), Job.finished_at < current - timedelta(days=jobs_days),
                              Job.id != job.id)).rowcount  # type: ignore[attr-defined]
-    audit.record("maintenance.pruned", "system", "", {"jobs": removed_jobs}, actor_label="system")
+    # Only resolved notifications go: an open one is still waiting for the owner, however old it is.
+    # Without this the feed grows forever, because every delivery files an `info` notification.
+    removed_alerts = db.session.execute(
+        db.delete(Alert).where(Alert.status == "resolved", Alert.resolved_at.is_not(None),
+                               Alert.resolved_at < current - timedelta(days=alerts_days))
+    ).rowcount  # type: ignore[attr-defined]
+    audit.record("maintenance.pruned", "system", "", {"jobs": removed_jobs, "alerts": removed_alerts},
+                 actor_label="system")
     db.session.commit()
-    return {"jobs": removed_jobs}
+    return {"jobs": removed_jobs, "alerts": removed_alerts}
 
 
 @handler("backup.create", timeout=600, max_attempts=1, manual=True, permission="settings.manage")

@@ -246,6 +246,8 @@ modułów, szablonów, kluczy i18n i testów. Aktualizacja `.docs/instructions.m
 
 `POST /api/v1/links` z tokenem API (np. sklep lub bot po płatności tworzy link i wysyła go
 kupującemu). Tokeny API per integracja, z zakresem „tylko tworzenie linków".
+**Status: wykonany 2026-12-07** jako `POST /api/v1/external/links` (opis w
+`.docs/stage-E-F-execution-plan.md` §2.5).
 
 ---
 

@@ -12,6 +12,16 @@ _CSP = (
     "base-uri 'self'; object-src 'none'"
 )
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
+#: Attribute set by `token_auth_only` on a view that authenticates by `Authorization: Bearer` alone.
+TOKEN_AUTH_MARKER = "_token_auth"
+
+
+def token_auth_only(view):
+    """Mark a view as machine-to-machine: it reads no cookie, so the browser same-origin check
+    below does not apply to it. Only views carrying this marker skip `_same_origin`; the view must
+    also be `csrf.exempt` and must authenticate every request by its bearer token."""
+    setattr(view, TOKEN_AUTH_MARKER, True)  # noqa: B010 - mark the very function object Flask registers
+    return view
 
 
 def register_security(app: Flask) -> None:
@@ -25,6 +35,8 @@ def register_security(app: Flask) -> None:
     def _same_origin():
         if request.method not in _UNSAFE:
             return
+        if getattr(current_app.view_functions.get(request.endpoint or ""), TOKEN_AUTH_MARKER, False):
+            return  # bearer-token endpoint (no cookie auth): see token_auth_only
         origin = request.headers.get("Origin")
         if origin == "null":  # opaque origin (privacy settings, no-referrer page): not evidence either way
             origin = None
@@ -55,7 +67,8 @@ def register_security(app: Flask) -> None:
         h["X-Request-ID"] = g.get("request_id", "")
         if current_app.config.get("ENABLE_HSTS"):
             h["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        if request.path.startswith(("/api/", "/login", "/account", "/admin/", "/integrations/", "/stock/", "/links/", "/setup")):
+        if request.path.startswith(("/api/", "/login", "/account", "/admin/", "/integrations/", "/stock/", "/links/", "/setup",
+                                         "/settings/api-tokens")):
             h["Cache-Control"] = "no-store"
         if request.path.startswith("/d/"):  # public delivery pages (ADR-009)
             h["Cache-Control"] = "no-store"

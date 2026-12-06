@@ -1,0 +1,123 @@
+{# Settings → Notifications: one page that answers "will I hear about this, and where?".
+   Same shape as integrations/settings.html — <section class="panel"> with a panel-head per topic.
+   The only live data is the channels, which bot connections exist and the last sends; the
+   step-by-step is i18n text, so nothing here duplicates the logic that owns it. #}
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("settings.notifications") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("settings.notifications"), t("settings.notifications_lead")) %}
+  <a class="btn" href="{{ url_for('ui.notifications_list') }}">{{ t("notifications.see_all") }}</a>
+  {% if can("channels.write") %}
+  <a class="btn btn-primary" href="{{ url_for('ui.channels_new') }}">{{ t("entity.channels.new") }}</a>
+  {% endif %}
+{% endcall %}
+
+{# ── 1. How it works ──────────────────────────────────────────────────────── #}
+<section class="panel" aria-labelledby="how-heading">
+  <div class="panel-head"><h2 id="how-heading">{{ t("notifications.sent_out") }}</h2></div>
+  <div class="panel-body">
+    <p class="muted">{{ t("notifications.severity_note", severity=t("severity." ~ notify_from)) }}</p>
+  </div>
+</section>
+
+{# ── 2. Wiring a Telegram channel ─────────────────────────────────────────── #}
+<section class="panel" aria-labelledby="setup-heading">
+  <div class="panel-head"><h2 id="setup-heading">{{ t("channels.setup_title") }}</h2></div>
+  <div class="panel-body stack">
+    {#- Step 1 is about integrations, not channels: show whether it is already done. -#}
+    {% if bots %}
+    <p class="inline-hint is-success" role="status">
+      <i class="bi bi-check-circle" aria-hidden="true"></i>
+      <span class="hint-body">{{ t("channels.bots_ready", n=bots | length) }}</span>
+    </p>
+    {% else %}
+    {{ m.empty(t("channels.no_bots"), t("channels.no_bots_text"),
+               url_for('ui.integrations_new', provider='telegram_bot') if can("integrations.write") else None,
+               t("provider.add"), icon="bi-telegram") }}
+    {% endif %}
+    <ol class="steps">
+      <li>{{ t("channels.setup_step1") }}</li>
+      <li>{{ t("channels.setup_step2") }}</li>
+      <li>{{ t("channels.setup_step3") }}</li>
+      <li>{{ t("channels.setup_step4") }}</li>
+    </ol>
+  </div>
+</section>
+
+{# ── 3. Channels ──────────────────────────────────────────────────────────── #}
+<section class="panel" aria-labelledby="channels-heading">
+  <div class="panel-head">
+    <h2 id="channels-heading">{{ t("entity.channels.plural") }}</h2>
+    {% if can("channels.write") %}
+    <a class="btn btn-sm" href="{{ url_for('ui.channels_new') }}">{{ t("entity.channels.new") }}</a>
+    {% endif %}
+  </div>
+  {% if channels %}
+  {% call m.table_wrap(t("entity.channels.plural")) %}
+  <table class="data">
+    <thead><tr>
+      <th scope="col">{{ t("field.name") }}</th>
+      <th scope="col">{{ t("field.kind") }}</th>
+      <th scope="col">{{ t("field.target") }}</th>
+      <th scope="col">{{ t("field.min_severity") }}</th>
+      <th scope="col">{{ t("field.enabled") }}</th>
+      {% if can("channels.write") %}<th scope="col"><span class="visually-hidden">{{ t("field.actions") }}</span></th>{% endif %}
+    </tr></thead>
+    <tbody>
+      {% for c in channels %}
+      <tr>
+        <td><a href="{{ url_for('ui.channels_detail', obj_id=c.id) }}">{{ c.name }}</a></td>
+        <td>{{ t("channelkind." ~ c.kind) }}</td>
+        <td class="mono">{{ c.target }}</td>
+        <td>{{ badge(c.min_severity, "severity") }}</td>
+        <td>{{ badge("true" if c.enabled else "false", "bool") }}</td>
+        {% if can("channels.write") %}
+        <td>{{ m.post_button(url_for('ui.channel_test_page', channel_id=c.id), t("channels.test"), "btn btn-sm") }}</td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endcall %}
+  {% else %}
+  <div class="panel-body">
+    {{ m.empty(t("entity.channels.empty"), t("entity.channels.empty_text"),
+               url_for('ui.channels_new') if can("channels.write") else None,
+               t("entity.channels.new"), icon="bi-bell") }}
+  </div>
+  {% endif %}
+</section>
+
+{# ── 4. Recent sends ──────────────────────────────────────────────────────── #}
+<section class="panel" aria-labelledby="sends-heading">
+  <div class="panel-head">
+    <h2 id="sends-heading">{{ t("channels.recent_sends") }}</h2>
+    <a class="btn btn-sm" href="{{ url_for('ui.jobs_list') }}">{{ t("action.view_all") }}</a>
+  </div>
+  {% if recent %}
+  {% call m.table_wrap(t("channels.recent_sends")) %}
+  <table class="data">
+    <thead><tr>
+      <th scope="col">{{ t("field.id") }}</th>
+      <th scope="col">{{ t("field.job_type") }}</th>
+      <th scope="col">{{ t("field.status") }}</th>
+      <th scope="col">{{ t("field.queued_at") }}</th>
+    </tr></thead>
+    <tbody>
+      {% for job in recent %}
+      <tr>
+        <td><a href="{{ url_for('ui.job_detail', job_id=job.id) }}">#{{ job.id }}</a></td>
+        <td>{{ t("jobtype." ~ job.type) }}</td>
+        <td>{{ badge(job.status) }}</td>
+        <td>{{ fmt_dt(job.queued_at) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endcall %}
+  {% else %}
+  <div class="panel-body">{{ m.empty(t("empty.jobs")) }}</div>
+  {% endif %}
+</section>
+{% endblock %}

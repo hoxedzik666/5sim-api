@@ -191,10 +191,14 @@ def test_the_default_project_is_seeded_and_adopts_unbound_integrations(app):
             "SELECT p.slug FROM integrations i JOIN projects p ON p.id = i.project_id"
             " WHERE i.name = 'orphan'")).one()
         assert row.slug == "5sim-api"
-        # Idempotent: a second run must not add a second row or fail on the unique slug.
+        # Idempotent: a second run must not add a second row or fail on the unique slug. Only 0008 is
+        # re-run; later migrations stay applied, so the stamp goes back to the real head afterwards.
+        head = db.session.scalar(text("SELECT version_num FROM alembic_version"))
         db.session.execute(text("UPDATE alembic_version SET version_num = '0007'"))
         db.session.commit()
-        upgrade()
+        upgrade(revision="0008")
+        db.session.execute(text("UPDATE alembic_version SET version_num = :v"), {"v": head})
+        db.session.commit()
         assert db.session.scalar(text("SELECT count(*) FROM projects WHERE slug = '5sim-api'")) == 1
 
 

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("api_tokens.new") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("api_tokens.new"), t("api_tokens.form_lead"), t("api_tokens.title"), url_for('ui.api_tokens_list')) %}{% endcall %}
+
+{% set labels = {"name": t("field.name"), "integration_id": t("field.integration")} %}
+<div class="panel"><div class="panel-body">
+<form method="post" action="{{ url_for('ui.api_tokens_new') }}" class="form" {{ m.validate_attrs() }}>
+  {{ m.csrf() }}
+  {{ m.form_error(errors, labels) }}
+  {{ m.required_note() }}
+  {{ m.field("name", t("field.name"), values.get("name") if values else "", errors, "text", t("api_tokens.name_help"), True, "off", 'maxlength="120"') }}
+  {#- Hand-written instead of m.select(): the blank option needs a "none" label, not a bare dash. -#}
+  {% set err = errors.get("integration_id") if errors else None %}
+  <div class="field{% if err %} has-error{% endif %}" data-field="integration_id">
+    <label for="f-integration_id">{{ t("field.integration") }}</label>
+    <select class="input" id="f-integration_id" name="integration_id" aria-describedby="h-integration_id{% if err %} e-integration_id{% endif %}"{% if err %} aria-invalid="true"{% endif %}>
+      <option value="">{{ t("api_tokens.integration_none") }}</option>
+      {% for i in integrations %}
+      <option value="{{ i.id }}"{% if values and values.get("integration_id") == i.id | string %} selected{% endif %}>{{ i.name }}</option>
+      {% endfor %}
+    </select>
+    <div class="help" id="h-integration_id">{{ t("api_tokens.integration_help") }}</div>
+    {% if err %}<div class="error" id="e-integration_id">{{ m.error_text(err) }}</div>{% endif %}
+  </div>
+  <p class="inline-hint is-info">
+    <i class="bi bi-info-circle" aria-hidden="true"></i>
+    <span class="hint-body">{{ t("api_tokens.shown_once_note") }}</span>
+  </p>
+  {{ m.form_actions(t("api_tokens.submit"), url_for('ui.api_tokens_list')) }}
+</form>
+</div></div>
+{% endblock %}

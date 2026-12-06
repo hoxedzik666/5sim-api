@@ -22,6 +22,8 @@ from app.modules import api, ui
 SETTINGS_SCHEMA = {
     "retention.jobs_days": F("int", min_value=1, max_value=3650, default=90),
     "retention.delivered_secret_days": F("int", min_value=1, max_value=365, default=14),
+    # Resolved notifications are pruned by `maintenance.prune`; open ones are always kept.
+    "retention.alerts_days": F("int", min_value=1, max_value=3650, default=30),
     "ui.default_currency": F("currency", default="USD"),
     # Telegram accounts (ADR-011). Each key is read where it takes effect:
     # sessions.backup_files → services.delivery.store_session_backup

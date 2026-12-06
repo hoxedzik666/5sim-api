@@ -32,7 +32,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     "operator": _OPERATE,
     # `stock.reveal` and `links.reveal` decrypt live secrets (a bundle, a buyer URL): admin only.
     "admin": _OPERATE | {"users.manage", "settings.manage", "channels.write", "import.config",
-                         "stock.reveal", "links.reveal"},
+                         "stock.reveal", "links.reveal", "api_tokens.manage"},
 }
 
 DUMMY_HASH = generate_password_hash("not-a-real-password-placeholder")

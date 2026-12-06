@@ -81,6 +81,10 @@ class Config:
     DELIVERY_IP_MAX_REQUESTS = _int("DELIVERY_IP_MAX_REQUESTS", 60)  # per client IP per window, all /d/* requests
     DELIVERY_TOKEN_MAX_REQUESTS = _int("DELIVERY_TOKEN_MAX_REQUESTS", 30)  # per link per window
     DELIVERY_WINDOW_SEC = 300
+    # Machine link endpoint POST /api/v1/external/links (stage F): per client IP and per API token.
+    API_TOKEN_IP_MAX_FAILURES = _int("API_TOKEN_IP_MAX_FAILURES", 20)  # failed token checks per client IP
+    API_TOKEN_MAX_REQUESTS = _int("API_TOKEN_MAX_REQUESTS", 60)
+    API_TOKEN_WINDOW_SEC = _int("API_TOKEN_WINDOW_SEC", 300)
     MFA_STAGE_MAX_AGE = 300
 
     SMTP_HOST = os.getenv("SMTP_HOST", "")

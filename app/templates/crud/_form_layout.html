@@ -35,6 +35,13 @@
                  "fields": ["health_path", "auth_header", "rate_limit_per_min", "cost_per_call", "currency"], "grid": true},
     "show_when": {"auth_header": ("auth_type", "header")},
   },
+  "channels": {
+    "sections": [
+      ("form.sec.connection", ["name", "kind", "target", "integration_id"], false),
+      ("form.sec.options", ["min_severity", "enabled"], false),
+    ],
+    "show_when": {"integration_id": ("kind", "telegram_bot")},
+  },
   "schedules": {
     "sections": [
       ("form.sec.job", ["name", "job_type", "target_id", "enabled"], false),

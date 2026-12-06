@@ -35,7 +35,7 @@ def test_every_static_key_exists():
 def test_every_enum_and_field_is_translated(app):
     from app.common.crud import CrudSpec
     from app.jobs.core import HANDLERS
-    from app.modules import delivery, integrations, operations, options
+    from app.modules import delivery, integrations, notifications, operations, options
 
     en = _catalog("en")
     for prefix, values in (("status", options.STATUSES), ("env", options.ENVIRONMENTS),
@@ -46,9 +46,10 @@ def test_every_enum_and_field_is_translated(app):
                            ("linkstatus", options.LINK_STATUSES), ("stock.status", options.STOCK_STATUSES)):
         for value in values:
             assert f"{prefix}.{value}" in en, f"{prefix}.{value}"
-    specs = list({v.name: v for m in (integrations, operations, delivery)
+    specs = list({v.name: v for m in (integrations, operations, delivery, notifications)
                   for v in vars(m).values() if isinstance(v, CrudSpec)}.values())
-    assert len(specs) == 5  # integrations, projects, schedules + delivery: products, actions
+    # integrations, projects, schedules, channels + delivery: products, actions
+    assert len(specs) == 6
     for spec in specs:
         for key in ("plural", "new", "edit", "empty"):
             assert f"entity.{spec.name}.{key}" in en

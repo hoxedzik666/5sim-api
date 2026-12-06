@@ -208,7 +208,24 @@ def _run(job_id: int) -> None:
         else:
             _transition(job_id, ("running",), status="failed", error=error, finished_at=now())
             db.session.commit()
+            _alert_on_failure(job_id)
         db.session.expire_all()
+
+
+def _alert_on_failure(job_id: int) -> None:
+    """Open a feed alert for a job that used up its attempts. Imported late: `app.services.notify`
+    reaches back into this module, and a broken notification must never hide the job failure
+    itself, so anything that goes wrong here is logged and swallowed."""
+    from app.services import notify
+
+    try:
+        job = db.session.get(Job, job_id)
+        if job is not None:
+            notify.job_failed(job)
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+        log.warning("could not open an alert for failed job %s", job_id, exc_info=True)
 
 
 def serialize(job: Job) -> dict[str, Any]:

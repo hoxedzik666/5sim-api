@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("api_tokens.title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("api_tokens.title"), t("api_tokens.lead")) %}
+  <a class="btn btn-primary" href="{{ url_for('ui.api_tokens_new') }}"><i class="bi bi-plus-lg" aria-hidden="true"></i> {{ t("api_tokens.new") }}</a>
+{% endcall %}
+
+<section class="panel">
+  {% if tokens %}
+  {% call m.table_wrap(t("api_tokens.title")) %}
+    <table class="data">
+      <caption class="visually-hidden">{{ t("api_tokens.title") }}</caption>
+      <thead>
+        <tr>
+          <th scope="col">{{ t("field.name") }}</th>
+          <th scope="col">{{ t("field.integration") }}</th>
+          <th scope="col">{{ t("api_tokens.col_hint") }}</th>
+          <th scope="col">{{ t("api_tokens.col_scopes") }}</th>
+          <th scope="col">{{ t("field.status") }}</th>
+          <th scope="col">{{ t("api_tokens.col_last_used") }}</th>
+          <th scope="col"><span class="visually-hidden">{{ t("field.actions") }}</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for tok in tokens %}
+        <tr>
+          <td><strong>{{ tok.name }}</strong><div class="subtle">{{ t("field.created_at") }}: {{ fmt_dt(tok.created_at) }}</div></td>
+          <td>{% if tok.integration %}{{ tok.integration.name }}{% else %}<span class="subtle">—</span>{% endif %}</td>
+          <td><code class="nowrap">{{ tok.hint }}</code></td>
+          <td>{% for s in tok.scopes or [] %}<span class="tag">{{ t_or("api_tokens.scope." ~ s, s) }}</span>{% else %}<span class="subtle">—</span>{% endfor %}</td>
+          <td>{{ badge("active" if tok.enabled else "disabled", "api_tokens.status") }}</td>
+          <td>{% if tok.last_used_at %}{{ fmt_dt(tok.last_used_at) }}{% else %}<span class="subtle">{{ t("api_tokens.never_used") }}</span>{% endif %}</td>
+          <td class="num nowrap">
+            {% if tok.enabled %}
+            {{ m.post_button(url_for('ui.api_token_toggle', token_id=tok.id, enabled=0), t("api_tokens.disable"), "btn btn-sm", t("api_tokens.confirm_disable", name=tok.name)) }}
+            {% else %}
+            {{ m.post_button(url_for('ui.api_token_toggle', token_id=tok.id, enabled=1), t("api_tokens.enable"), "btn btn-sm") }}
+            {% endif %}
+            {{ m.post_button(url_for('ui.api_token_delete', token_id=tok.id), t("action.delete"), "btn btn-sm btn-danger", t("api_tokens.confirm_delete", name=tok.name)) }}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% endcall %}
+  {% else %}
+  {{ m.empty(t("api_tokens.empty"), t("api_tokens.empty_text"), url_for('ui.api_tokens_new'), t("api_tokens.new"), icon="bi-key") }}
+  {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="api-usage-heading">
+  <div class="panel-head"><h2 id="api-usage-heading">{{ t("api_tokens.usage_title") }}</h2></div>
+  <div class="panel-body stack">
+    <p>{{ t("api_tokens.usage_text") }}</p>
+    <pre class="json" tabindex="0" aria-label="{{ t('api_tokens.usage_example') }}"><code>curl -X POST {{ api_base }}/api/v1/external/links \
+  -H "Authorization: Bearer dhk_…" \
+  -H "Content-Type: application/json" \
+  -d '{"product_id": 1, "note": "order 123"}'</code></pre>
+    <p class="subtle">{{ t("api_tokens.usage_response") }}</p>
+  </div>
+</section>
+{% endblock %}
