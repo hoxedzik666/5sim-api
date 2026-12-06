@@ -83,8 +83,18 @@ docker compose up -d --build      # migrate (one-off) → web, worker, scheduler
   `flask security rotate-encryption` once afterwards. **All stock is encrypted with this key: losing it
   loses the stock.** Keep a copy off the server, separate from the database backups.
 - `SESSIONS_DIR` (default: `sessions/` next to the application) is the only directory Telegram session
-  files may be imported from. It is created on demand with mode 0700; keep it off any public path and
-  delete the files once the accounts are in stock — they are full account access.
+  files may be imported from, and where encrypted backup session files are written. It is created on
+  demand with mode 0700; keep it off any public path. Plaintext files you dropped in for an import are
+  full account access: delete them once the accounts are in stock. In Docker it is `/app/sessions`,
+  bind-mounted from `./sessions` on the host for the web and both workers (`docker-compose.yml`). The
+  containers run as uid 10001, so give that user write access once, before the first start:
+
+  ```bash
+  bash scripts/prepare_sessions_dir.sh     # mkdir ./sessions, mode 700, ACL rwx for uid 10001 and for you
+  ```
+
+  It needs `setfacl` (Debian: `apt install acl`); without it, `sudo chown 10001 sessions` works too.
+  **Settings → Platform status** shows whether the folder is writable (yes/no, never the path).
 - The image runs as a non-root user and includes `pg_dump` 16 for in-app backups.
 - Building the image needs Docker Hub (`python:3.13-slim-bookworm`) and the PostgreSQL apt repository.
 
@@ -123,6 +133,7 @@ secrets and authenticators unreadable, so set `APP_ENCRYPTION_KEY` first.
 | endpoints (integrations), schedules, test integrations, run/cancel jobs | | ✓ | ✓ |
 | export audit log and configuration | | ✓ | ✓ |
 | reveal one stock item's secret or re-show one link's address (audited), users, settings, backups | | | ✓ |
+| delete a product that still has links or stock (with the typed product name as confirmation) | | | ✓ |
 
 At least one active admin must remain, and admins cannot disable themselves.
 
@@ -134,7 +145,21 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
 - **Overview** — stock per product (available / reserved / delivered), recent links, deliveries in
   progress, failed actions and failed jobs.
 - **Products** — name, type, text and instructions for the buyer, default validity (hours) and view
-  limit, active switch. Types:
+  limit, active switch. **Delete**: a product with no links and no stock is deleted at once
+  (operator or admin). A product that still has links or stock can be deleted only by an **admin**,
+  who must type the exact product name into the confirmation field (`confirm` in the form or in the
+  JSON body of `DELETE /api/v1/products/<id>`); otherwise the hub answers 403
+  (`delete_requires_admin`) or 409 (`delete_confirmation_required`) and the page shows a message.
+  Deleting then, in one transaction, revokes the active links (their addresses stop working at
+  once), deletes every link and every stock item of the product (the encrypted secrets go with them;
+  **this cannot be undone** except from a database backup) and the product's actions. It is refused
+  with 409 (`product_handoff_in_progress`) while any link of the product is *claimed* — a buyer is
+  still receiving an account. The product page shows what a delete would remove. The audit log gets
+  `product.deleted` with counts only (links, active links revoked, stock available / reserved /
+  delivered) plus one `link.revoked` (reason `product_deleted`) per active link. Encrypted backup
+  session files in `SESSIONS_DIR` are **kept**: a deleted Telegram account can be brought back with
+  *Import session*. Deactivating a product (active switch) is the non-destructive alternative.
+  Types:
   - *Secret bundle* — a PGP key (`.asc`), its passphrase and an optional files URL. **Pool**: every
     buyer gets a different bundle. **Shared**: every buyer of the product gets the newest available
     bundle (one leak exposes it to everyone, so prefer one key per release or a pool).
@@ -147,6 +172,14 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   Disable/enable available items. An admin can **reveal** one item's secret (recorded in the audit log),
   e.g. to answer a complaint. Delivered secrets are deleted after `retention.delivered_secret_days`
   (default 14, Settings); metadata stays.
+  **Write backup file** (operator or admin; `POST /stock/<id>/session-backup`, API
+  `POST /api/v1/stock/<id>/session-backup`) writes the encrypted backup session file for an existing
+  Telegram account that has none yet — e.g. one added before backups existed, or while they were off.
+  The session is decrypted only in memory and written encrypted; the audit log records only the item
+  and whether it worked (`stock.session_backup_written`). It ignores the `sessions.backup_files`
+  setting (it is an explicit action) and answers 409 (`backup_not_possible`) for an item that is not a
+  Telegram account, has no stored session any more, or already has a backup file; 503 via the API
+  when the folder is not writable.
   One item's page shows what can safely be shown: id, creation time, status, where it came from
   (`meta.source`), whether the secret is still stored or already purged, the name of its backup
   session file if it has one, whether it can still back a new link, and — for a Telegram account —
@@ -177,6 +210,30 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   for this link only; with it the buyer sees the passphrase, downloads the key and sees action results,
   at most *view limit* times until the link expires. Anyone else opening the link sees only "already
   claimed".
+
+  *Telegram account.* After Claim the link stays **claimed** and the account stays **reserved** until
+  it is actually handed over. With the cookie, `/d/<token>` shows the phone number and the 2FA
+  password (if any) with a status box, and does **not** count views (the page is refreshed while the
+  buyer logs in). The buyer has two ways to receive the account:
+  1. **Get code** (code relay) — press *Get code* first, then log in with the number on their own
+     device. The hub's session (job `tg_handoff`, `telegram` queue) watches the account's service
+     messages, shows the login code on the page and waits until a new device appears in the account.
+     Statuses: *waiting* → *listening* → *code shown* → *delivered*, or *timeout*. The order matters:
+     a code sent before *Get code* was pressed is ignored, so the buyer then asks Telegram for a new
+     code. Success: the hub's session logs out, the stored session is deleted and link and item become
+     *delivered*. **Timeout** (no login within `telegram.handoff_timeout_min`, default 10 minutes):
+     nothing is deleted, the hub's session stays valid and the item stays reserved, so the buyer can
+     press *Get code* again (each attempt is a new job; a double click does not start a second one).
+     The code lives only in Redis while the relay runs.
+  2. **Download session file** — a Telethon session JSON (phone, session, username, user id). All other
+     sessions of the account are signed out first; the hub's own app credentials (`api_id`,
+     `api_hash`) are not included — the buyer uses their own. Only while the link is claimed and no
+     relay is running; afterwards the link is delivered and the stored session is deleted.
+
+  Both work without JavaScript (plain forms and a *Refresh* link). `GET /d/<token>/status` returns
+  `{"status", "code", "delivered"}` for the page's own polling. The session string is never on the
+  page. Buyer-page rate limits apply to the polling too (`DELIVERY_TOKEN_MAX_REQUESTS` per link per 5
+  minutes).
 - **Actions** — run after every delivery of a product, in order of *position*:
   - *Webhook* — `POST` of JSON (`event`, `delivery_id`, `action_id`, product, note, time) to the
     endpoint's base URL + *path*, signed with HMAC-SHA256 of `<timestamp>.<body>` using the endpoint's
@@ -206,12 +263,16 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
     paths that point outside it, and symlinks that leave it, are refused. Leave the phone blank to
     take it from the file.
   - *5SIM generator* — buy a virtual number through 5SIM (`FIVESIM_API_KEY`) and log in automatically;
-    the code arrives as an SMS on the order.
+    the code arrives as an SMS on the order. The form is prefilled with `fivesim.default_country` and
+    `fivesim.default_operator` from Settings.
   The session is stored encrypted in the stock item and never appears in a log or an API response.
   Codes and 2FA passwords live only in Redis for the length of the login.
 
-  *Backup session files.* A successful manual login or generator run also writes one **encrypted**
-  backup file into `SESSIONS_DIR` (created on demand, mode 0700; the file itself is mode 0600), named
+  *Backup session files.* A successful manual login, generator run or import of a **pasted** session
+  string also writes one **encrypted** backup file into `SESSIONS_DIR` (an imported file already is the
+  backup, so none is written for it). The setting `sessions.backup_files` (default on) turns these
+  automatic backups off; **Write backup file** on a stock item still works. The folder is created on
+  demand (mode 0700); each file is mode 0600 and named
   `tg-<last 4 digits>-<UTC time>-<random>.json`. Its content is `{"v": 1, "enc": "<Fernet(JSON)>"}`;
   the phone, the session and the save time are inside the encrypted blob, so the file is useless
   without `APP_ENCRYPTION_KEY`. The file name (never a path) is recorded in the stock item's
@@ -221,15 +282,22 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   plaintext `{"phone": ..., "session": ..., "saved_at": ...}` an operator may drop into the folder.
 - **Endpoints** (integrations) — webhook targets (generic REST: base URL + HMAC secret) and your own
   Telegram bots (Bot API token from @BotFather). Secrets are encrypted, write-only and shown only as
-  `••••1234`. **Test connection** checks the endpoint. Addresses in link-local / metadata ranges are
-  refused.
+  `••••1234`. **Test connection** checks the endpoint. **Send test message** (`integrations.test`;
+  `POST /integrations/<id>/send-test`, API `POST /api/v1/integrations/<id>/send-test` → 202 with the
+  job) really sends something, as job `integration.send_test` (one attempt): a Telegram bot sends
+  "Delivery Hub: test message <UTC time>" to `chat_id` (form/JSON field, or the bot's
+  `attributes.default_chat_id`; neither → 422 `chat_id` required); a generic REST endpoint receives a
+  signed webhook `{"event": "test.ping", ...}` at base URL + optional `path`, signed like product
+  actions. The job result is `{ok, status_code, message}` (never the token or the URL); it is counted
+  as one call in usage and audited as `integration.test_sent` with `ok` only. Other providers → 409.
+  Addresses in link-local / metadata ranges are refused.
 - **Integration settings** (`/settings/integrations`) — one read-only overview of everything that
   configures the outside world, in six sections: *API providers* (how many connections per provider),
   *Connections* (every endpoint with its status, secret hint and last test), *Actions* (every product
   action with its product and endpoint), *Tools* (test connection, rotate secret, bot sync, bots page,
   Telegram accounts), *Configuration* (which environment settings are set — credential values and
-  server paths are reported as yes/no only) and *Diagnostics* (the last `integration.test` and
-  `bot.sync` jobs). It only composes existing pages: endpoints, actions and settings keep their own
+  server paths are reported as yes/no only) and *Diagnostics* (the last `integration.test`,
+  `integration.send_test` and `bot.sync` jobs). It only composes existing pages: endpoints, actions and settings keep their own
   routes and are still edited there. Needs `integrations.write` (operator or admin).
 - **Jobs** — every background task with status, attempts, parameters, result and a redacted error.
   Failed jobs retry with backoff up to the job's limit. Configuration errors fail at once.
@@ -239,7 +307,20 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   delivered, viewed, key downloaded, revoked, expired), action results, stock reveals and exports
   (a database trigger blocks edits and deletes). Secrets are never recorded.
 - **Settings & backups** — retention (including delivered secrets), configuration export (no secrets),
-  backup files.
+  backup files, and for Telegram accounts:
+
+  | Key | Default | Effect |
+  |---|---|---|
+  | `sessions.backup_files` | on | write an encrypted backup session file for each new account |
+  | `telegram.handoff_timeout_min` | 10 (3–15) | the buyer's window per *Get code* attempt (code wait + login) |
+  | `fivesim.default_country` | empty | prefills the 5SIM generator form |
+  | `fivesim.default_operator` | `any` | prefills the 5SIM generator form |
+  | `public.support_contact` | empty | contact (e-mail, @handle) shown on the buyer's Telegram page |
+
+  A settings form changes only the keys it posts; the others keep their stored values. A checkbox
+  is posted as a hidden `0` followed by the box's `1`. **Platform status** shows yes/no for: sessions
+  folder writable, `APP_ENCRYPTION_KEY` set, `FIVESIM_API_KEY` set, `TELEGRAM_API_ID` +
+  `TELEGRAM_API_HASH` set, `PUBLIC_BASE_URL` set — never the values or paths.
 
 Projects, resources, monitors, alerts, usage, budgets and runbooks from the Operations Hub are hidden
 from the navigation and will be removed (plan stage E).
@@ -289,6 +370,10 @@ rewrite). The test suite runs every migration from an empty database.
 | Action failed | `/jobs/<id>` and the link's audit entries; the delivery itself stands |
 | Manual Telegram login asks for nothing | the progress page needs the worker on the `telegram` queue and Redis; check `/jobs/<id>` |
 | "Only files inside the server's sessions folder" | put the file in `SESSIONS_DIR` (no symlinks out of it) and use its file name |
+| Backup files are not written | **Settings → Platform status**: sessions folder writable? In Docker run `bash scripts/prepare_sessions_dir.sh`; check `sessions.backup_files`; the log has a warning per failed file |
+| Buyer of a Telegram account sees *timeout* | they logged in before pressing *Get code*, or took longer than `telegram.handoff_timeout_min`: *Get code* again (the account is kept) |
+| Telegram buyer page never shows a code | the worker on the `telegram` queue must run; check the link's `tg_handoff` job in `/jobs` |
+| Product delete says "confirmation required" / "only an administrator" | the product still has links or stock: sign in as admin and type the exact product name; a *claimed* link blocks it until the handover ends |
 | 403 on a POST from a script | send `X-CSRFToken` and an `Origin`/`Referer` of the same host |
 
 Logs are JSON on stdout (`LOG_FORMAT=text` for development). Tokens, `key=value` secrets and bearer

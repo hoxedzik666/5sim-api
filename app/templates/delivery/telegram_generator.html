@@ -6,14 +6,22 @@
 <section class="panel">
   <div class="panel-body">
     <p class="inline-hint is-info"><i class="bi bi-magic" aria-hidden="true"></i> {{ t("telegram.generator_desc") }}</p>
-    {{ m.form_error(errors) }}
-    <form method="post" class="form">
+    {{ m.form_error(errors, {"product_id": t("field.product"), "country": t("telegram.country_label"), "operator": t("telegram.operator_label")}) }}
+    <form method="post" class="form" {{ m.validate_attrs() }}>
       {{ m.csrf() }}
       {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, required=True) }}
       <div class="grid-2">
-        {{ m.field("country", t("telegram.country_label"), values.get("country", "russia"), errors, required=True, help=t("help.telegram.country")) }}
-        {{ m.field("operator", t("telegram.operator_label"), values.get("operator", "any"), errors, required=True, help=t("help.telegram.operator")) }}
+        {#- The stored owner default (Settings) is what the field starts with; the hint names it. -#}
+        {% set d_country = defaults.get("country") if defaults else "" %}
+        {% set d_operator = defaults.get("operator") if defaults else "" %}
+        {{ m.field("country", t("telegram.country_label"), values.get("country", "russia"), errors, required=True,
+                   help=t("help.telegram.country") ~ " " ~ (t("telegram.default_hint", value=d_country) if d_country else t("telegram.default_none")),
+                   attrs='autocapitalize="off" spellcheck="false"') }}
+        {{ m.field("operator", t("telegram.operator_label"), values.get("operator", "any"), errors, required=True,
+                   help=t("help.telegram.operator") ~ " " ~ (t("telegram.default_hint", value=d_operator) if d_operator else t("telegram.default_none")),
+                   attrs='autocapitalize="off" spellcheck="false"') }}
       </div>
+      <p class="form-note">{% if can("settings.manage") %}{{ t("telegram.defaults_in_settings_link_pre") }} <a href="{{ url_for('ui.settings_page') }}">{{ t("nav.settings") }}</a>.{% else %}{{ t("telegram.defaults_ask_admin") }}{% endif %}</p>
       <div class="form-actions">
         <button class="btn btn-primary btn-large" type="submit"><i class="bi bi-telegram" aria-hidden="true"></i> {{ t("telegram.start_generator") }}</button>
         <a class="btn" href="{{ url_for('ui.telegram_hub') }}">{{ t("action.cancel") }}</a>

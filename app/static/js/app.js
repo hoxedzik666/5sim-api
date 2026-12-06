@@ -421,6 +421,108 @@
     syncActionFields();
   }
 
+  // ── Buyer page of a Telegram account (public/telegram.html) ──────────────────
+  // Progressive enhancement over plain POST forms: without JS "Get code" posts and comes back (303) and
+  // "Refresh" reloads. Hooks: section[data-tg-poll="<status url>"][data-tg-status], [data-tg-state="<status>"]
+  // blocks, <output data-tg-code>, form[data-tg-start]. The download form is deliberately left alone
+  // (a file download). The login code is only ever written as text of the <output>, never into an
+  // attribute or a URL; the phone number is not touched at all.
+  var tgPoll = document.querySelector("[data-tg-poll]");
+  if (tgPoll && window.fetch) {
+    var tgPollUrl = tgPoll.getAttribute("data-tg-poll");
+    var tgCurrent = tgPoll.getAttribute("data-tg-status") || "";
+    var tgCodeEl = document.querySelector("[data-tg-code]");
+    var tgStateBlocks = document.querySelectorAll("[data-tg-state]");
+    var tgStartForm = document.querySelector("form[data-tg-start]");
+    var tgStepItems = document.querySelectorAll("[aria-labelledby='tg-steps-heading'] ol > li");
+    var tgBase = 12000;            // the per-link limit (30 requests / 5 min) is shared with the POST forms
+    var tgDelay = tgBase;
+    var tgTimer = null;
+    var tgBusy = false;
+    var tgIsLive = function (status) { return status === "listening" || status === "code_shown"; };
+    var tgJitter = function (ms) { return ms + Math.floor(Math.random() * 3000); };   // 12-15 s
+
+    var tgRender = function (status, code) {
+      tgStateBlocks.forEach(function (block) { block.hidden = block.getAttribute("data-tg-state") !== status; });
+      if (tgCodeEl) tgCodeEl.textContent = status === "code_shown" && code ? String(code) : "";
+      tgPoll.setAttribute("data-tg-status", status);
+      var step = status === "listening" ? 1 : (status === "code_shown" ? 2 : 0);
+      tgStepItems.forEach(function (item, i) { item.classList.toggle("is-step", i === step); });
+      if (tgStartForm && tgIsLive(status)) tgStartForm.hidden = true;   // already running: no second start
+      tgCurrent = status;
+    };
+
+    var tgSchedule = function () {
+      if (tgTimer) window.clearTimeout(tgTimer);
+      tgTimer = null;
+      if (!tgIsLive(tgCurrent)) return;                   // waiting / delivered / timeout: nothing to poll
+      tgTimer = window.setTimeout(tgTick, tgJitter(tgDelay));
+    };
+
+    var tgTick = function () {
+      tgTimer = null;
+      if (document.hidden) return;                        // resumed by visibilitychange
+      if (tgBusy || !tgIsLive(tgCurrent)) return;
+      tgBusy = true;
+      fetch(tgPollUrl, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })
+        .then(function (r) {
+          if (r.status === 401) { window.location.reload(); return null; }   // cookie gone or link expired
+          if (r.status === 429) { tgDelay = Math.min(tgDelay * 2, 120000); return null; }   // back off, never retry at once
+          if (!r.ok) { tgDelay = Math.min(tgDelay * 2, 120000); return null; }
+          tgDelay = tgBase;
+          return r.json();
+        })
+        .then(function (data) {
+          tgBusy = false;
+          if (data && data.status) {
+            if (data.status === "delivered" || data.status === "timeout" || data.delivered) {
+              window.location.reload();                   // the server renders the final page
+              return;
+            }
+            if (data.status !== tgCurrent || (data.status === "code_shown" && tgCodeEl && tgCodeEl.textContent !== String(data.code || ""))) {
+              tgRender(data.status, data.code);
+            }
+          }
+          tgSchedule();
+        })
+        .catch(function () { tgBusy = false; tgDelay = Math.min(tgDelay * 2, 120000); tgSchedule(); });
+    };
+
+    // A hidden tab does not poll; coming back checks soon (respecting the minimum gap).
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden && tgIsLive(tgCurrent) && !tgTimer && !tgBusy) tgSchedule();
+    });
+
+    if (tgStartForm) {
+      tgStartForm.addEventListener("submit", function (event) {
+        event.preventDefault();
+        var button = tgStartForm.querySelector("button[type=submit]");
+        if (button) button.disabled = true;
+        // The buyer layout has no csrf <meta>: the form's own hidden field carries the token.
+        var csrfField = tgStartForm.querySelector("input[name=csrf_token]");
+        var meta = csrfField ? { getAttribute: function () { return csrfField.value; } } : document.querySelector('meta[name="csrf-token"]');
+        var fallback = function () { tgStartForm.submit(); };   // anything unexpected: do what the page does without JS (form.submit() fires no submit event)
+        fetch(tgStartForm.getAttribute("action"), {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { Accept: "application/json", "X-CSRFToken": meta ? meta.getAttribute("content") : "" },
+          body: new URLSearchParams(new FormData(tgStartForm))
+        }).then(function (r) {
+          if (r.status === 409 || r.status === 401) { window.location.reload(); return null; }   // not_claimable / lost the claim
+          if (!r.ok) { fallback(); return null; }
+          return r.json();
+        }).then(function (data) {
+          if (!data) return;
+          tgDelay = tgBase;
+          tgRender(data.status && data.status !== "waiting" ? data.status : "listening", "");
+          tgSchedule();
+        }).catch(function () { window.location.reload(); });
+      });
+    }
+
+    tgSchedule();
+  }
+
   // ── Forms ────────────────────────────────────────────────────────────────
   // A <details class="advanced"> that holds the target is opened (error links, failed validation).
   var openAdvanced = function (el) {
@@ -495,6 +597,11 @@
           if (el.validity.rangeOverflow) return "too_large";
         } else if (!/^-?\d+([.,]\d+)?$/.test(value)) {
           return "number";
+        } else {   // text inputs with inputmode=numeric still honour min / max
+          var num = parseFloat(value.replace(",", "."));
+          var lo = parseFloat(el.getAttribute("min")), hi = parseFloat(el.getAttribute("max"));
+          if (!isNaN(lo) && num < lo) return "too_small";
+          if (!isNaN(hi) && num > hi) return "too_large";
         }
       } else if (kind === "http-url") {
         if (!/^https?:\/\/[^\s@]+$/i.test(value)) return "url";

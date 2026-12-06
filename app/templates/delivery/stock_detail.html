@@ -6,6 +6,9 @@
   {% if can("stock.reveal") and item.payload_enc and not revealed %}
   {{ m.post_button(url_for('ui.stock_reveal', item_id=item.id), t("stock.reveal"), "btn btn-danger", t("stock.confirm_reveal")) }}
   {% endif %}
+  {% if can("stock.write") and item.product.kind == "telegram_account" and info.secret_present and not info.has_session_file %}
+  {{ m.post_button(url_for('ui.stock_session_backup', item_id=item.id), t("stock.session_backup"), "btn") }}
+  {% endif %}
 {% endcall %}
 
 <section class="panel">

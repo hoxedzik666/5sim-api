@@ -114,4 +114,40 @@
   {{ m.empty(t("links.empty"), t("links.empty_text"), url_for('ui.links_new', product_id=obj.id) if can("links.write") and obj.is_active else None, t("links.create"), icon="bi-link-45deg") }}
   {% endif %}
 </section>
+
+{#- Delete: the server decides (impact, role, typed name); this section only shows what it will do. -#}
+{% if can("products.write") %}
+{% set imp = delete_impact %}
+<section class="danger-zone danger-zone-stack" aria-labelledby="danger-title">
+  <div class="danger-zone-text">
+    <h2 id="danger-title"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i> {{ t("form.danger_title") }}</h2>
+    {% if imp.claimed_links %}
+    <p class="inline-hint is-warn" role="status"><i class="bi bi-hourglass-split" aria-hidden="true"></i><span class="hint-body">{{ t("product.delete_blocked") }}</span></p>
+    {% else %}
+    {% if imp.links or imp.stock %}
+    <p>{{ t("product.delete_impact", links=imp.links, stock=imp.stock) }}</p>
+    {% else %}
+    <p>{{ t("form.danger_text") }}</p>
+    {% endif %}
+    {% if imp.requires_confirm and not imp.can_force %}
+    <p class="inline-hint is-warn" role="status"><i class="bi bi-shield-lock" aria-hidden="true"></i><span class="hint-body">{{ t("flash.delete_requires_admin") }}</span></p>
+    {% endif %}
+    {% endif %}
+  </div>
+  {% if not imp.claimed_links and (not imp.requires_confirm or imp.can_force) %}
+  <form method="post" action="{{ url_for('ui.products_delete', obj_id=obj.id) }}" class="danger-form" data-confirm="{{ t('confirm.delete') }}">
+    {{ m.csrf() }}
+    {% if imp.requires_confirm %}
+    <div class="field">
+      <label for="f-confirm">{{ t("product.delete_confirm_label") }} <strong class="mono">{{ obj.name }}</strong></label>
+      <input class="input" id="f-confirm" name="confirm" type="text" required autocomplete="off" autocapitalize="off" spellcheck="false"
+             aria-describedby="h-confirm">
+      <div class="help" id="h-confirm">{{ t("product.delete_confirm_help") }}</div>
+    </div>
+    {% endif %}
+    <button type="submit" class="btn btn-danger"><i class="bi bi-trash" aria-hidden="true"></i> {{ t("action.delete") }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
 {% endblock %}

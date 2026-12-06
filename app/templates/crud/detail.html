@@ -22,7 +22,8 @@
   {% endif %}
   {% if can(spec.write_perm) %}
     <a class="btn" href="{{ url_for('ui.' ~ spec.name ~ '_edit', obj_id=obj.id) }}">{{ t("action.edit") }}</a>
-    {% if spec.allow_delete %}
+    {#- Products have their own danger zone (impact + typed confirmation) in product_detail.html. -#}
+    {% if spec.allow_delete and spec.name != "products" %}
     {{ m.post_button(url_for('ui.' ~ spec.name ~ '_delete', obj_id=obj.id), t("action.delete"), "btn btn-danger", t("confirm.delete")) }}
     {% endif %}
   {% endif %}

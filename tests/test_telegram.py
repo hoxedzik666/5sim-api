@@ -326,6 +326,32 @@ def test_handoff_timeout(app, admin):
         assert status == b"timeout"
 
 
+def test_handoff_error_lets_the_buyer_retry(app, admin):
+    """Telegram unreachable mid-relay: the job fails, the item keeps its session and the page
+    shows `timeout` (Get code again) instead of `listening` until the Redis key expires."""
+    product_id = make_tg_product(app)
+    item_id = add_tg_stock_item(app, product_id)
+    link_id, _ = new_link(admin, product_id)
+    with app.app_context():
+        db.session.execute(db.update(DeliveryLink).where(DeliveryLink.id == link_id).values(status="claimed"))
+        db.session.commit()
+
+    with patch("app.services.telegram.run_handoff_flow", side_effect=ConnectionError("down")), \
+         app.test_request_context():
+        from app.jobs.core import create_job
+        from app.jobs.handlers import tg_handoff
+
+        job, _ = create_job("tg_handoff", {})
+        db.session.commit()
+        with pytest.raises(ConnectionError):
+            tg_handoff({"link_id": link_id, "item_id": item_id}, job)
+
+    with app.app_context():
+        item = db.session.get(StockItem, item_id)
+        assert item.status == "reserved" and item.payload_enc != ""
+        assert app.extensions["hub_redis"].get(f"tg:status:{link_id}") == b"timeout"
+
+
 # ── 5. tg_handoff — enqueue idempotency ──────────────────────────────────────
 
 def test_handoff_enqueue_idempotent(app, admin):

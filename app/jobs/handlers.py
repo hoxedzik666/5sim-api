@@ -668,6 +668,12 @@ def tg_handoff(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
     try:
         login_detected = tgsvc.run_handoff_flow(session_string, current_app.config, on_code=_on_code,
                                                 code_wait_s=code_wait_s, auth_poll_s=auth_poll_s)
+    except Exception:
+        # Telegram unreachable or the session broke: let the buyer's page offer "Get code" again
+        # instead of showing "listening" until the Redis key expires. Nothing in the DB changed.
+        r.delete(code_key)
+        r.setex(status_key, 3600, "timeout")
+        raise
     finally:
         del session_string
     r.delete(code_key)

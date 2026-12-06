@@ -40,6 +40,23 @@
                  (t("field.message"), obj.last_test_message)]) }}
       </div>
     </section>
+    {#- Only providers that can carry a test message get the form; the job page shows the result. -#}
+    {% if can("integrations.test") and obj.provider in ("telegram_bot", "generic_rest") %}
+    <section class="panel" aria-labelledby="send-test-heading">
+      <div class="panel-head"><h2 id="send-test-heading">{{ t("integrations.send_test") }}</h2></div>
+      <div class="panel-body">
+        <form method="post" action="{{ url_for('ui.integration_send_test_page', obj_id=obj.id) }}" class="form" {{ m.validate_attrs() }}>
+          {{ m.csrf() }}
+          {% if obj.provider == "telegram_bot" %}
+          {{ m.field("chat_id", t("integrations.send_test_chat"), (obj.attributes or {}).get("default_chat_id", ""), {}, required=True, help=t("integrations.send_test_chat_help"), attrs='inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"') }}
+          {% else %}
+          {{ m.field("path", t("integrations.send_test_path"), "", {}, help=t("integrations.send_test_path_help"), attrs='autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/"') }}
+          {% endif %}
+          {{ m.form_actions(t("integrations.send_test")) }}
+        </form>
+      </div>
+    </section>
+    {% endif %}
   </div>
 </div>
 {% endblock %}
