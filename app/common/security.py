@@ -43,7 +43,11 @@ def register_security(app: Flask) -> None:
         h["X-Request-ID"] = g.get("request_id", "")
         if current_app.config.get("ENABLE_HSTS"):
             h["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        if request.path.startswith(("/api/", "/login", "/account", "/admin/", "/integrations/")):
+        if request.path.startswith(("/api/", "/login", "/account", "/admin/", "/integrations/", "/stock/", "/links/")):
             h["Cache-Control"] = "no-store"
+        if request.path.startswith("/d/"):  # public delivery pages (ADR-009)
+            h["Cache-Control"] = "no-store"
+            h["Referrer-Policy"] = "no-referrer"
+            h["X-Robots-Tag"] = "noindex, nofollow"
         h.pop("Server", None)
         return resp

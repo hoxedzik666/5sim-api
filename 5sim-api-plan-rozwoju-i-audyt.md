@@ -1,415 +1,287 @@
-# Plan rozwoju aplikacji 5sim-api / Transaction Panel
+# Plan rozwoju 5sim-api — Delivery Hub (wersja 2)
 
-**Data analizy:** 6 grudnia 2026 r.  
-**Podstawa:** ponowny przegląd archiwum `5sim-api.tar.gz`; pliki źródłowe, dokumentacja projektu, konfiguracja Docker, szablony Jinja i skrypty instalacyjne.  
-**Zakres:** plan docelowego produktu, wygaszenie generatora, rozbudowa panelu, modernizacja architektury i audyt bezpieczeństwa.
-
----
-
-## 1. Kierunek produktu
-
-### Docelowa wizja
-
-Przekształcić obecną aplikację z wąskiego panelu transakcyjnego powiązanego z 5SIM i sesjami Telegram w **prywatny Operations & Integrations Hub** — panel do zarządzania własnymi usługami, integracjami API, zasobami, zadaniami automatycznymi, monitoringiem i kosztami.
-
-Generator numerów/kont ma być **trwale wyłączony w wersji docelowej**. Nie wystarczy ukryć zakładki w interfejsie. Należy wyłączyć i usunąć backendowe endpointy, zadania w tle, integrację 5SIM, logikę rejestracji oraz zależności, które istnieją wyłącznie dla tego procesu.
-
-Telegram nie powinien być jedyną funkcją ani podstawą całego modelu danych. Może pozostać jednym z modułów integracyjnych, ale w docelowym, bezpiecznym zakresie: zarządzanie własnymi botami i ich oficjalnymi integracjami. Panel nie powinien obsługiwać pozyskiwania kont, przechwytywania kodów logowania, importowania/eksportowania prywatnych sesji ani przekazywania aktywnych sesji innym osobom.
-
-### Proponowane moduły produktu
-
-| Moduł | Cel | Priorytet |
-|---|---|---:|
-| **Overview / Dashboard** | Stan usług, integracji, zadań, alertów, kosztów i ostatnich zdarzeń | P0 |
-| **Integrations** | Rejestr podłączonych usług i API, test połączenia, status, limity, rotacja kluczy | P0 |
-| **Projects & Resources** | Rejestr własnych projektów, usług, botów, środowisk i zasobów; właściciel, tagi, status, notatki | P0 |
-| **Activity & Audit** | Historia działań użytkowników i automatyzacji, filtrowanie, eksport i ślad zmian | P0 |
-| **Jobs & Automations** | Zadania asynchroniczne, harmonogramy, retry, historia wykonań, anulowanie | P1 |
-| **Monitoring & Alerts** | Health-checki, dostępność API i usług, błędy, alerty e-mail/Telegram Bot | P1 |
-| **Usage & Costs** | Zużycie API, koszty, budżety, limity i raporty per projekt/integracja | P1 |
-| **Telegram Bots** | Status własnych botów, webhooki, podstawowe metryki i konfiguracja Bot API | P2 |
-| **Users & Access** | Użytkownicy panelu, role, uprawnienia, MFA i aktywne sesje panelu | P1 |
-| **Settings & Backups** | Konfiguracja, retencja danych, kopie zapasowe, eksport i odtwarzanie | P1 |
-| **Notes & Runbooks** | Dokumentacja usług, instrukcje reagowania na awarie, linki i notatki operacyjne | P2 |
-
-P0 oznacza zakres konieczny do uruchomienia pierwszej sensownej wersji nowego panelu. P1 i P2 należy wdrażać po ustabilizowaniu podstaw.
+**Data:** 6 grudnia 2026 r.
+**Zastępuje:** wersję 1 tego pliku (kopia: `.backup-20261206-plan/5sim-api-plan-rozwoju-i-audyt.md`).
+**Podstawa:** kod w `app/` (fundament z wersji 1, już wdrożony), poprzednia wersja panelu w commicie
+`ffcbc64` (`app.py`, `templates/sell.html`), `.docs/architecture/`.
 
 ---
 
-## 2. Stan obecny — ustalenia z archiwum
+## 0. Co się zmienia względem wersji 1
 
-### Fakty o obecnej aplikacji
+| Wersja 1 | Wersja 2 |
+|---|---|
+| Ogólny „Operations & Integrations Hub" (projekty, zasoby, monitoring, koszty, budżety, runbooki) | **Delivery Hub**: panel do automatycznego wydawania towaru po linku wygenerowanym przez aplikację |
+| Generator 5SIM, logowanie Telegram i strona sprzedaży usunięte (ADR-001) | Wracają, jak w poprzedniej wersji, przeniesione do nowej architektury |
+| Brak sprzedaży plików | Nowy typ produktu: **klucz PGP + hasło** do odszyfrowania plików sprzedawanej aplikacji |
+| Brak akcji przy sprzedaży | Nowy typ: **akcja automatyczna** po odebraniu linku (webhook, wiadomość botem) |
 
-- Backend: jedna aplikacja Flask w `app.py` (około 1 800 linii), konfiguracja w `config.py`.
-- Frontend: Jinja/HTML w `templates/`, tłumaczenia PL/EN w `static/i18n.js`.
-- Dane: PostgreSQL 16; obecny schemat aplikacyjny koncentruje się na jednej tabeli `tgacc`.
-- Redis 7: obecnie wykorzystywany m.in. do blokady prób logowania.
-- Operacje asynchroniczne: własne wątki, obiekty `Job` w pamięci procesu, kolejki `queue.Queue` i SSE.
-- Integracje: 5SIM (`fivesim`) i Telethon.
-- Docker Compose: `web`, `redis`, `db`.
-- UI zawiera strony logowania, dashboard generatora, bazę kont, stronę transferu i stronę błędu transferu.
-- Repozytorium zawiera już kilka rozbudowanych skilli projektowych w `.agents/skills/`, w tym `ui-ux-pro-max`, `design-system`, `web-design-guidelines`, `ui-styling` i `brand`.
-- W archiwum znajdują się testy narzędzi/skilli w ich własnych katalogach, ale nie znalazłem osobnego zestawu testów dla logiki aplikacji Flask, jej tras, autoryzacji i warstwy danych.
-- `skills-lock.json` zawiera wpis dla `web-design-guidelines`; nie jest to pełny lockfile wszystkich katalogów skilli obecnych w archiwum.
+**Zostaje z wersji 1** (działa i ma testy): `create_app()` i blueprinty, Alembic, użytkownicy + role +
+TOTP, CSRF, nagłówki bezpieczeństwa, szyfrowanie Fernet (`APP_ENCRYPTION_KEY`), `audit_events`,
+kolejka RQ + tabela `jobs`, gunicorn, obraz bez roota, compose dev/prod, CI.
 
-### Główne ograniczenia konstrukcyjne
-
-1. `app.py` łączy routing, autoryzację, SQL, integracje zewnętrzne, logikę domenową i zadania w tle.
-2. Inicjalizacja/modyfikacja schematu odbywa się w `init_db()` poprzez `CREATE TABLE` i `ALTER TABLE` podczas startu aplikacji, zamiast przez wersjonowane migracje.
-3. Zadania i ich postęp znajdują się w pamięci procesu. Po restarcie są tracone, a wiele workerów aplikacji nie współdzieli tego stanu.
-4. Model użytkowników i ról nie występuje w obecnej wersji; panel używa wspólnego hasła.
-5. Dane kont, metadane 2FA, dane API i sekrety sesji są silnie powiązane z tabelą `tgacc`.
-6. Dokumentacja `.docs/instructions.md` dokładnie opisuje generator 5SIM i proces transferu kont — po zmianie produktu musi zostać przepisana, a nie tylko uzupełniona.
-7. Dockerfile uruchamia `python app.py`; nie ma produkcyjnego serwera WSGI w konfiguracji obrazu.
-8. Nie znaleziono `.dockerignore`; `docker-compose.yml` montuje cały katalog projektu jako `/app` i publikuje porty aplikacji, Redis i PostgreSQL.
-
-### Rekomendacja technologiczna
-
-Nie robić teraz migracji na React, Next.js ani Django. Najszybszą i najmniej ryzykowną drogą jest **modularny monolit Flask + Jinja**, z wydzielonymi modułami domenowymi, wersjonowanym API, testami, osobnym workerem i czytelną warstwą usług. Nowy frontend SPA można rozważyć dopiero wtedy, kiedy zakres i kontrakty API będą ustabilizowane.
+**Wypada z zakresu:** Projects & Resources, Monitoring & Alerts, Usage & Costs, Budgets, Runbooks,
+synchronizacja botów. Najpierw znikają z nawigacji, kod i tabele są usuwane w etapie E (decyzja D3).
 
 ---
 
-## 3. Audyt bezpieczeństwa i ryzyka
+## 1. Produkt
 
-Poniższe punkty wynikają z widocznego kodu i struktury archiwum. Nie odczytywałem zawartości `.env`, dumpa bazy ani plików sesji. Nie potwierdzam, czy znajdujące się w nich dane są nadal aktywne.
+Jeden mechanizm linków, trzy typy produktów. Produkt może mieć dowolną liczbę akcji wykonywanych
+po wydaniu (np. wydaj klucz PGP i powiadom serwer licencji).
 
-### Krytyczne — P0, przed dalszym rozwojem
-
-| Ustalenie | Dowód w projekcie | Zalecenie |
+| Typ produktu | Co dostaje kupujący po wejściu w link | Skąd towar |
 |---|---|---|
-| Archiwum zawiera `.env`, dump SQL i ścieżki katalogu `sessions/` | Lista plików archiwum | Traktować paczkę jako potencjalne ujawnienie sekretów. Ocenić, które dane były aktywne; obrócić narażone klucze/hasła i unieważnić odpowiednie sesje. Nie kopiować tych artefaktów do repozytorium, issue ani logów. |
-| Publiczny transfer zawiera ścieżki do kodów logowania i aktywnych sesji | `app.py`: `/sell`, `/api/sell/push-code`, `/api/sell/get-session`; `templates/sell.html` | Wyłączyć i usunąć ten mechanizm. Nie przenosić go do nowej architektury. |
-| Strona transferu renderuje dane 2FA i pokazuje kod odebrany z Telegrama | `templates/sell.html`, m.in. pola `two_fa_code`, `two_fa_email` i event `code_received` | Usunąć prezentację/obsługę tych danych. Nie przechowywać haseł 2FA ani kodów logowania w panelu. |
-| Klucz dostępu do strony transferu jest przesyłany w query string | `app.py`: `/sell?code=...&sk=...`, `accounts_page()` przekazuje `SELL_SECRET_KEY` | Usunąć cały publiczny flow. Sekrety w URL mogą trafić do historii przeglądarki, logów proxy i nagłówków referer. |
-| Endpoint listy kont zwraca pola wrażliwe | `app.py`: `api_accounts()` pobiera i zwraca `two_fa_code`, `two_fa_email`, `buyer_api_id`, `buyer_api_hash` | Nowy API ma zwracać wyłącznie jawnie dozwolone metadane. Sekrety nigdy nie mogą być zwracane w listach/serializatorach. |
+| `telegram_account` | Numer telefonu, kod logowania przekazany na żywo, hasło 2FA (jeśli jest). Po zalogowaniu kupującego panel wylogowuje swoją sesję i oznacza konto jako sprzedane | Generator 5SIM, ręczne logowanie, import sesji (jak w poprzedniej wersji) |
+| `secret_bundle` (np. PGP) | Klucz PGP do pobrania (`.asc`), hasło do klucza, opcjonalnie link do zaszyfrowanych plików i instrukcja | Sprzedawca wgrywa pakiety: **pula** (każdy kupujący dostaje inny pakiet) albo **wspólny** (ten sam pakiet dla wszystkich kupujących danej wersji) |
+| `action_only` | Tekst potwierdzenia i ewentualny wynik akcji (np. numer licencji zwrócony przez webhook) | Brak magazynu: towarem jest wykonanie akcji |
 
-### Wysokie — P1
+**Akcje** (`product_actions`), uruchamiane w workerze po wydaniu:
 
-| Ustalenie | Dowód w projekcie | Zalecenie |
-|---|---|---|
-| Część publicznego API SSE nie wymaga sesji panelu | `app.py`: `/api/sell/stream/<job_id>` | Usunąć wraz z modułem transferu. Wszystkie pozostałe strumienie zdarzeń wiązać z uwierzytelnionym użytkownikiem i konkretnym zadaniem. |
-| API przyjmuje operacje zmieniające stan przy użyciu sesji cookie, bez widocznej ochrony CSRF | Trasy POST/DELETE m.in. `api_input`, `api_account_delete`, `api_set_status`; brak konfiguracji CSRF w sprawdzonych plikach | Wdrożyć CSRF dla formularzy i żądań mutujących, kontrolę Origin/Referer jako warstwę dodatkową oraz testy regresji. |
-| Logowanie działa na wspólnym haśle panelu | `app.py`: `login()`, `require_auth()` | Wprowadzić konta użytkowników, hashowanie haseł, role i MFA. Usunąć współdzielone hasło jako jedyny mechanizm dostępu. |
-| Rate limiting logowania jest fail-open przy niedostępności Redis | `app.py`: `_is_rate_limited()` zwraca `False` po wyjątku | Dla operacji bezpieczeństwa przejść na bezpieczne zachowanie przy awarii rate limitera i zapewnić dodatkowy limit na reverse proxy. |
-| Sekrety sesji Telegram są przechowywane w bazie i plikach JSON | `app.py`: `session_string`, `_save_session()`, `_load_session_string()` | Wycofać przechowywanie StringSession. Dla dozwolonych integracji stosować oficjalne mechanizmy OAuth/API i szyfrowany magazyn sekretów. |
-| Brak wykazanej ochrony cookie HTTPS i pełnej polityki nagłówków | `app.py`: ustawienia Flask i `_set_security_headers()` | Ustawić `Secure`, `HttpOnly`, `SameSite`, HSTS w środowisku TLS, CSP, `Permissions-Policy` i przemyślany `Referrer-Policy`. |
-
-### Średnie — P2
-
-| Ustalenie | Dowód w projekcie | Zalecenie |
-|---|---|---|
-| Docker publikuje PostgreSQL i Redis na portach hosta | `docker-compose.yml`: `5432:5432`, `6379:6379` | W nowym deploymencie nie publikować ich na interfejsie publicznym; zostawić wyłącznie w prywatnej sieci kontenerów lub bind na localhost do lokalnego developmentu. |
-| Obraz nie deklaruje użytkownika nieuprzywilejowanego | `Dockerfile` | Dodać użytkownika aplikacyjnego, prawa do katalogów i uruchomienie bez roota. |
-| Brak `.dockerignore` i montowany jest cały projekt | Brak pliku `.dockerignore`; wolumen `.:/app:cached` | Dodać `.dockerignore`; rozdzielić development i production compose. Nie kopiować `.env`, `sessions/`, dumpów, `.venv`, `.git`, cache i backupów do obrazu. |
-| Flask startuje przez wbudowany serwer | `Dockerfile` i `app.py` | Użyć Gunicorn lub innego produkcyjnego serwera WSGI; wyłączyć debug. |
-| Diagnostyka może ujawniać szczegóły wyjątków infrastruktury | `_postgres_status()`, `_redis_status()`, wybrane endpointy przekazują `str(exc)` | Publiczny health-check zwracać jako minimalny status. Szczegóły tylko w chronionych logach operacyjnych. |
-| Zadania asynchroniczne są nietrwałe i ograniczone do procesu | `Job`, `_jobs`, `threading.Thread`, `queue.Queue` | Przenieść zadania do osobnego workera i zapisywać ich stan w PostgreSQL/Redis. |
-| Brak wersjonowanych migracji i osobnych testów aplikacyjnych | `init_db()`; brak `tests/` dla tras i usług aplikacji | Dodać Alembic/Flask-Migrate, Pytest, testy API, integracyjne i security. |
-
-### Priorytetowa checklista audytu
-
-- [ ] Sprawdzić, czy klucze API, hasła i tokeny z dołączonego `.env` były kiedykolwiek aktywne; obrócić je, jeśli istnieje ryzyko ujawnienia.
-- [ ] Sprawdzić dostęp do archiwum i kopii zapasowych; ograniczyć retencję i dostęp.
-- [ ] Unieważnić sesje/poświadczenia, których poufność mogła zostać naruszona — wyłącznie w ramach kont i usług, do których właściciel ma uprawnienia.
-- [ ] Usunąć publiczne endpointy transferu i wyłączyć obsługę kodów 2FA/OTP.
-- [ ] Zablokować dostęp sieciowy do Redis i PostgreSQL spoza prywatnej sieci.
-- [ ] Dodać `.dockerignore` oraz oddzielne pliki compose dla development i production.
-- [ ] Wprowadzić konta, role, MFA, CSRF, bezpieczne cookie i audyt działań.
-- [ ] Uruchomić skan sekretów i podatności na kopii roboczej repozytorium.
-- [ ] Zweryfikować kopie zapasowe i odtwarzanie na środowisku testowym.
+- `webhook`: `POST` JSON (produkt, id dostawy, notatka linku, czas) na adres sprzedawcy, podpisany
+  HMAC-SHA256. Odpowiedź może zwrócić tekst do pokazania kupującemu (np. klucz licencji).
+- `telegram_message`: wiadomość od własnego bota sprzedawcy (Bot API) na wskazany czat, np.
+  „Sprzedano: produkt X, link Y".
+- Kolejne typy dochodzą jako handler w `app/jobs/handlers.py`, bez zmian w modelu.
 
 ---
 
-## 4. Docelowy zakres Telegram
+## 2. Przepływ linku
 
-Telegram ma być integracją, a nie osią całej aplikacji.
-
-### Zakres, który można zachować
-
-- rejestr własnych botów i ich środowisk;
-- konfiguracja tokenu bota przechowywana w szyfrowanym magazynie sekretów;
-- test połączenia z oficjalnym Telegram Bot API;
-- status webhooka/pollingu i data ostatniego zdarzenia;
-- metryki, błędy API, limity i powiadomienia;
-- dokumentacja, właściciel i tagi danego bota.
-
-### Zakres do wygaszenia
-
-- automatyczne kupowanie numerów i rejestracja kont;
-- przechwytywanie kodów SMS, kodów logowania i haseł 2FA;
-- ręczne logowanie kont przez panel;
-- import/eksport plików StringSession;
-- publiczne linki transferowe i udostępnianie sesji;
-- mechanizmy czyszczenia historii/dialogów jako część procesu transferu;
-- przechowywanie danych `buyer_api_*`, `two_fa_*`, `session_string` i plików sesji.
-
-Jeżeli potrzebny jest wykaz własnych kont lub zasobów Telegram, może pozostać wyłącznie rejestr metadanych — nazwa/identyfikator, właściciel, typ, status, środowisko, notatki i link do oficjalnej konfiguracji. Nie przechowuje on sekretów logowania ani nie umożliwia przejęcia konta.
-
----
-
-## 5. Docelowa architektura
-
-### Kierunek: modularny monolit
-
-Zachować Flask, Jinja i PostgreSQL. Rozdzielić odpowiedzialności zanim powstanie dużo nowych funkcji.
-
-Proponowany układ:
-
-```text
-app/
-  __init__.py             # create_app(), rejestracja blueprintów
-  config.py               # walidowana konfiguracja środowiska
-  extensions.py           # db, redis, limiter, csrf, login manager
-  common/
-    auth/                  # logowanie, MFA, role i uprawnienia
-    security/              # CSRF, headers, redakcja sekretów
-    errors/                # obsługa wyjątków i wspólne odpowiedzi API
-    audit/                 # niezmienny dziennik zdarzeń
-  modules/
-    dashboard/
-    integrations/          # API providers i encrypted secret references
-    resources/             # projekty, usługi, boty, zasoby
-    jobs/                  # kolejka, status, retry i historia
-    monitoring/             # health-checki i alerty
-    usage/                  # limity, koszty i raporty
-    telegram_bots/          # wyłącznie oficjalne bot API
-    admin/                  # użytkownicy, role, ustawienia
-  services/                 # logika biznesowa niezwiązana z HTTP
-  repositories/             # dostęp do danych
-  templates/
-  static/
-  workers/                  # zadania wykonywane poza procesem HTTP
-migrations/                 # Alembic/Flask-Migrate
- tests/
-  unit/
-  integration/
-  api/
-  security/
+```
+Sprzedawca (panel)                         Panel                               Kupujący
+  │ Utwórz link: produkt, ważność,           │                                    │
+  │ limit wyświetleń, notatka ─────────────► │ rezerwuje sztukę z magazynu        │
+  │ ◄──────── https://host/d/<token> ────────│ (FOR UPDATE SKIP LOCKED)           │
+  │ wysyła link kupującemu ─────────────────────────────────────────────────────► │
+  │                                          │ ◄── GET /d/<token>                 │
+  │                                          │     strona: nazwa produktu,        │
+  │                                          │     przycisk „Odbierz" (nic        │
+  │                                          │     tajnego, nic nie jest wydane)  │
+  │                                          │ ◄── POST /d/<token>/claim          │
+  │                                          │     status claimed (atomowo)       │
+  │                                          │     wydanie wg typu produktu ────► │ dane / kod / wynik
+  │                                          │     akcje → kolejka RQ             │
+  │ widzi status: claimed → delivered        │     audyt każdego kroku            │
 ```
 
-### Przetwarzanie zadań
+Statusy linku: `active → claimed → delivered`, a także `failed`, `expired`, `revoked`.
 
-Obecny własny `Job` i wątki należy zastąpić kolejką z osobnym workerem. Ponieważ Redis już występuje w projekcie, na początek wystarczy proste rozwiązanie oparte na RQ albo Celery — wybrać jedno po krótkim spike'u. Stan zadania, właściciel, czas, wynik i status błędu powinny być trwale zapisane. SSE może pozostać jako kanał prezentacji postępu, ale nie może być magazynem ani mechanizmem autoryzacji.
+**Dlaczego wydanie dopiero po POST:** Telegram, Discord, WhatsApp i e-mail pobierają podgląd linku
+zwykłym GET. W poprzedniej wersji samo otwarcie strony startowało proces. Tu GET niczego nie zużywa.
 
-### Warstwa danych
+**Ponowne wejście:** w oknie ważności kupujący może jeszcze `max_views` razy zobaczyć wydane dane
+(np. jeśli zamknął kartę). Potem strona pokazuje tylko „odebrano <data>".
 
-Przejść z jednej tabeli domenowej do jawnego modelu:
+### Wydanie konta Telegram (port `_sell_push_code_flow` z `ffcbc64`)
 
-- `users`, `roles`, `user_role` — użytkownicy i uprawnienia;
-- `integrations` — definicje połączeń z usługami;
-- `secret_refs` — identyfikatory sekretów i metadane, bez plaintextu;
-- `projects` — projekty i środowiska;
-- `resources` — rejestr usług, botów i zasobów;
-- `jobs` — zadania, status, właściciel, retry i znaczniki czasu;
-- `audit_events` — append-only historia działań;
-- `notifications` — alerty i ich status;
-- `usage_records` — wykorzystanie API i koszty;
-- `app_settings` — ustawienia niebędące sekretami.
+1. Claim tworzy job `tg_handoff` w osobnej kolejce `telegram` (timeout 15 min, osobny worker, żeby
+   długie oczekiwanie nie blokowało innych zadań).
+2. Job łączy się zapisaną sesją (odszyfrowaną w pamięci) i nasłuchuje wiadomości od `777000`.
+3. Strona kupującego pokazuje numer i hasło 2FA, odpytuje `GET /d/<token>/status` co 2 s.
+4. Kupujący wpisuje numer w aplikacji Telegram; kod z `777000` pojawia się na stronie.
+5. Job sprawdza `GetAuthorizations` co 6 s; po nowym logowaniu usuwa dialog `777000`, wylogowuje
+   sesję panelu, kasuje zaszyfrowaną sesję, ustawia sztukę `delivered`, link `delivered`.
+6. Timeout bez logowania: link wraca do stanu „można spróbować ponownie" (limit prób, domyślnie 3),
+   sztuka zostaje zarezerwowana dla tego linku.
 
-Wszystkie zmiany schematu przez migracje. Każda tabela powinna mieć jasne klucze obce, indeksy, `created_at`, a tam gdzie potrzebne także `updated_at` i `created_by`.
+Polling zamiast SSE: tak zdecydowano w wersji 1 (`SYSTEM_DESIGN.md` §6 i §9), bo SSE blokuje
+workery gunicorna.
 
----
+### Wydanie pakietu PGP
 
-## 6. Roadmapa wdrożenia
-
-### Etap 0 — Bezpieczeństwo i zatrzymanie ryzyk
-
-**Cel:** zabezpieczyć dane i zatrzymać procesy, których nie będzie w docelowym produkcie.
-
-Zakres:
-1. Zamrozić rozwój funkcji generatora i transferu.
-2. Wykonać chronioną kopię danych potrzebnych do migracji, bez przenoszenia sekretów do zwykłych backupów.
-3. Ocenić ekspozycję `.env`, dumpa SQL i `sessions/`; obrócić potencjalnie ujawnione poświadczenia.
-4. Wyłączyć publiczne ścieżki transferu i pobierania sesji.
-5. Zablokować dostęp z sieci do portów PostgreSQL/Redis.
-6. Dodać `.dockerignore`; naprawić `.gitignore` (w archiwum znajduje się samotny wpis `!`, który należy zweryfikować i usunąć, jeśli jest przypadkowy).
-7. Udokumentować retencję danych i właściciela każdej kategorii danych.
-
-**Kryteria zakończenia:** brak publicznych endpointów transferu, brak sekretów w API listującym, brak sekretów w obrazach Docker i logach; potwierdzona rotacja/rewizja narażonych kluczy; przegląd portów i dostępu do danych.
-
-### Etap 1 — Decommission generatora
-
-**Cel:** usunąć generator na poziomie UI, API i infrastruktury.
-
-Zakres:
-- usunąć dashboard generatora i nawigację `Generator`;
-- usunąć `/api/run`, `/api/prices`, `/api/available-countries`, `/api/balance` i `/products`, jeśli są używane wyłącznie przez 5SIM;
-- usunąć `_flow`, `_run_job_thread`, polling 5SIM i logikę rejestracji;
-- usunąć importy i zależności `fivesim`, konfigurację 5SIM oraz klucze, które nie będą już potrzebne;
-- usunąć strony i endpointy transferu (`/sell`, `/api/sell/*`) oraz logikę pobierania/udostępniania sesji;
-- wycofać ręczne logowanie/import sesji, jeżeli nie mają legalnego i bezpiecznego zastosowania w docelowym panelu;
-- przygotować migrację/retencję starych rekordów i usunięcie sekretów po zatwierdzeniu zakresu danych do zachowania;
-- przepisać `.docs/instructions.md`, `CLAUDE.md` i `CODEX_MASTER_PROMPT.md`.
-
-W okresie przejściowym stary endpoint może zwracać `410 Gone`, aby stare klienty nie uruchamiały procesu. W wersji docelowej kod i routing generatora mają zostać usunięte, a nie pozostawione jako ukryta funkcja.
-
-**Kryteria zakończenia:** brak UI generatora, brak tras generatora, brak zależności 5SIM, brak procesów rejestracji w workerze i brak sekretów generatora w konfiguracji.
-
-### Etap 2 — Stabilny fundament techniczny
-
-**Cel:** przygotować kod do rozwoju wielu modułów.
-
-Zakres:
-- przejście na `create_app()` i Blueprints;
-- rozdzielenie auth, konfiguracji, usług, repozytoriów i integracji;
-- Alembic/Flask-Migrate;
-- Pytest + Flask test client + testowa baza danych;
-- Ruff, mypy stopniowo, pip-audit, Bandit i Gitleaks w CI;
-- Gunicorn, non-root Docker, healthchecki, wewnętrzna sieć kontenerów;
-- rozdzielenie compose development/production;
-- kolejka RQ lub Celery i worker;
-- logi strukturalne z request ID, job ID i redakcją danych wrażliwych.
-
-**Kryteria zakończenia:** aplikacja startuje w trybie produkcyjnym bez Flask dev server; migracje dają się odtworzyć od pustej bazy; testy jednostkowe i API są powtarzalne; worker działa niezależnie od procesu HTTP.
-
-### Etap 3 — Rdzeń nowego panelu
-
-**Cel:** zbudować pierwszą wartość produktu niezwiązaną z sesjami Telegram.
-
-Zakres:
-1. Overview: status usług, ostatnie działania, błędy, zadania i alerty.
-2. Integrations: rejestr providerów, opis, endpoint, status, test połączenia i referencja do sekretu.
-3. Projects & Resources: własne projekty, serwisy, boty, środowiska, właściciel, tagi i notatki.
-4. Activity & Audit: historia logowań, zmian, uruchomień zadań i operacji administracyjnych.
-5. Users & Access: konta, role i MFA.
-
-**Kryteria zakończenia:** użytkownik może dodać integrację bez ujawniania klucza po zapisaniu; może rejestrować projekty i zasoby; każda istotna zmiana jest audytowana; role ograniczają dostęp zgodnie z polityką.
-
-### Etap 4 — Automatyzacje, monitoring i finanse
-
-**Cel:** przekształcić panel z katalogu ustawień w centrum operacyjne.
-
-Zakres:
-- tworzenie zadań cyklicznych i jednorazowych;
-- retry z backoffem, idempotency key, anulowanie i timeout;
-- widok historii i postępu zadań;
-- monitorowanie API i usług na podstawie health-checków;
-- alerty o awariach i przekroczeniach limitów;
-- rejestrowanie zużycia API i kosztów;
-- limity budżetowe per integracja/projekt;
-- eksport raportów CSV/JSON.
-
-**Kryteria zakończenia:** zadanie przetrwa restart procesu web; każdy job ma właściciela i ślad audytowy; awaria integracji generuje alert; koszty i limity można filtrować per projekt.
-
-### Etap 5 — Moduły dodatkowe i dopracowanie produktu
-
-**Cel:** dodać wybrane funkcje bez zamieniania panelu w niekontrolowany zbiór zakładek.
-
-Możliwe rozszerzenia:
-- Telegram Bots — wyłącznie boty i oficjalny Bot API;
-- biblioteka dokumentacji, notatek i runbooków;
-- system powiadomień;
-- zaawansowane raporty i eksport;
-- dashboardy per projekt i środowisko;
-- dodatkowe integracje REST/webhook;
-- import/eksport konfiguracji bez sekretów.
-
-Każdy moduł powinien mieć osobny zakres, właściciela, wymagania bezpieczeństwa, API, testy i kryteria akceptacji.
+Strona pokazuje hasło (ukryte, przycisk „pokaż/kopiuj"), przycisk „Pobierz klucz (.asc)", link do
+plików i instrukcję odszyfrowania z opisu produktu (np. `gpg --import klucz.asc` i
+`gpg --decrypt plik.gpg`). Pobranie klucza wymaga sesji claim (podpisane cookie ograniczone do
+`/d/<token>`), nie samego tokenu.
 
 ---
 
-## 7. Audyt funkcjonalny i testy akceptacyjne
+## 3. Bezpieczeństwo linków
 
-### Obowiązkowe grupy testów
+Wnioski z audytu wersji 1 zostają, zmienia się tylko to, że sprzedaż jest w zakresie.
 
-- **Auth:** niezalogowany użytkownik, wygasła sesja, MFA, blokada prób, uprawnienia roli.
-- **CSRF:** każda mutacja odrzucona bez poprawnego tokenu.
-- **API:** walidacja danych, format odpowiedzi, kody błędów, limity i autoryzacja zasobów.
-- **Secrets:** API nigdy nie zwraca sekretów; logi nie zawierają tokenów, haseł, kodów ani payloadów wrażliwych.
-- **Jobs:** restart web/worker, retry, timeout, anulowanie, duplikaty i idempotencja.
-- **Database:** migracja od pustej bazy, migracja istniejących metadanych, rollback i indeksy.
-- **Docker:** obrazy bez `.env`, dumpów, sesji i `.venv`; uruchomienie bez roota; DB/Redis niedostępne publicznie.
-- **UI:** desktop/mobile, klawiatura, focus, kontrast, puste stany, loading, błędy i tłumaczenia PL/EN.
-- **Backup:** odtworzenie na odizolowanym środowisku testowym i sprawdzenie integralności.
+| Ryzyko z poprzedniej wersji | Rozwiązanie w wersji 2 |
+|---|---|
+| Wspólny `SELL_SECRET_KEY` w query string (`/sell?code=..&sk=..`): jeden wyciek otwiera każde konto | Osobny token na link: 32 bajty z `secrets.token_urlsafe`, w ścieżce `/d/<token>`, w bazie tylko SHA-256. `SELL_SECRET_KEY` nie wraca |
+| Sesje Telegram jawnie w bazie i w `sessions/*.json` | Sesje, hasła 2FA, klucze PGP i hasła tylko w `stock_items.payload_enc` (Fernet). Bez plików w `sessions/` |
+| `/api/accounts` zwracał pola 2FA i `buyer_api_*` | Listy i API panelu zwracają tylko metadane. Sprzedawca może podejrzeć sekret pojedynczej sztuki (admin, z wpisem w audycie) |
+| Publiczny SSE: `job_id` jako jedyne zabezpieczenie | Status pod `/d/<token>/status`, wymaga cookie claim tego linku |
+| Brak limitu prób na stronie sprzedaży | Rate limit per IP i per token (Redis, fail-closed), ważność, `max_views`, odwołanie linku |
 
-### Minimalne narzędzia jakościowe
+Dodatkowo:
 
-- Pytest + pytest-cov — testy aplikacji;
-- Ruff — lint i formatowanie;
-- mypy — stopniowa kontrola typów;
-- pip-audit — podatności zależności;
-- Bandit — statyczny przegląd bezpieczeństwa Pythona;
-- Gitleaks — wykrywanie sekretów;
-- Playwright — scenariusze przeglądarkowe;
-- CI — obowiązkowe sprawdzenia przy każdym PR.
-
-Testy skilli obecne w `.agents/skills/` nie zastępują testów produktu. Muszą istnieć osobne testy pod `tests/`.
-
----
-
-## 8. Podział prac Claude Code / Codex
-
-### Claude Code — Lead Product Designer / Frontend Engineer
-
-**Właścicielstwo:** `templates/`, `static/`, design tokens, komponenty UI, UX, dostępność, Figma i testy Playwright UI.
-
-Zadania:
-- przygotować architekturę informacji i nową nawigację;
-- przygotować system design tokens dla panelu;
-- zaprojektować Overview, Integrations, Resources, Activity i Jobs;
-- utrzymać spójne PL/EN;
-- wdrażać UI zgodnie z uzgodnionym kontraktem API;
-- wykonywać screenshot review i testy responsywności;
-- nie modyfikować backendu, schematu DB ani sekretów.
-
-### Codex — Principal Backend / Security / QA Engineer
-
-**Właścicielstwo:** `app/`, `migrations/`, `tests/`, modele, repozytoria, usługi, worker, Docker, CI.
-
-Zadania:
-- usunąć generator i endpointy transferowe;
-- zaprojektować model danych, migracje i API `/api/v1`;
-- wdrożyć auth, RBAC, MFA, CSRF, magazyn sekretów i audit log;
-- przenieść zadania do workera;
-- wdrożyć testy Pytest, kontrole jakości i bezpieczeństwa;
-- utrzymywać kontrakt API dla Claude;
-- nie modyfikować szablonów i stylów bez uzgodnienia.
-
-### Wspólne reguły
-
-- Najpierw audyt i projekt, potem implementacja.
-- Każdy większy moduł ma krótki design doc i plan implementacji.
-- Dwa agenty nie edytują jednocześnie tego samego pliku.
-- Zmiana kontraktu API wymaga aktualizacji dokumentacji i testów.
-- Produkcyjny kod funkcjonalny powstaje w cyklu test-first, tam gdzie jest to praktyczne.
-- Nie wolno deklarować „gotowe” bez świeżego wyniku testów i inspekcji diffu.
-- Wszystkie prace wykonywać na kopii/gałęzi roboczej; nie uruchamiać destrukcyjnych komend ani zmian danych produkcyjnych bez zgody.
+- Strony `/d/*`: `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`,
+  CSP bez inline script, brak sesji panelu i linków do panelu.
+- **Ekspozycja:** kupujący musi mieć dostęp do `/d/*` z internetu, a panel nie powinien być
+  publiczny. Reverse proxy wystawia publicznie tylko `/d/` i `/static/`, resztę za VPN lub
+  allowlistą IP. Sam CSRF tego nie zastąpi.
+- Webhooki: adres sprawdzany przez istniejący `_check_destination` (`app/services/outbound.py:65`),
+  nagłówki `X-Hub-Signature: sha256=...` i `X-Hub-Timestamp`, idempotency key = id dostawy, retry
+  z backoffem z `app/jobs/core.py`. Sekret HMAC i token bota w `secret_refs`.
+- Retencja: po wydaniu sekret zostaje zaszyfrowany przez N dni (reklamacje, domyślnie 14), potem
+  job porządkowy go kasuje; metadane i audyt zostają.
+- Audyt: utworzenie, otwarcie, claim, wydanie, pokazanie kodu, akcja OK/błąd, odwołanie, podgląd
+  sekretu przez sprzedawcę.
 
 ---
 
-## 9. Pierwszy sprint — rekomendowany zakres
+## 4. Model danych
 
-Nie zaczynać od pełnego redesignu. Pierwszy sprint powinien zamknąć ryzyko i przygotować szkielet pod nowy produkt.
+Nowe tabele (migracja `0003`, procedura z skilla `safe-schema-change`):
 
-1. **Codex:** mapa endpointów, identyfikacja i odcięcie ścieżek generatora/transferu; testy potwierdzające, że nie da się ich uruchomić.
-2. **Codex:** audyt sekretów i danych, polityka retencji, `.dockerignore`, bezpieczne porty i środowisko produkcyjne.
-3. **Codex:** testy aplikacji i szkielet `create_app()` / Blueprints / migracje.
-4. **Codex:** nowy model `users`, `roles`, `integrations`, `projects`, `resources`, `audit_events`.
-5. **Claude:** nowa nawigacja i makiety Overview, Integrations, Resources, Activity.
-6. **Claude + Codex:** zatwierdzenie API kontraktu dla pierwszych czterech ekranów.
-7. **Claude:** wdrożenie UI po ustabilizowaniu endpointów.
+| Tabela | Kolumny | Uwagi |
+|---|---|---|
+| `products` | name, kind (`telegram_account`/`secret_bundle`/`action_only`), bundle_mode (`pool`/`shared`), buyer_title, buyer_instructions, default_ttl_h, default_max_views, is_active | |
+| `stock_items` | product_id, label (np. `+48•••12`, `v1.2 #3`), status (`available`/`reserved`/`delivered`/`disabled`/`failed`), payload_enc, meta jsonb (kraj, źródło, koszt 5SIM), reserved_link_id, delivered_at, purge_after | `payload_enc` = Fernet(JSON); index (product_id, status) |
+| `delivery_links` | product_id, stock_item_id (null dla `shared`/`action_only`), token_hash (unique), note, status, expires_at, max_views, views, attempts, claimed_at, delivered_at, result_enc, created_by | `result_enc` = tekst z akcji pokazywany kupującemu |
+| `product_actions` | product_id, kind (`webhook`/`telegram_message`), integration_id, config jsonb, position, enabled | |
 
-**Definition of Done sprintu:** generator nie ma czynnych tras ani przycisków; ryzykowne publiczne transfery są wyłączone; podstawowe zabezpieczenia i testy działają; nowy panel ma zatwierdzony model informacji oraz kontrakt dla pierwszych modułów.
+Reużyte: `integrations` (adres webhooka lub bot Telegram + `secret_ref`, test połączenia już
+działa), `secret_refs`, `jobs`, `audit_events`, `users`.
 
----
-
-## 10. Decyzje do zatwierdzenia przed pełną implementacją
-
-1. Czy nowy panel ma pozostać narzędziem jednoosobowym, czy od razu przewidzieć kilku użytkowników i role? Rekomendacja: od razu przygotować RBAC, nawet jeśli początkowo będzie jeden administrator.
-2. Które integracje mają być pierwsze poza Telegramem? Rekomendacja: najpierw rejestr integracji i generyczny REST connector, potem konkretni providerzy.
-3. Czy historyczne dane `tgacc` są potrzebne jako bezpieczny, pozbawiony sekretów rejestr? Rekomendacja: zachować tylko uzasadnione metadane, a sekrety i dane logowania usunąć po uzgodnionej procedurze.
-4. Czy projekt ma być dostępny wyłącznie lokalnie/VPN, czy przez publiczną domenę? Rekomendacja: domyślnie prywatny dostęp przez VPN/reverse proxy TLS.
+Dane historyczne: migracja `0002` zostawiła stare konta jako `resources kind='telegram_account'`
+bez sesji, a `sessions/` jest pusty. **Tych kont nie da się sprzedać.** Migracja `0003` przenosi
+je do `stock_items` jako `disabled`. Odzyskanie sesji jest możliwe tylko z
+`backups/pre_hub_20261206_085803.sql` i tylko jeśli są jeszcze ważne po stronie Telegrama
+(decyzja D6; plik czytany skryptem, bez wypisywania zawartości).
 
 ---
 
-## Podsumowanie decyzji architektonicznych
+## 5. Ekrany
 
-- **Produkt końcowy:** prywatny Operations & Integrations Hub, a nie generator kont.
-- **Generator:** wygaszony na poziomie UI, API, workerów, zależności i konfiguracji.
-- **Telegram:** opcjonalna integracja botów używająca oficjalnego API; bez transferowania prywatnych sesji i kodów logowania.
-- **Backend:** zachować Flask, wydzielić moduły i usługi; bez kosztownej migracji frameworka na starcie.
-- **Dane:** migracje Alembic, oddzielne tabele domenowe, minimalizacja i szyfrowanie sekretów.
-- **Zadania:** trwały worker z kolejką; nie wątki w procesie HTTP.
-- **Bezpieczeństwo:** P0 przed nowymi funkcjami; RBAC/MFA/CSRF, bezpieczne cookies, audit log, redakcja sekretów, prywatna sieć Docker.
-- **Jakość:** Pytest, Ruff, mypy, pip-audit, Bandit, Gitleaks, Playwright i CI.
-- **Role agentów:** Claude odpowiada za UI/UX, Codex za backend, bezpieczeństwo i QA.
+**Panel (za logowaniem, role z wersji 1):**
+
+- **Dashboard:** magazyn per produkt (dostępne/zarezerwowane/wydane), ostatnie linki, wydania w
+  toku, błędy akcji, saldo 5SIM.
+- **Produkty:** CRUD, typ, instrukcja dla kupującego, domyślna ważność, lista akcji.
+- **Magazyn:** sztuki bez sekretów, filtr po produkcie i statusie, wyłącz/usuń, podgląd sekretu
+  (admin). Dodawanie: Telegram (generator, ręczne logowanie, import sesji), pakiet PGP (wgraj `.asc`
+  albo wklej, hasło, URL plików; import wielu pakietów z jednego pliku).
+- **Generator** (z poprzedniej wersji): kraje, ceny, saldo, „Kup" → job; pytanie o hasło 2FA przez
+  `POST /api/v1/jobs/<id>/input` (odpowiedź w Redis z TTL) zamiast `api_input` + SSE.
+- **Linki:** utwórz (produkt, ważność, limit wyświetleń, notatka), kopiuj, odwołaj, przedłuż,
+  status i historia.
+- **Endpointy akcji** (obecne Integrations, zawężone): webhook (URL + sekret HMAC), bot Telegram,
+  test połączenia.
+- Zostają: Zadania, Aktywność (audit), Użytkownicy.
+
+**Publiczne:** `/d/<token>` (strona startowa), `POST /d/<token>/claim`, `/d/<token>` po claim
+(wynik), `GET /d/<token>/status` (JSON dla Telegrama), `GET /d/<token>/key.asc`. PL/EN jak w panelu
+(`app/i18n/`).
+
+---
+
+## 6. Co zostaje, co wraca, co wypada
+
+| Obszar | Decyzja |
+|---|---|
+| `app/__init__.py`, `config.py`, `extensions.py`, `common/*`, `jobs/core.py`, worker, `health.py`, `admin.py`, `auth_routes.py` | Zostają bez zmian |
+| `integrations.py` | Zostaje, zawężony do `generic_rest` (webhook) i `telegram_bot` |
+| `operations.py` (jobs, schedules) | Jobs zostają; scheduler zostaje do zadań porządkowych (wygaszanie linków, czyszczenie sekretów); UI harmonogramów do decyzji D3 |
+| `catalog.py` (projects, resources), `finance.py` (usage, budgets), monitory, alerty, runbooki | Z nawigacji w etapie B, kod i tabele usunięte w etapie E |
+| Generator, ręczne logowanie, import sesji, czyszczenie czatów, wydanie konta (`ffcbc64:app.py`) | Wracają jako `app/services/telegram.py`, `app/services/fivesim.py` i handlery jobów |
+| Zależności | Wracają `telethon`, `fivesim` (wersje z `ffcbc64:requirements.txt`, sprawdzone `pip-audit`) |
+| Konfiguracja | Wracają `API_KEY` (5SIM), `TELETHON_API_ID`, `TELETHON_API_HASH` w `.env.example`. `SELL_SECRET_KEY` nie wraca. Nowe: `PUBLIC_BASE_URL` (adres w linkach) |
+| ADR-001 | Zastąpiony przez ADR-009 „Delivery Hub". Aktualizacja `SYSTEM_DESIGN.md`, `.docs/instructions.md`, `CLAUDE.md`, `AGENTS.md`, opisów agentów |
+
+---
+
+## 7. Roadmapa
+
+### Etap A — Dokumentacja i decyzje (krótki)
+
+ADR-009, aktualizacja `SYSTEM_DESIGN.md` i opisu produktu w `CLAUDE.md`/`AGENTS.md`, zatwierdzenie
+decyzji D1–D6.
+**Gotowe gdy:** dokumenty opisują Delivery Hub, a nie Operations Hub.
+
+### Etap B — Produkty, magazyn i linki na pakietach PGP
+
+Najprostsza ścieżka end-to-end, bez Telegrama.
+
+- Migracja `0003` (`products`, `stock_items`, `delivery_links`, `product_actions`).
+- Serwis `app/services/delivery.py`: tworzenie linku z rezerwacją, claim (atomowy), wydanie,
+  odwołanie, wygaszanie.
+- Ekrany: Produkty, Magazyn (pakiety PGP), Linki; strona publiczna `/d/<token>`.
+- Nawigacja bez modułów z wersji 1, które wypadają.
+
+**Testy:** token przechowywany tylko jako hash; GET nie zużywa linku; dwa równoległe claimy dają
+jedno wydanie; wygasły i odwołany link nie wydaje; `max_views`; pula się wyczerpuje (link nie
+powstaje, gdy brak towaru); tryb `shared`; nagłówki `no-store`/`no-referrer`; sekret nie pojawia
+się w listach, API, logach ani audycie; rate limit.
+**Gotowe gdy:** sprzedawca dodaje pakiet PGP, tworzy link, kupujący pobiera klucz i hasło, a
+drugi kupujący z tym samym linkiem po limicie dostaje tylko „odebrano".
+
+### Etap C — Akcje automatyczne
+
+- `product_actions`, handlery `webhook` i `telegram_message`, wynik akcji pokazywany kupującemu.
+- Typ `action_only`.
+
+**Testy (mock `requests`):** podpis HMAC weryfikowalny po stronie odbiorcy, retry po 5xx bez
+podwójnego wydania, blokada adresów link-local, błąd akcji nie cofa wydania, ale jest widoczny na
+dashboardzie i w audycie.
+**Gotowe gdy:** sprzedaż pakietu wywołuje webhook i wiadomość bota, a ich wynik widać w panelu.
+
+### Etap D — Konta Telegram
+
+- Port z `ffcbc64:app.py`: `_run_job_thread` (generator), `_run_manual_login_thread`,
+  `_run_import_session_thread`, `_run_delete_chats_thread`, `_sell_push_code_flow`,
+  `_cleanup_sold_account` → handlery w kolejce `telegram`, sesje szyfrowane w `stock_items`.
+- Wejście 2FA przez `jobs/<id>/input`; zwrot zamówienia 5SIM przy błędzie (jak dotąd).
+- Strona kupującego z pollingiem statusu; osobny serwis `worker-telegram` w compose.
+
+**Testy:** Telethon i 5SIM zastąpione atrapami (kod z `777000` → `code_shown`, nowa autoryzacja →
+`delivered`, timeout → ponowna próba, limit prób), sesja nigdy niezapisana jawnie.
+Na końcu test ręczny właściciela na jednym prawdziwym koncie.
+**Gotowe gdy:** konto kupione generatorem trafia do magazynu, a kupujący z linku loguje się i konto
+zmienia status na sprzedane.
+
+### Etap E — Sprzątanie
+
+Kopia bazy (`scripts/backup.sh`), migracja usuwająca nieużywane tabele z wersji 1, usunięcie
+modułów, szablonów, kluczy i18n i testów. Aktualizacja `.docs/instructions.md`.
+**Gotowe gdy:** `ruff`, `mypy`, `pytest` przechodzą, a w kodzie nie ma martwych modułów.
+
+### Etap F (opcjonalny) — Automatyczne tworzenie linków
+
+`POST /api/v1/links` z tokenem API (np. sklep lub bot po płatności tworzy link i wysyła go
+kupującemu). Tokeny API per integracja, z zakresem „tylko tworzenie linków".
+
+---
+
+## 8. Ryzyka
+
+- **Blokady kont Telegram:** Telegram blokuje część kont z numerów wirtualnych i kont przekazanych
+  dalej, bo jego regulamin tego nie dopuszcza. Panel tego nie wyeliminuje; potrzebna jest zasada
+  reklamacji (np. wymiana w ciągu 24 h, w czym pomoże retencja sekretów).
+- **`APP_ENCRYPTION_KEY`:** jego utrata oznacza utratę całego magazynu. Kopia klucza poza serwerem,
+  osobno od kopii bazy.
+- **Tryb `shared` dla PGP:** jeden wyciek ujawnia klucz wszystkim. Zalecany klucz per wersja
+  aplikacji albo pula.
+- **Długie joby Telegram:** 15 min na wydanie; osobna kolejka i worker, limit równoległych wydań.
+- **Publiczny `/d/*`:** jedyny publiczny element; wymaga reverse proxy z TLS i rate limitem także
+  na poziomie proxy.
+- **Stare konta:** bez sesji (patrz §4); bez decyzji D6 nie wracają do sprzedaży.
+
+---
+
+## 9. Decyzje do zatwierdzenia
+
+| # | Pytanie | Rekomendacja |
+|---|---|---|
+| D1 | Czy generator 5SIM, ręczne logowanie i import sesji wracają w całości? | Tak, jak w poprzedniej wersji, jako źródła magazynu |
+| D2 | PGP: panel tylko wydaje wgrane klucze, czy też generuje parę kluczy i szyfruje pliki per kupujący? | Najpierw wydawanie wgranych kluczy. Generowanie później (wymaga `gpg` w obrazie i biblioteki do sprawdzenia) |
+| D3 | Moduły z wersji 1, które wypadają: usunąć czy zostawić ukryte? | Ukryć w etapie B, usunąć w etapie E |
+| D4 | Linki tylko ręcznie w panelu czy też przez API ze sklepu/bota? | Ręcznie w etapach B–D, API w etapie F |
+| D5 | Domyślna ważność i limity | PGP: 72 h, 3 wyświetlenia. Telegram: 72 h, 3 próby logowania |
+| D6 | Czy próbować odzyskać stare konta z `backups/pre_hub_20261206_085803.sql`? | Tak, jeśli były w sprzedaży; skrypt sprawdzi ważność sesji bez wypisywania danych |
+
+---
+
+## 10. Podział prac
+
+Zgodnie z `CLAUDE.md`: `backend-engineer` (`app/` poza szablonami, migracje, testy),
+`frontend-engineer` (`app/templates`, `app/static`, `app/i18n`). Kolejność w każdym etapie:
+backend z testami → zatwierdzenie tras → UI. `security-reviewer` przed zakończeniem etapów B i D,
+`code-reviewer` na końcu każdego etapu. Dwa agenty nie edytują tego samego pliku.
+Każdy etap kończy się skillem `verify-before-reporting`.

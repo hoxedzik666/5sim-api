@@ -9,6 +9,7 @@
   {{ m.csrf() }}
   {{ m.form_error(errors) }}
   {% for f in spec.form %}
+    {% if spec.name == "actions" and f.name in ("path", "chat_id", "text") %}<div data-action-field="{{ 'telegram_message' if f.name in ('chat_id', 'text') else 'webhook' }}">{% endif %}
     {% set label = t("field." ~ f.name) %}
     {% set help = t("help." ~ spec.name ~ "." ~ f.name) if f.help else None %}
     {% set required = spec.schema[f.name].required if f.name in spec.schema else False %}
@@ -34,6 +35,7 @@
     {% else %}
       {{ m.field(f.name, label, value, errors, "url" if f.widget == "url" else "text", help, required) }}
     {% endif %}
+    {% if spec.name == "actions" and f.name in ("path", "chat_id", "text") %}</div>{% endif %}
   {% endfor %}
   <div class="form-actions">
     <button type="submit" class="btn btn-primary">{{ t("action.save") }}</button>

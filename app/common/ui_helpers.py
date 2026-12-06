@@ -11,26 +11,20 @@ from markupsafe import Markup, escape
 
 from app.common.i18n import t
 
+# Delivery Hub navigation (ADR-009). Operations Hub modules (projects, resources, runbooks, monitors,
+# alerts, channels, usage, costs, budgets, bots) are hidden here and removed in plan stage E.
 NAV = [
     ("nav.group.overview", [("ui.overview", "nav.overview", "view")]),
-    ("nav.group.catalog", [
-        ("ui.projects_list", "nav.projects", "view"),
-        ("ui.resources_list", "nav.resources", "view"),
+    ("nav.group.delivery", [
+        ("ui.links_list", "nav.links", "view"),
+        ("ui.products_list", "nav.products", "view"),
+        ("ui.stock_list", "nav.stock", "view"),
+        ("ui.actions_list", "nav.actions", "view"),
         ("ui.integrations_list", "nav.integrations", "view"),
-        ("ui.bots", "nav.bots", "view"),
-        ("ui.runbooks_list", "nav.runbooks", "view"),
     ]),
     ("nav.group.operations", [
         ("ui.jobs_list", "nav.jobs", "view"),
         ("ui.schedules_list", "nav.schedules", "view"),
-        ("ui.monitors_list", "nav.monitors", "view"),
-        ("ui.alerts_list", "nav.alerts", "view"),
-        ("ui.channels_list", "nav.channels", "view"),
-    ]),
-    ("nav.group.finance", [
-        ("ui.costs", "nav.costs", "view"),
-        ("ui.usage_list", "nav.usage", "view"),
-        ("ui.budgets_list", "nav.budgets", "view"),
     ]),
     ("nav.group.admin", [
         ("ui.audit_list", "nav.audit", "view"),
@@ -39,13 +33,13 @@ NAV = [
     ]),
 ]
 
-_SUCCESS = {"active", "up", "succeeded", "ok", "resolved", "true"}
-_WARNING = {"paused", "deprecated", "acknowledged", "warning"}
+_SUCCESS = {"active", "up", "succeeded", "ok", "resolved", "true", "available", "delivered"}
+_WARNING = {"paused", "deprecated", "acknowledged", "warning", "expired", "revoked", "disabled"}
 _DANGER = {"down", "failed", "critical", "open", "false"}
-_INFO = {"running", "queued"}
+_INFO = {"running", "queued", "reserved", "claimed"}
 
 DETAIL_ENDPOINTS = {"project": "ui.projects_detail", "integration": "ui.integrations_detail",
-                    "resource": "ui.resources_detail", "monitor": "ui.monitors_detail"}
+                    "resource": "ui.resources_detail", "monitor": "ui.monitors_detail", "product": "ui.products_detail"}
 
 
 def badge_class(value: Any) -> str:

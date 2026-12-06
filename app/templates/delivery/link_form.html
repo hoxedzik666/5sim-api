@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t('links.new_title') }}{% endblock %}
+{% block content %}
+{% call m.page_head(t('links.new_title'), t('links.new_lead'), t('nav.links'), url_for('ui.links_list')) %}{% endcall %}
+<section class="panel"><div class="panel-body">{{ m.form_error(errors) }}
+<form method="post" class="form">{{ m.csrf() }}
+{{ m.select('product_id', t('field.product'), products, values.get('product_id'), errors, help=t('links.product_help'), required=True) }}
+{{ m.field('ttl_h', t('links.ttl'), values.get('ttl_h',''), errors, type='number', help=t('links.ttl_help'), attrs='min="1" max="2160"') }}
+{{ m.field('max_views', t('links.max_views'), values.get('max_views',''), errors, type='number', help=t('links.max_views_help'), attrs='min="1" max="100"') }}
+{{ m.field('note', t('links.note'), values.get('note',''), errors, help=t('links.note_help')) }}
+<div class="page-actions"><button class="btn btn-primary" type="submit">{{ t('links.create') }}</button><a class="btn" href="{{ url_for('ui.links_list') }}">{{ t('action.cancel') }}</a></div>
+</form></div></section>
+{% endblock %}

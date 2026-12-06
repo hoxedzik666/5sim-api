@@ -36,6 +36,7 @@ from app.modules import api, ui
 SETTINGS_SCHEMA = {
     "retention.monitor_checks_days": F("int", min_value=1, max_value=3650, default=30),
     "retention.jobs_days": F("int", min_value=1, max_value=3650, default=90),
+    "retention.delivered_secret_days": F("int", min_value=1, max_value=365, default=14),
     "ui.default_currency": F("currency", default="USD"),
 }
 

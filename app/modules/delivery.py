@@ -1,0 +1,453 @@
+"""Delivery Hub panel (ADR-009): products, product actions, stock and delivery links.
+
+Stock payloads never appear in lists, API responses, exports or audit details; an admin can reveal
+one item at a time (`stock.reveal`, audited). A link URL is shown once, right after it is created.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from flask import Response, flash, jsonify, redirect, render_template, request, url_for
+
+from app.common import audit
+from app.common.auth import can, require
+from app.common.crud import Column, CrudSpec, Filter, FormField, ensure_exists, iso, register
+from app.common.errors import ApiError, not_found
+from app.common.i18n import t
+from app.common.validation import F, validate
+from app.extensions import db
+from app.models import DeliveryLink, Integration, Job, Product, ProductAction, StockItem
+from app.modules import api, options, ui
+from app.services import delivery
+
+PAGE_SIZE = 50
+
+
+# ── Products ─────────────────────────────────────────────────────────────────
+def product_json(p: Product) -> dict:
+    return {"id": p.id, "name": p.name, "kind": p.kind, "bundle_mode": p.bundle_mode, "buyer_title": p.buyer_title,
+            "buyer_instructions": p.buyer_instructions, "default_ttl_h": p.default_ttl_h,
+            "default_max_views": p.default_max_views, "is_active": p.is_active,
+            "stock": delivery.stock_counts(p.id) if p.kind == "secret_bundle" else None,
+            "created_at": iso(p.created_at), "updated_at": iso(p.updated_at)}
+
+
+def _product_save(obj: Product, data: dict, is_new: bool) -> None:
+    if not is_new and "kind" in data and data["kind"] != obj.kind:
+        raise ApiError("validation_error", "Validation failed", 422, fields={"kind": "immutable"})
+
+
+def _product_delete(obj: Product) -> None:
+    used = db.session.scalar(db.select(db.func.count(DeliveryLink.id)).where(DeliveryLink.product_id == obj.id)) or 0
+    stock = db.session.scalar(db.select(db.func.count(StockItem.id)).where(StockItem.product_id == obj.id)) or 0
+    if used or stock:
+        raise ApiError("in_use", "Deactivate the product instead: it has stock or links", 409)
+
+
+def _product_detail(p: Product) -> dict:
+    return {
+        "stock": delivery.stock_counts(p.id),
+        "actions": db.session.scalars(db.select(ProductAction).where(ProductAction.product_id == p.id)
+                                      .order_by(ProductAction.position, ProductAction.id)).all(),
+        "links": db.session.scalars(db.select(DeliveryLink).where(DeliveryLink.product_id == p.id)
+                                    .order_by(DeliveryLink.id.desc()).limit(10)).all(),
+    }
+
+
+products_spec = CrudSpec(
+    name="products", model=Product, write_perm="products.write",
+    schema={
+        "name": F("str", required=True, max_len=120),
+        "kind": F("str", required=True, choices=options.PRODUCT_KINDS),
+        "bundle_mode": F("str", choices=options.BUNDLE_MODES, default="pool"),
+        "buyer_title": F("str", max_len=200, default=""),
+        "buyer_instructions": F("text", max_len=8000, default=""),
+        "default_ttl_h": F("int", min_value=1, max_value=24 * 90, default=72),
+        "default_max_views": F("int", min_value=1, max_value=100, default=3),
+        "is_active": F("bool", default=True),
+    },
+    form=[FormField("name"), FormField("kind", "select", options.enum(options.PRODUCT_KINDS, "productkind"), help=True,
+                                       translate_options=True),
+          FormField("bundle_mode", "select", options.enum(options.BUNDLE_MODES, "bundlemode"), help=True,
+                    translate_options=True),
+          FormField("buyer_title", help=True), FormField("buyer_instructions", "textarea", help=True),
+          FormField("default_ttl_h", "number", help=True), FormField("default_max_views", "number", help=True),
+          FormField("is_active", "checkbox")],
+    columns=[Column("name", "link"), Column("kind", "enum:productkind"), Column("bundle_mode", "enum:bundlemode"),
+             Column("is_active", "bool"), Column("updated_at", "datetime")],
+    filters=[Filter("kind", options.enum(options.PRODUCT_KINDS, "productkind"), True)],
+    apply_filters=lambda q, a: q.where(Product.kind == a["kind"]) if a.get("kind") else q,
+    order_by=Product.name, serialize=product_json, before_save=_product_save, before_delete=_product_delete,
+    detail_template="delivery/product_detail.html", detail_context=_product_detail,
+)
+register(ui, api, products_spec)
+
+
+# ── Product actions ──────────────────────────────────────────────────────────
+def action_json(a: ProductAction) -> dict:
+    return {"id": a.id, "product_id": a.product_id, "kind": a.kind, "integration_id": a.integration_id,
+            "config": a.config or {}, "position": a.position, "enabled": a.enabled, "show_result": a.show_result,
+            "created_at": iso(a.created_at)}
+
+
+def _action_save(obj: ProductAction, data: dict, is_new: bool) -> None:
+    ensure_exists(Product, data.get("product_id"), "product_id")
+    kind = data.get("kind", obj.kind)
+    integration = db.session.get(Integration, data.get("integration_id", obj.integration_id))
+    errors: dict[str, str] = {}
+    if integration is None:
+        errors["integration_id"] = "not_found"
+    elif kind == "webhook" and integration.provider != "generic_rest":
+        errors["integration_id"] = "webhook_integration_required"
+    elif kind == "telegram_message" and integration.provider != "telegram_bot":
+        errors["integration_id"] = "bot_required"
+    config = dict(obj.config or {}) if not is_new else {}
+    for key in ("path", "chat_id", "text"):
+        if key in data:
+            config[key] = data.pop(key) or ""
+    if kind == "webhook":
+        config = {"path": config.get("path", "")}
+        if config["path"] and not config["path"].startswith("/"):
+            errors["path"] = "invalid_path"
+    else:
+        config = {"chat_id": config.get("chat_id", ""), "text": config.get("text", "")}
+        if not config["chat_id"]:
+            errors["chat_id"] = "required"
+        if not config["text"]:
+            errors["text"] = "required"
+    if errors:
+        raise ApiError("validation_error", "Validation failed", 422, fields=errors)
+    data["config"] = config
+
+
+actions_spec = CrudSpec(
+    name="actions", model=ProductAction, write_perm="products.write",
+    schema={
+        "product_id": F("id", required=True),
+        "kind": F("str", required=True, choices=options.ACTION_KINDS),
+        "integration_id": F("id", required=True),
+        "path": F("str", max_len=300, default=""),
+        "chat_id": F("str", max_len=64, default=""),
+        "text": F("text", max_len=4000, default=""),
+        "position": F("int", min_value=0, max_value=1000, default=0),
+        "enabled": F("bool", default=True),
+        "show_result": F("bool", default=False),
+    },
+    form=[FormField("product_id", "select", options.products()),
+          FormField("kind", "select", options.enum(options.ACTION_KINDS, "actionkind"), help=True, translate_options=True),
+          FormField("integration_id", "select", options.integrations(), help=True),
+          FormField("path", help=True), FormField("chat_id", help=True), FormField("text", "textarea", help=True),
+          FormField("position", "number"), FormField("enabled", "checkbox"), FormField("show_result", "checkbox", help=True)],
+    columns=[Column("kind", "link", getter=lambda a: t(f"actionkind.{a.kind}")), Column("product", "ref"), Column("integration", "ref"),
+             Column("enabled", "bool"), Column("show_result", "bool")],
+    filters=[Filter("product_id", options.products())],
+    apply_filters=lambda q, a: q.where(ProductAction.product_id == int(a["product_id"]))
+    if str(a.get("product_id", "")).isdigit() else q,
+    order_by=(ProductAction.product_id, ProductAction.position), serialize=action_json, before_save=_action_save,
+    sets_created_by=False,
+)
+register(ui, api, actions_spec)
+
+
+# ── Stock ────────────────────────────────────────────────────────────────────
+def stock_json(s: StockItem) -> dict:
+    """Metadata only: the payload is never serialised."""
+    return {"id": s.id, "product_id": s.product_id, "label": s.label, "status": s.status, "meta": s.meta or {},
+            "reserved_link_id": s.reserved_link_id, "delivered_at": iso(s.delivered_at),
+            "purged": s.status == "delivered" and not s.payload_enc, "created_at": iso(s.created_at)}
+
+
+def _stock_query(args: dict[str, str]):
+    q = db.select(StockItem).order_by(StockItem.id.desc())
+    if args.get("product_id", "").isdigit():
+        q = q.where(StockItem.product_id == int(args["product_id"]))
+    if args.get("status") in options.STOCK_STATUSES:
+        q = q.where(StockItem.status == args["status"])
+    return q
+
+
+def _page(query) -> tuple[list[Any], int, int]:
+    page = max(int(request.args.get("page", "1")) if request.args.get("page", "1").isdigit() else 1, 1)
+    total = int(db.session.scalar(db.select(db.func.count()).select_from(query.order_by(None).subquery())) or 0)
+    items = list(db.session.scalars(query.limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)))
+    return items, total, page
+
+
+def _bundle_product(product_id: Any) -> Product:
+    product = db.session.get(Product, product_id) if str(product_id or "").isdigit() else None
+    if product is None or product.kind != "secret_bundle":
+        raise ApiError("validation_error", "Validation failed", 422, fields={"product_id": "bundle_product_required"})
+    return product
+
+
+def _stock_or_404(item_id: int) -> StockItem:
+    item = db.session.get(StockItem, item_id)
+    if item is None:
+        raise not_found("stock_item")
+    return item
+
+
+@ui.route("/stock/")
+@require("view")
+def stock_list():
+    args = {k: v for k, v in request.args.items() if v}
+    items, total, page = _page(_stock_query(args))
+    return render_template("delivery/stock_list.html", items=items, total=total, page=page, page_size=PAGE_SIZE,
+                           args=args, products=options.products("secret_bundle")())
+
+
+@ui.route("/stock/new", methods=["GET", "POST"])
+@require("stock.write")
+def stock_new():
+    values: dict[str, Any] = {"product_id": request.args.get("product_id", "")}
+    errors: dict[str, str] = {}
+    if request.method == "POST":
+        values = {k: request.form.get(k, "") for k in ("product_id", "label", "files_url")}
+        try:
+            product = _bundle_product(values["product_id"])
+            key = request.form.get("key_asc", "")
+            upload = request.files.get("key_file")
+            if upload is not None and upload.filename:
+                key = upload.read(delivery.MAX_KEY_BYTES + 1).decode("utf-8", "replace")
+            item = delivery.add_stock(product, values["label"],
+                                      delivery.bundle_payload(key, request.form.get("password", ""), values["files_url"]))
+            db.session.commit()
+            flash("flash.created", "success")
+            return redirect(url_for("ui.stock_detail", item_id=item.id))
+        except ApiError as exc:
+            if exc.status != 422:
+                raise
+            db.session.rollback()
+            errors = exc.fields or {"_form": exc.code}
+    return render_template("delivery/stock_form.html", values=values, errors=errors,
+                           products=options.products("secret_bundle")()), (422 if errors else 200)
+
+
+@ui.route("/stock/import", methods=["POST"])
+@require("stock.write")
+def stock_import():
+    product = _bundle_product(request.form.get("product_id"))
+    upload = request.files.get("file")
+    raw = upload.read(5 * 1024 * 1024 + 1) if upload is not None else b""
+    if not raw or len(raw) > 5 * 1024 * 1024:
+        raise ApiError("validation_error", "Validation failed", 422, fields={"file": "required" if not raw else "too_large"})
+    try:
+        rows = json.loads(raw)
+    except ValueError:
+        raise ApiError("validation_error", "Validation failed", 422, fields={"file": "invalid_json"}) from None
+    count = delivery.import_bundles(product, rows)
+    audit.record("stock.imported", "product", product.id, {"count": count})
+    db.session.commit()
+    flash("flash.stock_imported", "success")
+    return redirect(url_for("ui.stock_list", product_id=product.id))
+
+
+@ui.route("/stock/<int:item_id>")
+@require("view")
+def stock_detail(item_id: int):
+    item = _stock_or_404(item_id)
+    link = db.session.get(DeliveryLink, item.reserved_link_id) if item.reserved_link_id else None
+    return render_template("delivery/stock_detail.html", item=item, link=link, revealed=None)
+
+
+@ui.route("/stock/<int:item_id>/reveal", methods=["POST"])
+@require("stock.reveal")
+def stock_reveal(item_id: int):
+    item = _stock_or_404(item_id)
+    revealed = delivery.reveal_stock(item)
+    link = db.session.get(DeliveryLink, item.reserved_link_id) if item.reserved_link_id else None
+    return render_template("delivery/stock_detail.html", item=item, link=link, revealed=revealed)
+
+
+@ui.route("/stock/<int:item_id>/status", methods=["POST"])
+@require("stock.write")
+def stock_status(item_id: int):
+    delivery.set_stock_status(_stock_or_404(item_id), request.form.get("status", ""))
+    db.session.commit()
+    flash("flash.saved", "success")
+    return redirect(url_for("ui.stock_detail", item_id=item_id))
+
+
+@api.route("/stock")
+@require("view")
+def stock_list_api():
+    items, total, page = _page(_stock_query({k: v for k, v in request.args.items() if v}))
+    return jsonify({"items": [stock_json(i) for i in items], "total": total, "page": page, "page_size": PAGE_SIZE})
+
+
+@api.route("/stock", methods=["POST"])
+@require("stock.write")
+def stock_create_api():
+    body = request.get_json(silent=True) or {}
+    product = _bundle_product(body.get("product_id"))
+    item = delivery.add_stock(product, str(body.get("label", "")),
+                              delivery.bundle_payload(str(body.get("key_asc", "")), str(body.get("password", "")),
+                                                      str(body.get("files_url", ""))))
+    db.session.commit()
+    return jsonify(stock_json(item)), 201
+
+
+@api.route("/stock/<int:item_id>")
+@require("view")
+def stock_get_api(item_id: int):
+    return jsonify(stock_json(_stock_or_404(item_id)))
+
+
+@api.route("/stock/<int:item_id>/status", methods=["POST"])
+@require("stock.write")
+def stock_status_api(item_id: int):
+    item = _stock_or_404(item_id)
+    delivery.set_stock_status(item, str((request.get_json(silent=True) or {}).get("status", "")))
+    db.session.commit()
+    return jsonify(stock_json(item))
+
+
+# ── Links ────────────────────────────────────────────────────────────────────
+LINK_SCHEMA = {
+    "product_id": F("id", required=True),
+    "ttl_h": F("int", min_value=1, max_value=24 * 90),
+    "max_views": F("int", min_value=1, max_value=100),
+    "note": F("str", max_len=300, default=""),
+}
+
+
+def link_json(link: DeliveryLink) -> dict:
+    """Never includes the token (only its hash is stored) or delivered content."""
+    return {"id": link.id, "product_id": link.product_id, "stock_item_id": link.stock_item_id, "note": link.note,
+            "status": link.status, "expires_at": iso(link.expires_at), "max_views": link.max_views,
+            "views": link.views, "claimed_at": iso(link.claimed_at), "delivered_at": iso(link.delivered_at),
+            "actions": delivery.action_progress(link), "created_at": iso(link.created_at)}
+
+
+def _links_query(args: dict[str, str]):
+    q = db.select(DeliveryLink).order_by(DeliveryLink.id.desc())
+    if args.get("product_id", "").isdigit():
+        q = q.where(DeliveryLink.product_id == int(args["product_id"]))
+    if args.get("status") in options.LINK_STATUSES:
+        q = q.where(DeliveryLink.status == args["status"])
+    if args.get("q"):
+        q = q.where(DeliveryLink.note.ilike(f"%{args['q'][:80]}%"))
+    return q
+
+
+def _new_link(payload: dict) -> tuple[DeliveryLink, str]:
+    data = validate(payload, LINK_SCHEMA)
+    product = db.session.get(Product, data["product_id"])
+    if product is None:
+        raise ApiError("validation_error", "Validation failed", 422, fields={"product_id": "not_found"})
+    return delivery.create_link(product, ttl_h=data.get("ttl_h"), max_views=data.get("max_views"), note=data.get("note", ""))
+
+
+def _link_or_404(link_id: int) -> DeliveryLink:
+    link = db.session.get(DeliveryLink, link_id)
+    if link is None:
+        raise not_found("delivery_link")
+    return link
+
+
+@ui.route("/links/")
+@require("view")
+def links_list():
+    args = {k: v for k, v in request.args.items() if v}
+    items, total, page = _page(_links_query(args))
+    return render_template("delivery/links_list.html", items=items, total=total, page=page, page_size=PAGE_SIZE,
+                           args=args, products=options.products()())
+
+
+@ui.route("/links/new", methods=["GET", "POST"])
+@require("links.write")
+def links_new():
+    values: dict[str, Any] = {"product_id": request.args.get("product_id", "")}
+    errors: dict[str, str] = {}
+    if request.method == "POST":
+        values = {k: request.form.get(k, "") for k in LINK_SCHEMA}
+        try:
+            link, token = _new_link({k: v for k, v in values.items() if v != ""})
+            # The URL exists only in this response: it is never stored and cannot be shown again.
+            resp = Response(render_template("delivery/link_created.html", link=link, url=delivery.public_url(token)))
+            return resp
+        except ApiError as exc:
+            if exc.status not in (409, 422):
+                raise
+            db.session.rollback()
+            errors = exc.fields or {"_form": exc.code}
+    return render_template("delivery/link_form.html", values=values, errors=errors,
+                           products=options.products()()), (422 if errors else 200)
+
+
+@ui.route("/links/<int:link_id>")
+@require("view")
+def link_detail(link_id: int):
+    link = _link_or_404(link_id)
+    jobs = db.session.scalars(db.select(Job).where(Job.idempotency_key.like(f"delivery:{link.id}:action:%"))
+                              .order_by(Job.id)).all()
+    return render_template("delivery/link_detail.html", link=link, jobs=jobs, progress=delivery.action_progress(link))
+
+
+@ui.route("/links/<int:link_id>/revoke", methods=["POST"])
+@require("links.write")
+def link_revoke(link_id: int):
+    delivery.revoke(_link_or_404(link_id))
+    flash("flash.link_revoked", "success")
+    return redirect(url_for("ui.link_detail", link_id=link_id))
+
+
+@ui.route("/links/<int:link_id>/extend", methods=["POST"])
+@require("links.write")
+def link_extend(link_id: int):
+    hours = validate({"hours": request.form.get("hours", "")}, {"hours": F("int", required=True, min_value=1,
+                                                                            max_value=24 * 90)})["hours"]
+    delivery.extend(_link_or_404(link_id), hours)
+    flash("flash.saved", "success")
+    return redirect(url_for("ui.link_detail", link_id=link_id))
+
+
+@api.route("/links")
+@require("view")
+def links_list_api():
+    items, total, page = _page(_links_query({k: v for k, v in request.args.items() if v}))
+    return jsonify({"items": [link_json(i) for i in items], "total": total, "page": page, "page_size": PAGE_SIZE})
+
+
+@api.route("/links", methods=["POST"])
+@require("links.write")
+def links_create_api():
+    link, token = _new_link(request.get_json(silent=True) or {})
+    return jsonify({**link_json(link), "url": delivery.public_url(token)}), 201
+
+
+@api.route("/links/<int:link_id>")
+@require("view")
+def link_get_api(link_id: int):
+    return jsonify(link_json(_link_or_404(link_id)))
+
+
+@api.route("/links/<int:link_id>/revoke", methods=["POST"])
+@require("links.write")
+def link_revoke_api(link_id: int):
+    link = _link_or_404(link_id)
+    delivery.revoke(link)
+    return jsonify(link_json(link))
+
+
+@api.route("/links/<int:link_id>/extend", methods=["POST"])
+@require("links.write")
+def link_extend_api(link_id: int):
+    data = validate(request.get_json(silent=True) or {}, {"hours": F("int", required=True, min_value=1, max_value=24 * 90)})
+    link = _link_or_404(link_id)
+    delivery.extend(link, data["hours"])
+    return jsonify(link_json(link))
+
+
+def delivery_overview() -> dict:
+    """Context for the overview page: stock per product, recent links, deliveries and failed actions."""
+    products = db.session.scalars(db.select(Product).where(Product.is_active.is_(True)).order_by(Product.name)).all()
+    return {
+        "products": [{"product": p, "stock": delivery.stock_counts(p.id) if p.kind == "secret_bundle" else None}
+                     for p in products],
+        "recent_links": db.session.scalars(db.select(DeliveryLink).order_by(DeliveryLink.id.desc()).limit(8)).all(),
+        "failed_actions": db.session.scalars(db.select(Job).where(Job.type == "delivery.action", Job.status == "failed")
+                                             .order_by(Job.id.desc()).limit(8)).all(),
+        "can_create_link": can("links.write"),
+    }

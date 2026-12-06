@@ -17,11 +17,11 @@
   --gray-900: #13161d;
   --gray-950: #0c0e13;
 
-  --indigo-300: #a9a4ff;
-  --indigo-400: #8b85ff;
-  --indigo-500: #6c63ff;
-  --indigo-600: #574ee6;
-  --indigo-700: #463eba;
+  --sea-300: #9be7d9;
+  --sea-400: #68d4c1;
+  --sea-500: #31b9a2;
+  --sea-600: #218c7d;
+  --sea-700: #17675f;
 
   --green-300: #7ee2a8;
   --green-500: #22a061;
@@ -48,7 +48,7 @@
 
   --radius-sm: 6px;
   --radius-md: 9px;
-  --radius-lg: 14px;
+  --radius-lg: 12px;
   --radius-full: 999px;
 
   --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -75,22 +75,22 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --color-bg: var(--gray-950);
-  --color-surface: var(--gray-900);
-  --color-surface-raised: var(--gray-850);
-  --color-surface-sunken: #0a0c10;
-  --color-border: var(--gray-800);
-  --color-border-strong: var(--gray-700);
-  --color-text: #e8eaf0;
-  --color-text-muted: var(--gray-400);
-  --color-text-subtle: var(--gray-500);
-  --color-primary: var(--indigo-400);
-  --color-primary-strong: var(--indigo-300);
-  --color-primary-bg: var(--indigo-500);
-  --color-primary-bg-hover: var(--indigo-600);
+  --color-bg: #10191d;
+  --color-surface: #152126;
+  --color-surface-raised: #1b2a30;
+  --color-surface-sunken: #0c1317;
+  --color-border: #293b40;
+  --color-border-strong: #3b5156;
+  --color-text: #e7f0ed;
+  --color-text-muted: #a2b4b2;
+  --color-text-subtle: #788e8c;
+  --color-primary: var(--sea-400);
+  --color-primary-strong: var(--sea-300);
+  --color-primary-bg: var(--sea-700);
+  --color-primary-bg-hover: #10544e;
   --color-on-primary: var(--gray-0);
-  --color-primary-soft: rgba(108, 99, 255, 0.14);
-  --color-focus: var(--indigo-300);
+  --color-primary-soft: rgba(49, 185, 162, 0.14);
+  --color-focus: var(--sea-300);
   --color-success: var(--green-300);
   --color-success-soft: rgba(34, 160, 97, 0.16);
   --color-warning: var(--amber-300);
@@ -108,7 +108,7 @@
 /* ── 2b. Semantic — light ─────────────────────────────────────────────────── */
 [data-theme="light"] {
   color-scheme: light;
-  --color-bg: var(--gray-50);
+  --color-bg: #f1f6f4;
   --color-surface: var(--gray-0);
   --color-surface-raised: var(--gray-0);
   --color-surface-sunken: var(--gray-100);
@@ -117,13 +117,13 @@
   --color-text: #161922;
   --color-text-muted: var(--gray-600);
   --color-text-subtle: var(--gray-500);
-  --color-primary: var(--indigo-700);
-  --color-primary-strong: var(--indigo-700);
-  --color-primary-bg: var(--indigo-600);
-  --color-primary-bg-hover: var(--indigo-700);
+  --color-primary: var(--sea-700);
+  --color-primary-strong: var(--sea-700);
+  --color-primary-bg: var(--sea-700);
+  --color-primary-bg-hover: #10544e;
   --color-on-primary: var(--gray-0);
-  --color-primary-soft: rgba(87, 78, 230, 0.1);
-  --color-focus: var(--indigo-600);
+  --color-primary-soft: rgba(23, 103, 95, 0.1);
+  --color-focus: var(--sea-700);
   --color-success: var(--green-700);
   --color-success-soft: rgba(34, 160, 97, 0.12);
   --color-warning: var(--amber-700);
@@ -141,7 +141,7 @@
 @media (prefers-color-scheme: light) {
   [data-theme="auto"] {
     color-scheme: light;
-    --color-bg: var(--gray-50);
+    --color-bg: #f1f6f4;
     --color-surface: var(--gray-0);
     --color-surface-raised: var(--gray-0);
     --color-surface-sunken: var(--gray-100);
@@ -150,13 +150,13 @@
     --color-text: #161922;
     --color-text-muted: var(--gray-600);
     --color-text-subtle: var(--gray-500);
-    --color-primary: var(--indigo-700);
-    --color-primary-strong: var(--indigo-700);
-    --color-primary-bg: var(--indigo-600);
-    --color-primary-bg-hover: var(--indigo-700);
+    --color-primary: var(--sea-700);
+    --color-primary-strong: var(--sea-700);
+    --color-primary-bg: var(--sea-700);
+    --color-primary-bg-hover: #10544e;
     --color-on-primary: var(--gray-0);
-    --color-primary-soft: rgba(87, 78, 230, 0.1);
-    --color-focus: var(--indigo-600);
+    --color-primary-soft: rgba(23, 103, 95, 0.1);
+    --color-focus: var(--sea-700);
     --color-success: var(--green-700);
     --color-success-soft: rgba(34, 160, 97, 0.12);
     --color-warning: var(--amber-700);

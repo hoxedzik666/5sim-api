@@ -75,6 +75,12 @@ class Config:
     LOGIN_MAX_ATTEMPTS = 5  # per account
     LOGIN_IP_MAX_ATTEMPTS = _int("LOGIN_IP_MAX_ATTEMPTS", 30)  # per client IP (shared behind NAT/proxy)
     LOGIN_WINDOW_SEC = 300
+
+    # Delivery links (ADR-009). PUBLIC_BASE_URL is the public address buyers see, e.g. https://shop.example.com
+    PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+    DELIVERY_IP_MAX_REQUESTS = _int("DELIVERY_IP_MAX_REQUESTS", 60)  # per client IP per window, all /d/* requests
+    DELIVERY_TOKEN_MAX_REQUESTS = _int("DELIVERY_TOKEN_MAX_REQUESTS", 30)  # per link per window
+    DELIVERY_WINDOW_SEC = 300
     MFA_STAGE_MAX_AGE = 300
 
     SMTP_HOST = os.getenv("SMTP_HOST", "")

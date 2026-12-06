@@ -43,7 +43,9 @@ def overview_data() -> dict:
 @ui.route("/")
 @require("view")
 def overview():
-    return render_template("dashboard/overview.html", **overview_data())
+    from app.modules.delivery import delivery_overview
+
+    return render_template("dashboard/overview.html", **overview_data(), **delivery_overview())
 
 
 @api.route("/overview")

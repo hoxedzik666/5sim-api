@@ -13,7 +13,7 @@ from app.models import Job, Monitor, Schedule
 
 log = logging.getLogger(__name__)
 _LOCK_KEY = 5_317_001
-SYSTEM_JOBS = (("budget.evaluate", 3600), ("maintenance.prune", 86400))
+SYSTEM_JOBS = (("budget.evaluate", 3600), ("maintenance.prune", 86400), ("links.expire", 300), ("stock.purge", 3600))
 
 
 def next_run(schedule: Schedule, current: datetime) -> datetime | None:

@@ -1,4 +1,4 @@
-// Operations Hub — progressive enhancement only; every page works without JS.
+// Delivery Hub — progressive enhancement only; every page works without JS.
 (function () {
   "use strict";
 
@@ -45,11 +45,24 @@
   document.querySelectorAll("[data-copy]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       var target = document.querySelector(btn.getAttribute("data-copy"));
-      if (!target || !navigator.clipboard) return;
-      navigator.clipboard.writeText(target.textContent.trim()).then(function () {
+      if (!target) return;
+      var value = "value" in target ? target.value : target.textContent;
+      var status = document.getElementById("copy-status");
+      var announce = function (message) { if (status) status.textContent = message; };
+      if (!navigator.clipboard || !navigator.clipboard.writeText) {
+        if ("select" in target) target.select();
+        announce(btn.getAttribute("data-copy-error") || "Copy unavailable. Select and copy the text.");
+        return;
+      }
+      navigator.clipboard.writeText(value.trim()).then(function () {
         var label = btn.textContent;
-        btn.textContent = btn.getAttribute("data-copied") || "✓";
+        var copied = btn.getAttribute("data-copied") || "✓";
+        btn.textContent = copied;
+        announce(copied);
         window.setTimeout(function () { btn.textContent = label; }, 1500);
+      }).catch(function () {
+        if ("select" in target) target.select();
+        announce(btn.getAttribute("data-copy-error") || "Copy failed. Select and copy the text.");
       });
     });
   });
@@ -58,4 +71,16 @@
   document.querySelectorAll("select[data-autosubmit]").forEach(function (sel) {
     sel.addEventListener("change", function () { sel.form && sel.form.submit(); });
   });
+
+  // Product action form: show only the fields used by the selected action.
+  var actionKind = document.getElementById("f-kind");
+  if (actionKind) {
+    var syncActionFields = function () {
+      document.querySelectorAll("[data-action-field]").forEach(function (field) {
+        field.hidden = field.getAttribute("data-action-field") !== actionKind.value;
+      });
+    };
+    actionKind.addEventListener("change", syncActionFields);
+    syncActionFields();
+  }
 })();

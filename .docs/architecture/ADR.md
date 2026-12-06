@@ -1,10 +1,12 @@
-# Architecture Decision Records — Operations & Integrations Hub
+# Architecture Decision Records — Operations Hub / Delivery Hub
 
 Deciders: project owner (charli3vintage77). Date: 2026-12-06. All Accepted unless noted.
 
 ---
 
 ## ADR-001: Remove the account generator and transfer flow completely
+
+**Status:** Accepted, still in force under ADR-009 (the Delivery Hub does not bring it back).
 
 **Context.** The old panel bought virtual numbers (5SIM), registered Telegram accounts, stored
 StringSessions/2FA data and exposed a public transfer page. Plan §1/§3/§4 forbids these in the
@@ -52,9 +54,11 @@ timeouts. **Revisit** if workflows (chains) become necessary.
 **Decision.** Users with scrypt password hashes, roles admin/operator/viewer (permission map in
 code), mandatory TOTP (setup on first login, replay-protected), per-IP and per-account
 rate limiting that fails closed. The shared `PANEL_PASSWORD` only seeds the first `admin` user
-(forced password change) and is then unused. Secrets (`secret_refs`, MFA secrets) use Fernet with
-`APP_ENCRYPTION_KEY`; in development it may be derived from `FLASK_SECRET_KEY` with a warning,
-in production it is required. **Consequences.** Rotating `FLASK_SECRET_KEY` no longer breaks MFA
+(forced password change) and is then unused. Secrets (`secret_refs`, MFA secrets, stock payloads) use
+MultiFernet: `APP_ENCRYPTION_KEY` first, plus a key derived from `FLASK_SECRET_KEY` as a read
+fallback. Without `APP_ENCRYPTION_KEY` the app logs a warning and encrypts with the derived key
+(any environment); `flask security rotate-encryption` re-encrypts everything once the key is set.
+Production deployments must set it (documented requirement, not enforced at start-up). **Consequences.** Rotating `FLASK_SECRET_KEY` no longer breaks MFA
 once `APP_ENCRYPTION_KEY` is set; losing `APP_ENCRYPTION_KEY` makes stored secrets unrecoverable
 (re-enter them; reset MFA with `flask users reset-mfa`).
 
@@ -80,3 +84,52 @@ accessibility, no JS requirement and simple CSRF.
 `web`/`worker`/`scheduler` services) and `docker-compose.dev.yml` (ports bound to 127.0.0.1 for
 Hybrid mode). Quality gates in CI: ruff, mypy (gradual), pytest+coverage, pip-audit, bandit,
 gitleaks.
+
+## ADR-009: Delivery Hub — products, stock and one-time delivery links
+
+**Status:** Accepted (2026-12-06), scope limited as below. **Context.** Plan v2 turns the hub into a
+panel that hands out digital goods through a link generated in the panel: a PGP key + passphrase
+for the owner's own encrypted application files, and automatic actions (signed webhook, message from
+the owner's bot). **Decision.**
+
+- Tables `products` (`secret_bundle` | `action_only`; bundles `pool` or `shared`), `stock_items`
+  (Fernet-encrypted JSON payload), `delivery_links` (only the SHA-256 of a 32-byte token is stored)
+  and `product_actions`, migration `0003`.
+- Delivery happens only on `POST /d/<token>/claim` (link previews fetched with GET consume nothing).
+  The claim is a compare-and-set update; pool items are reserved with `FOR UPDATE SKIP LOCKED` when
+  the link is created, so a link never exists without stock.
+- The buyer proves the claim with a random cookie scoped to `/d/<token>` (hash stored in the link);
+  repeated views are limited by `max_views` and the expiry time.
+- Actions run as jobs (`delivery.action`, idempotency key per link and action, retries with backoff).
+  A failed action never undoes a delivery; it is visible in Jobs, the overview and the audit log.
+- `/d/*` pages: `no-store`, `no-referrer`, `noindex`, same CSP, per-IP and per-token rate limits
+  that fail closed, no links to the panel. Only `/d/` and `/static/` should be public at the proxy.
+- Delivered payloads are purged after `retention.delivered_secret_days` (default 14).
+- Old Operations Hub modules leave the navigation now and the code later (plan stage E).
+
+**Out of scope (not implemented):** the `telegram_account` product type, the 5SIM generator, Telegram
+login/session import, relaying login codes and handing accounts over (plan stage D, decisions D1 and
+D6). ADR-001 stays in force; Telegram's terms do not allow transferring accounts, and the panel does
+not provide that.
+
+**Consequences.** Losing `APP_ENCRYPTION_KEY` loses the stock: keep a copy of the key off the server,
+separate from database backups. A `shared` bundle leaks to everyone if one buyer leaks it; prefer a
+pool or one key per release.
+
+## ADR-010: Hardening after the December 2026 reviews
+
+**Decision.**
+- Outbound HTTP follows redirects manually: each hop is resolved and rejected if it is link-local
+  (cloud metadata), multicast, unspecified or reserved. Credentials go only to the original origin.
+  Private LAN targets stay allowed on purpose (the hub monitors the owner's own services).
+- Changing an integration's provider, URL or authentication requires entering the secret again, so a
+  stored secret can never be redirected to a new destination.
+- Job state changes are compare-and-set `UPDATE ... WHERE status IN (...)`, so a cancel cannot be
+  overwritten by a worker; the RQ queue and job ids are namespaced per database (`hub-<db>`).
+- Login limits: 5 attempts per account and `LOGIN_IP_MAX_ATTEMPTS` (default 30) per client IP in 5
+  minutes, because many users share one address behind NAT or a proxy.
+- Retry and "run now" enforce the job type's permission, like manual runs.
+
+**Accepted risk.** Sessions are signed cookies: logging out clears the cookie in that browser but a
+copied cookie stays valid until it expires (8 h). "Sign out everywhere" (session version bump)
+revokes all of a user's sessions; server-side session storage is the follow-up if this matters.

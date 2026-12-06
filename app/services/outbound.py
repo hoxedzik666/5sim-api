@@ -1,6 +1,8 @@
 """Outbound HTTP for integrations, monitors and notifications. Never logs URLs with secrets."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import ipaddress
 import smtplib
 import socket
@@ -149,6 +151,29 @@ def test_integration(integration: Integration) -> CheckResult:
         user, _, pwd = secret.partition(":")
         auth = (user, pwd)
     return http_check(url, headers=headers, auth=auth, secret=secret)
+
+
+@dataclass
+class WebhookResponse:
+    status_code: int
+    body: str
+
+
+def post_webhook(url: str, body: bytes, secret: str, *, delivery_id: str, timeout: int | None = None) -> WebhookResponse:
+    """POST a signed JSON event. Signature: HMAC-SHA256 over "<timestamp>.<body>" with the integration
+    secret, sent as `X-Hub-Signature: sha256=<hex>` with `X-Hub-Timestamp`. Redirects are not followed."""
+    timeout = timeout or current_app.config["OUTBOUND_TIMEOUT_SEC"]
+    _check_destination(url)
+    timestamp = str(int(time.time()))
+    signature = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    headers = {"Content-Type": "application/json", "X-Hub-Timestamp": timestamp,
+               "X-Hub-Signature": f"sha256={signature}", "X-Hub-Delivery": delivery_id}
+    resp = _session().post(url, data=body, headers=headers, timeout=timeout, allow_redirects=False, stream=True)
+    try:
+        text = resp.raw.read(8192, decode_content=True).decode("utf-8", "replace") if resp.raw else ""
+    finally:
+        resp.close()
+    return WebhookResponse(resp.status_code, text)
 
 
 def send_email(to: str, subject: str, body: str) -> None:

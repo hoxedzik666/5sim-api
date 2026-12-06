@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ item.label }}{% endblock %}
+{% block content %}
+{% call m.page_head(item.label, item.product.name, t('nav.stock'), url_for('ui.stock_list')) %}{% endcall %}
+<section class="panel"><div class="panel-head"><h2>{{ t('section.details') }}</h2><span>{{ badge(item.status) }}</span></div><div class="panel-body"><dl class="kv"><dt>{{ t('field.product') }}</dt><dd>{{ item.product.name }}</dd><dt>{{ t('field.label') }}</dt><dd>{{ item.label }}</dd><dt>{{ t('field.created_at') }}</dt><dd>{{ fmt_dt(item.created_at) }}</dd><dt>{{ t('stock.reserved_link') }}</dt><dd>{% if link %}<a href="{{ url_for('ui.link_detail', link_id=link.id) }}">#{{ link.id }}</a>{% else %}—{% endif %}</dd><dt>{{ t('stock.metadata') }}</dt><dd>{{ item.meta or {} }}</dd></dl></div></section>
+{% if revealed %}<section class="panel"><div class="panel-head"><h2>{{ t('stock.revealed_title') }}</h2></div><div class="panel-body"><p class="flash flash-warning">{{ t('stock.revealed_warning') }}</p><dl class="kv"><dt>{{ t('stock.password') }}</dt><dd><code>{{ revealed.get('password', '') }}</code></dd><dt>{{ t('stock.files_url') }}</dt><dd>{{ revealed.get('files_url', '') or '—' }}</dd></dl><label for="revealed-key">{{ t('stock.key_text') }}</label><pre class="json" id="revealed-key">{{ revealed.get('key_asc', '') }}</pre></div></section>{% endif %}
+<section class="panel"><div class="panel-body page-actions">
+{% if can('stock.reveal') and item.payload_enc %}{{ m.post_button(url_for('ui.stock_reveal', item_id=item.id), t('stock.reveal'), 'btn btn-danger', t('stock.confirm_reveal')) }}{% endif %}
+{% if can('stock.write') and item.status != 'delivered' %}<form method="post" action="{{ url_for('ui.stock_status', item_id=item.id) }}">{{ m.csrf() }}<label class="visually-hidden" for="stock-status">{{ t('field.status') }}</label><select class="input" id="stock-status" name="status">{% for value in ['available','disabled'] %}<option value="{{ value }}"{% if item.status == value %} selected{% endif %}>{{ t('stock.status.' ~ value) }}</option>{% endfor %}</select><button class="btn" type="submit">{{ t('action.save') }}</button></form>{% endif %}
+</div></section>
+{% endblock %}

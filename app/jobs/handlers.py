@@ -1,7 +1,9 @@
 """Job handlers. Each returns a small JSON-able dict (no secrets) or raises to trigger a retry."""
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import timedelta
@@ -17,11 +19,13 @@ from app.models import (
     Alert,
     AppSetting,
     Budget,
+    DeliveryLink,
     Integration,
     Job,
     Monitor,
     MonitorCheck,
     NotificationChannel,
+    ProductAction,
     UsageRecord,
 )
 from app.services import outbound
@@ -283,3 +287,97 @@ def backup_create(params: dict[str, Any], job: Job) -> dict[str, Any]:
     audit.record("backup.created", "backup", name, {"size": os.path.getsize(path)}, actor_label="system")
     db.session.commit()
     return {"file": name, "size": os.path.getsize(path)}
+
+
+# ── Delivery Hub (ADR-009) ───────────────────────────────────────────────────
+_PLACEHOLDER = re.compile(r"\{(product|delivery_id|note|claimed_at)\}")
+
+
+def _render_message(template: str, values: dict[str, str]) -> str:
+    """Only fixed placeholders are substituted (no str.format: no attribute access or padding tricks)."""
+    return _PLACEHOLDER.sub(lambda m: values.get(m.group(1), ""), template)[:4000]
+
+
+def _buyer_message(body: str) -> str | None:
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    message = data.get("buyer_message") if isinstance(data, dict) else None
+    return message.strip()[:2000] if isinstance(message, str) and message.strip() else None
+
+
+@handler("delivery.action", timeout=60, max_attempts=5)
+def delivery_action(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.services import delivery
+
+    link = db.session.get(DeliveryLink, params.get("link_id"))
+    action = db.session.get(ProductAction, params.get("action_id"))
+    if link is None or action is None:
+        raise PermanentJobError("not_found: link or action was deleted")
+    integration = action.integration
+    values = {"product": link.product.name, "delivery_id": str(link.id), "note": link.note,
+              "claimed_at": link.claimed_at.isoformat() if link.claimed_at else ""}
+    try:
+        secret = outbound.integration_secret(integration)
+        message: str | None = None
+        if action.kind == "webhook":
+            if integration.provider != "generic_rest" or not integration.base_url:
+                raise PermanentJobError("invalid_integration: a webhook needs a generic REST integration with a URL")
+            if not secret:
+                raise PermanentJobError("missing_secret: add a signing secret to this integration")
+            url = integration.base_url.rstrip("/") + str(action.config.get("path", ""))
+            body = json.dumps({"event": "delivery.claimed", "delivery_id": link.id, "action_id": action.id,
+                               "product": {"id": link.product_id, "name": link.product.name}, "note": link.note,
+                               "claimed_at": values["claimed_at"]}).encode()
+            try:
+                resp = outbound.post_webhook(url, body, secret, delivery_id=f"{link.id}:{action.id}")
+            except outbound.BlockedDestination as exc:
+                raise PermanentJobError(str(exc)) from None
+            if resp.status_code >= 400:
+                error = f"webhook returned HTTP {resp.status_code}"
+                if resp.status_code < 500 and resp.status_code not in (408, 429):
+                    raise PermanentJobError(error)
+                raise RuntimeError(error)
+            if not 200 <= resp.status_code < 300:
+                raise PermanentJobError(f"webhook returned HTTP {resp.status_code} (redirects are not followed)")
+            message = _buyer_message(resp.body)
+            result: dict[str, Any] = {"status_code": resp.status_code}
+        else:  # telegram_message
+            if integration.provider != "telegram_bot":
+                raise PermanentJobError("invalid_integration: choose a Telegram bot integration")
+            if not secret:
+                raise PermanentJobError("missing_secret: add the bot token to this integration")
+            text = _render_message(str(action.config.get("text", "")), values)
+            sent = outbound.telegram_call(secret, "sendMessage", {"chat_id": action.config.get("chat_id"), "text": text})
+            if not sent.ok:
+                raise RuntimeError(f"telegram: {sent.message}")
+            message = text
+            result = {"status_code": sent.status_code}
+        if action.show_result and message:
+            delivery.append_result(link.id, message)
+        audit.record("action.succeeded", "delivery_link", link.id, {"action_id": action.id, "kind": action.kind},
+                     actor_label="system")
+        db.session.commit()
+        return {**result, "shown_to_buyer": bool(action.show_result and message)}
+    except Exception as exc:
+        db.session.rollback()
+        audit.record("action.failed", "delivery_link", link.id,
+                     {"action_id": action.id, "kind": action.kind, "attempt": job.attempts,
+                      "error": type(exc).__name__}, actor_label="system")
+        db.session.commit()
+        raise
+
+
+@handler("links.expire", timeout=120, max_attempts=2)
+def links_expire(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.services import delivery
+
+    return {"expired": delivery.expire_due()}
+
+
+@handler("stock.purge", timeout=300, max_attempts=2)
+def stock_purge(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.services import delivery
+
+    return delivery.purge_delivered()

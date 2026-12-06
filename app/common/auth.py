@@ -26,11 +26,12 @@ _OPERATE = _READ | {
     "projects.write", "resources.write", "integrations.write", "integrations.test", "jobs.run",
     "jobs.cancel", "schedules.write", "monitors.write", "alerts.manage", "usage.write",
     "budgets.write", "runbooks.write", "bots.write", "audit.export", "export.config",
+    "products.write", "stock.write", "links.write",
 }
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "viewer": _READ,
     "operator": _OPERATE,
-    "admin": _OPERATE | {"users.manage", "settings.manage", "channels.write", "import.config"},
+    "admin": _OPERATE | {"users.manage", "settings.manage", "channels.write", "import.config", "stock.reveal"},
 }
 
 DUMMY_HASH = generate_password_hash("not-a-real-password-placeholder")

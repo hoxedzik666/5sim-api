@@ -1,6 +1,6 @@
 """Choice lists shared by forms, filters and validation."""
 from app.extensions import db
-from app.models import Integration, Project, Resource, User
+from app.models import Integration, Product, Project, Resource, User
 
 STATUSES = ("active", "paused", "deprecated", "archived")
 ENVIRONMENTS = ("production", "staging", "development", "test")
@@ -12,6 +12,11 @@ SEVERITIES = ("info", "warning", "critical")
 CHANNEL_KINDS = ("email", "telegram_bot")
 MONITOR_KINDS = ("http", "integration")
 BUDGET_SCOPES = ("global", "project", "integration")
+PRODUCT_KINDS = ("secret_bundle", "action_only")
+BUNDLE_MODES = ("pool", "shared")
+ACTION_KINDS = ("webhook", "telegram_message")
+STOCK_STATUSES = ("available", "reserved", "delivered", "disabled", "failed")
+LINK_STATUSES = ("active", "claimed", "delivered", "failed", "expired", "revoked")
 
 
 def enum(values, prefix: str):
@@ -38,5 +43,14 @@ def integrations(provider: str | None = None):
         q = db.select(Integration.id, Integration.name).order_by(Integration.name)
         if provider:
             q = q.where(Integration.provider == provider)
+        return [(r.id, r.name) for r in db.session.execute(q).all()]
+    return _list
+
+
+def products(kind: str | None = None):
+    def _list():
+        q = db.select(Product.id, Product.name).order_by(Product.name)
+        if kind:
+            q = q.where(Product.kind == kind)
         return [(r.id, r.name) for r in db.session.execute(q).all()]
     return _list

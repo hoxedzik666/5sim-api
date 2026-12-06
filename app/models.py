@@ -326,8 +326,100 @@ class AppSetting(Model):
     updated_at: Mapped[datetime] = _now_col()
 
 
+# ── Delivery Hub (ADR-009) ───────────────────────────────────────────────────
+class Product(TimestampMixin, Model):
+    __tablename__ = "products"
+    __table_args__ = (
+        CheckConstraint("kind IN ('secret_bundle', 'action_only')", name="ck_products_kind"),
+        CheckConstraint("bundle_mode IN ('pool', 'shared')", name="ck_products_bundle_mode"),
+    )
+    id: Mapped[int] = mapped_column(PK, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(20), default="secret_bundle")
+    bundle_mode: Mapped[str] = mapped_column(String(10), default="pool")
+    buyer_title: Mapped[str] = mapped_column(String(200), default="")
+    buyer_instructions: Mapped[str] = mapped_column(Text, default="")
+    default_ttl_h: Mapped[int] = mapped_column(Integer, default=72)
+    default_max_views: Mapped[int] = mapped_column(Integer, default=3)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class StockItem(TimestampMixin, Model):
+    __tablename__ = "stock_items"
+    __table_args__ = (
+        Index("ix_stock_product_status", "product_id", "status"),
+        CheckConstraint("status IN ('available', 'reserved', 'delivered', 'disabled', 'failed')",
+                        name="ck_stock_status"),
+    )
+    id: Mapped[int] = mapped_column(PK, primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="RESTRICT"))
+    label: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(15), default="available")
+    payload_enc: Mapped[str] = mapped_column(Text, default="")  # Fernet(JSON); empty once purged
+    meta: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    reserved_link_id: Mapped[int | None] = mapped_column(BigInteger)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    purge_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    product: Mapped[Product] = relationship()
+
+
+class DeliveryLink(TimestampMixin, Model):
+    __tablename__ = "delivery_links"
+    __table_args__ = (
+        Index("ix_links_status_expires", "status", "expires_at"),
+        CheckConstraint("status IN ('active', 'claimed', 'delivered', 'failed', 'expired', 'revoked')",
+                        name="ck_links_status"),
+    )
+    id: Mapped[int] = mapped_column(PK, primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="RESTRICT"))
+    stock_item_id: Mapped[int | None] = mapped_column(ForeignKey("stock_items.id", ondelete="SET NULL"))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    claim_hash: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str] = mapped_column(String(300), default="")
+    status: Mapped[str] = mapped_column(String(15), default="active")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    max_views: Mapped[int] = mapped_column(Integer, default=3)
+    views: Mapped[int] = mapped_column(Integer, default=0)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result_enc: Mapped[str] = mapped_column(Text, default="")  # Fernet(JSON list of action messages)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    product: Mapped[Product] = relationship()
+    stock_item: Mapped[StockItem | None] = relationship()
+
+
+class ProductAction(TimestampMixin, Model):
+    __tablename__ = "product_actions"
+    __table_args__ = (CheckConstraint("kind IN ('webhook', 'telegram_message')", name="ck_actions_kind"),)
+    id: Mapped[int] = mapped_column(PK, primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))
+    integration_id: Mapped[int] = mapped_column(ForeignKey("integrations.id", ondelete="RESTRICT"))
+    config: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    show_result: Mapped[bool] = mapped_column(Boolean, default=False)
+    product: Mapped[Product] = relationship()
+    integration: Mapped[Integration] = relationship()
+
+    # Form fields stored inside `config` (read-only views for the generic edit form).
+    @property
+    def path(self) -> str:
+        return str((self.config or {}).get("path", ""))
+
+    @property
+    def chat_id(self) -> str:
+        return str((self.config or {}).get("chat_id", ""))
+
+    @property
+    def text(self) -> str:
+        return str((self.config or {}).get("text", ""))
+
+
 __all__ = [
-    "Alert", "AppSetting", "AuditEvent", "Budget", "Integration", "Job", "Monitor", "MonitorCheck",
-    "NotificationChannel", "Project", "Resource", "Role", "Runbook", "Schedule", "SecretRef",
-    "UsageRecord", "User", "user_roles",
+    "Alert", "AppSetting", "AuditEvent", "Budget", "DeliveryLink", "Integration", "Job", "Monitor",
+    "MonitorCheck", "NotificationChannel", "Product", "ProductAction", "Project", "Resource", "Role",
+    "Runbook", "Schedule", "SecretRef", "StockItem", "UsageRecord", "User", "user_roles",
 ]
