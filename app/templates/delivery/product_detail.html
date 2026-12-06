@@ -1,57 +1,64 @@
 {% extends "crud/detail.html" %}
 {% import "_macros.html" as m %}
 {% block detail %}
-<section class="panel">
-  <div class="panel-head">
-    <h2>{{ t("section.details") }}</h2>
-    {{ badge("active" if obj.is_active else "disabled") }}
-  </div>
-  <div class="panel-body">
-    <dl class="kv">
-      <dt>{{ t("field.kind") }}</dt>
-      <dd>{{ t("productkind." ~ obj.kind) }}</dd>
-      <dt>{{ t("field.bundle_mode") }}</dt>
-      <dd>{{ t("bundlemode." ~ obj.bundle_mode) if obj.kind == "secret_bundle" else "—" }}</dd>
-      <dt>{{ t("field.buyer_title") }}</dt>
-      <dd>{{ obj.buyer_title or obj.name }}</dd>
-      <dt>{{ t("field.buyer_instructions") }}</dt>
-      <dd class="preserve-lines">{{ obj.buyer_instructions or "—" }}</dd>
-      <dt>{{ t("field.default_ttl_h") }}</dt>
-      <dd>{{ obj.default_ttl_h }} {{ t("unit.hours") }}</dd>
-      <dt>{{ t("field.default_max_views") }}</dt>
-      <dd>{{ obj.default_max_views }}</dd>
-    </dl>
-  </div>
-</section>
+{% set has_stock = obj.kind in ("secret_bundle", "telegram_account") %}
+<div{% if has_stock %} class="grid-3"{% endif %}>
+  <section class="panel" aria-labelledby="details-heading">
+    <div class="panel-head">
+      <h2 id="details-heading">{{ t("section.details") }}</h2>
+      {{ badge("active" if obj.is_active else "disabled") }}
+    </div>
+    <div class="panel-body">
+      <dl class="kv">
+        <dt>{{ t("field.kind") }}</dt>
+        <dd>{{ t("productkind." ~ obj.kind) }}</dd>
+        <dt>{{ t("field.bundle_mode") }}</dt>
+        <dd>{{ t("bundlemode." ~ obj.bundle_mode) if obj.kind == "secret_bundle" else "—" }}</dd>
+        <dt>{{ t("field.buyer_title") }}</dt>
+        <dd>{{ obj.buyer_title or obj.name }}</dd>
+        <dt>{{ t("field.buyer_instructions") }}</dt>
+        <dd class="preserve-lines">{{ obj.buyer_instructions or "—" }}</dd>
+        <dt>{{ t("field.default_ttl_h") }}</dt>
+        <dd class="mono-num">{{ obj.default_ttl_h }} {{ t("unit.hours") }}</dd>
+        <dt>{{ t("field.default_max_views") }}</dt>
+        <dd class="mono-num">{{ obj.default_max_views }}</dd>
+      </dl>
+    </div>
+  </section>
 
-{% if obj.kind == "secret_bundle" %}
-<section class="panel" aria-labelledby="stock-heading">
-  <div class="panel-head">
-    <h2 id="stock-heading">{{ t("nav.stock") }}</h2>
-    <span class="page-actions">
+  {% if has_stock %}
+  <section class="panel" aria-labelledby="stock-heading">
+    <div class="panel-head">
+      <h2 id="stock-heading">{{ t("nav.stock") }}</h2>
       <a class="btn btn-sm" href="{{ url_for('ui.stock_list', product_id=obj.id) }}">{{ t("action.view_all") }}</a>
-      {% if can("stock.write") %}
+    </div>
+    <div class="stats stats-flush" role="list">
+      <div class="stat{% if stock.available == 0 %} is-alert{% endif %}" role="listitem">
+        <div class="stat-label">{{ t("stock.status.available") }}</div>
+        <div class="stat-value">{{ stock.available }}</div>
+        {% if stock.available == 0 %}<div class="stat-note">{{ t("dashboard.out_of_stock") }}</div>{% endif %}
+      </div>
+      <div class="stat" role="listitem">
+        <div class="stat-label">{{ t("stock.status.reserved") }}</div>
+        <div class="stat-value">{{ stock.reserved }}</div>
+      </div>
+      <div class="stat" role="listitem">
+        <div class="stat-label">{{ t("stock.status.delivered") }}</div>
+        <div class="stat-value">{{ stock.delivered }}</div>
+      </div>
+    </div>
+    {% if can("stock.write") %}
+    <div class="panel-body">
+      {% if obj.kind == "secret_bundle" %}
       <a class="btn btn-sm" href="{{ url_for('ui.stock_new', product_id=obj.id) }}">{{ t("stock.add_item") }}</a>
+      {% else %}
+      <a class="btn btn-sm" href="{{ url_for('ui.telegram_hub') }}">{{ t("product.add_accounts") }}</a>
       {% endif %}
-    </span>
-  </div>
-  <div class="stats stats-flush" role="list">
-    <div class="stat{% if stock.available == 0 %} is-alert{% endif %}" role="listitem">
-      <div class="stat-label">{{ t("stock.status.available") }}</div>
-      <div class="stat-value">{{ stock.available }}</div>
-      {% if stock.available == 0 %}<div class="stat-note">{{ t("dashboard.out_of_stock") }}</div>{% endif %}
     </div>
-    <div class="stat" role="listitem">
-      <div class="stat-label">{{ t("stock.status.reserved") }}</div>
-      <div class="stat-value">{{ stock.reserved }}</div>
-    </div>
-    <div class="stat" role="listitem">
-      <div class="stat-label">{{ t("stock.status.delivered") }}</div>
-      <div class="stat-value">{{ stock.delivered }}</div>
-    </div>
-  </div>
-</section>
-{% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
+</div>
 
 <section class="panel" aria-labelledby="actions-heading">
   <div class="panel-head">
@@ -64,13 +71,14 @@
   <ul class="list">
     {% for action in actions %}
     <li>
-      <a href="{{ url_for('ui.actions_detail', obj_id=action.id) }}">{{ t("actionkind." ~ action.kind) }} · {{ action.integration.name }}</a>
+      <span><i class="bi {{ 'bi-chat-dots' if action.kind == 'telegram_message' else 'bi-braces' }}" aria-hidden="true"></i>
+        <a href="{{ url_for('ui.actions_detail', obj_id=action.id) }}">{{ t("actionkind." ~ action.kind) }} · {{ action.integration.name }}</a></span>
       {{ badge("active" if action.enabled else "disabled") }}
     </li>
     {% endfor %}
   </ul>
   {% else %}
-  <div class="panel-body">{{ m.empty(t("product.no_actions"), t("product.no_actions_text")) }}</div>
+  {{ m.empty(t("product.no_actions"), t("product.no_actions_text"), url_for('ui.actions_new', product_id=obj.id) if can("products.write") else None, t("product.add_action"), icon="bi-lightning-charge") }}
   {% endif %}
 </section>
 
@@ -78,11 +86,11 @@
   <div class="panel-head">
     <h2 id="links-heading">{{ t("nav.links") }}</h2>
     {% if can("links.write") and obj.is_active %}
-    <a class="btn btn-sm" href="{{ url_for('ui.links_new', product_id=obj.id) }}">{{ t("links.create") }}</a>
+    <a class="btn btn-sm btn-action" href="{{ url_for('ui.links_new', product_id=obj.id) }}">{{ t("links.create") }}</a>
     {% endif %}
   </div>
   {% if links %}
-  <div class="table-wrap">
+  {% call m.table_wrap(t("nav.links")) %}
     <table class="data">
       <thead>
         <tr>
@@ -95,17 +103,15 @@
         {% for link in links %}
         <tr>
           <td><a href="{{ url_for('ui.link_detail', link_id=link.id) }}">{{ link.note or ("#" ~ link.id) }}</a></td>
-          <td>{{ badge(link.status) }}</td>
+          <td>{{ badge(link.status, "linkstatus") }}</td>
           <td>{{ fmt_dt(link.created_at) }}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
-  </div>
+  {% endcall %}
   {% else %}
-  <div class="panel-body">
-    {{ m.empty(t("links.empty"), t("links.empty_text"), url_for('ui.links_new', product_id=obj.id) if can("links.write") and obj.is_active else None, t("links.create")) }}
-  </div>
+  {{ m.empty(t("links.empty"), t("links.empty_text"), url_for('ui.links_new', product_id=obj.id) if can("links.write") and obj.is_active else None, t("links.create"), icon="bi-link-45deg") }}
   {% endif %}
 </section>
 {% endblock %}

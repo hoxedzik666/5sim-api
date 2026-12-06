@@ -43,6 +43,7 @@
         {% elif key == "interval_s" %}{{ fmt_interval(value) }}
         {% elif key.endswith("_at") %}<time datetime="{{ value }}">{{ value[:16] | replace("T", " ") }} UTC</time>
         {% elif value is iterable and value is not string %}{% for v in value %}<span class="tag">{{ v }}</span>{% endfor %}
+        {% elif value is number %}<span class="mono-num">{{ value }}</span>
         {% else %}{{ value }}{% endif %}
       </dd>
     {% endfor %}

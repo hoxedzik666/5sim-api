@@ -85,15 +85,16 @@
   --color-surface-sunken: rgba(255, 255, 255, 0.05);
   --color-border: rgba(255, 255, 255, 0.08);
   --color-border-strong: rgba(255, 255, 255, 0.14);
+  --color-field-border: rgba(255, 255, 255, 0.34);
   --color-text: #e8eaf0;
   --color-text-muted: #9ca3af;
-  --color-text-subtle: #6b7280;
+  --color-text-subtle: #8a92a2;
   --color-primary: var(--accent-400);
   --color-primary-strong: var(--accent-300);
   --color-accent: var(--accent-500);
   --color-accent-2: var(--accent-400);
-  --color-primary-bg: var(--accent-500);
-  --color-primary-bg-hover: #5a52e0;
+  --color-primary-bg: #5f56ee;
+  --color-primary-bg-hover: #4f47d6;
   --color-on-primary: #ffffff;
   --color-primary-soft: rgba(108, 99, 255, 0.14);
   --accent-glow: rgba(108, 99, 255, 0.35);
@@ -128,30 +129,31 @@
   --color-surface-sunken: #f1f2f8;
   --color-border: #e6e8f1;
   --color-border-strong: #d3d7e4;
+  --color-field-border: #80889f;
   --color-text: #1a1c2e;
   --color-text-muted: #5b6172;
-  --color-text-subtle: #8b90a2;
+  --color-text-subtle: #646a7d;
   --color-primary: #5a52e0;
   --color-primary-strong: #4b43c9;
   --color-accent: var(--accent-500);
   --color-accent-2: var(--accent-400);
-  --color-primary-bg: var(--accent-500);
-  --color-primary-bg-hover: #5a52e0;
+  --color-primary-bg: #5f56ee;
+  --color-primary-bg-hover: #4f47d6;
   --color-on-primary: #ffffff;
   --color-primary-soft: rgba(108, 99, 255, 0.1);
   --accent-glow: rgba(108, 99, 255, 0.25);
   --color-focus: var(--accent-500);
-  --color-success: #15976a;
+  --color-success: #0a7650;
   --color-success-soft: rgba(52, 211, 153, 0.14);
   --color-success-border: rgba(21, 151, 106, 0.3);
-  --color-warning: #a66a00;
+  --color-warning: #855300;
   --color-warning-soft: rgba(251, 191, 36, 0.16);
   --color-warning-border: rgba(166, 106, 0, 0.3);
-  --color-danger: #d33a3a;
+  --color-danger: #b02828;
   --color-danger-soft: rgba(248, 113, 113, 0.14);
   --color-danger-border: rgba(211, 58, 58, 0.3);
   --color-danger-bg: #d33a3a;
-  --color-info: #2d6fd6;
+  --color-info: #1d57b5;
   --color-info-soft: rgba(96, 165, 250, 0.14);
   --color-info-border: rgba(45, 111, 214, 0.3);
   --color-neutral-soft: rgba(26, 28, 46, 0.05);
@@ -171,30 +173,31 @@
     --color-surface-sunken: #f1f2f8;
     --color-border: #e6e8f1;
     --color-border-strong: #d3d7e4;
+  --color-field-border: #80889f;
     --color-text: #1a1c2e;
     --color-text-muted: #5b6172;
-    --color-text-subtle: #8b90a2;
+    --color-text-subtle: #646a7d;
     --color-primary: #5a52e0;
     --color-primary-strong: #4b43c9;
     --color-accent: var(--accent-500);
     --color-accent-2: var(--accent-400);
-    --color-primary-bg: var(--accent-500);
-    --color-primary-bg-hover: #5a52e0;
+    --color-primary-bg: #5f56ee;
+    --color-primary-bg-hover: #4f47d6;
     --color-on-primary: #ffffff;
     --color-primary-soft: rgba(108, 99, 255, 0.1);
     --accent-glow: rgba(108, 99, 255, 0.25);
     --color-focus: var(--accent-500);
-    --color-success: #15976a;
+    --color-success: #0a7650;
     --color-success-soft: rgba(52, 211, 153, 0.14);
     --color-success-border: rgba(21, 151, 106, 0.3);
-    --color-warning: #a66a00;
+    --color-warning: #855300;
     --color-warning-soft: rgba(251, 191, 36, 0.16);
     --color-warning-border: rgba(166, 106, 0, 0.3);
-    --color-danger: #d33a3a;
+    --color-danger: #b02828;
     --color-danger-soft: rgba(248, 113, 113, 0.14);
     --color-danger-border: rgba(211, 58, 58, 0.3);
     --color-danger-bg: #d33a3a;
-    --color-info: #2d6fd6;
+    --color-info: #1d57b5;
     --color-info-soft: rgba(96, 165, 250, 0.14);
     --color-info-border: rgba(45, 111, 214, 0.3);
     --color-neutral-soft: rgba(26, 28, 46, 0.05);
@@ -207,8 +210,12 @@
 /* ── 3. Component ─────────────────────────────────────────────────────────── */
 :root {
   --shell-header-height: 4rem;
+  --shell-subnav-height: 2.875rem;
+  /* Anchors, focus and skip-links land below the sticky header (+ sub-nav) instead of behind it. */
+  --shell-scroll-offset: calc(var(--shell-header-height) + var(--shell-subnav-height) + var(--space-4));
+  --touch-target: 2.75rem;
   --content-max: 72rem;
-  --accent-gradient: linear-gradient(135deg, var(--accent-500), var(--accent-400));
+  --accent-gradient: linear-gradient(135deg, var(--color-primary-bg), var(--color-primary-bg-hover));
   --logo-gradient: linear-gradient(135deg, var(--accent-500), var(--accent-300));
   --nav-item-color: var(--color-text-muted);
   --nav-item-active-bg: var(--color-primary-soft);
@@ -225,7 +232,7 @@
 
   --input-height: 2.375rem;
   --input-bg: var(--color-surface-sunken);
-  --input-border: var(--color-border-strong);
+  --input-border: var(--color-field-border);
   --input-border-focus: var(--color-focus);
   --input-radius: var(--radius-md);
 
@@ -245,6 +252,7 @@
   --layout-public-card: 38rem;
   --layout-public-card-wide: 46rem;
   --layout-copy-row: 54rem;
+  --layout-auth-card: 26rem;
   --public-card-padding: clamp(var(--space-5), 6vw, var(--space-10));
   --public-title-size: clamp(1.6rem, 5vw, 2.3rem);
 

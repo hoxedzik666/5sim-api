@@ -14,6 +14,9 @@ def test_csrf_token_required_for_forms_and_api(app, admin):
 def test_cross_origin_post_is_rejected(app, admin):
     resp = admin.post("/api/v1/projects", json={"name": "X", "slug": "xx"}, headers={"Origin": "https://evil.example"})
     assert resp.status_code == 403
+    # Its own code, distinct from RBAC's "forbidden" (test_rbac_viewer_is_read_only): this is
+    # a missing/mismatched Origin/Referer, not a permission problem.
+    assert resp.get_json()["error"]["code"] == "origin_required"
     login_client = app.test_client()
     token = csrf_token(login_client)
     resp = login_client.post("/login", data={"email": "a@b.c", "password": "x", "csrf_token": token},

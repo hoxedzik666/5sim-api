@@ -17,12 +17,18 @@
 </div>
 {% endmacro %}
 
-{% macro empty(title, text=None, action_url=None, action_label=None) %}
+{% macro empty(title, text=None, action_url=None, action_label=None, icon=None) %}
 <div class="empty">
+  {% if icon %}<i class="bi {{ icon }} empty-icon" aria-hidden="true"></i>{% endif %}
   <h3>{{ title }}</h3>
   {% if text %}<p>{{ text }}</p>{% endif %}
   {% if action_url %}<a class="btn btn-primary" href="{{ action_url }}">{{ action_label }}</a>{% endif %}
 </div>
+{% endmacro %}
+
+{#- Horizontal scroll stays inside the card; keyboard users can focus the region and scroll it. -#}
+{% macro table_wrap(label) %}
+<div class="table-wrap" tabindex="0" role="region" aria-label="{{ label }}">{{ caller() }}</div>
 {% endmacro %}
 
 {% macro pagination(page, total, page_size=50) %}
@@ -39,42 +45,110 @@
 {% endif %}
 {% endmacro %}
 
-{% macro form_error(errors) %}
-{% if errors and errors.get("_form") %}<div class="flash flash-error" role="alert">{{ field_error(errors.get("_form")) }}</div>
-{% elif errors %}<div class="flash flash-error" role="alert">{{ t("flash.validation_failed") }}</div>{% endif %}
+{#- Error text for a code from the server: a translated "error.<code>" when there is one, else the
+    message the view supplied (autoescaped). -#}
+{% macro error_text(code) %}{{ t_or("error." ~ code, code) }}{% endmacro %}
+
+{#- Focusable summary shown after a failed submit. Every item links to its field (id f-<name>);
+    `labels` maps field names to visible labels, unknown names fall back to the field.* catalogue. -#}
+{% macro form_error(errors, labels=None) %}
+{% if errors %}
+{% set named = errors.items() | rejectattr(0, "in", ("_form", "form")) | list %}
+<div class="error-summary" role="alert" tabindex="-1" autofocus data-error-summary aria-labelledby="error-summary-title">
+  <h2 id="error-summary-title"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i> {{ t("form.error_summary_title") }}</h2>
+  <ul>
+    {% if errors.get("_form") %}<li>{{ error_text(errors.get("_form")) }}</li>{% endif %}
+    {% if errors.get("form") %}<li>{{ error_text(errors.get("form")) }}</li>{% endif %}
+    {% for name, code in named %}
+    {% set label = (labels.get(name) if labels else None) or t_or("field." ~ name, name) %}
+    <li><a href="#f-{{ name }}" data-error-link>{{ label }}</a>: {{ error_text(code) }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
 {% endmacro %}
 
-{% macro field(name, label, value="", errors={}, type="text", help=None, required=False, autocomplete=None, attrs="") %}
+{#- Opt a <form> into light client-side checks (app.js): blur validation for required / number /
+    http-url / email fields. The server still validates everything. -#}
+{% macro validate_attrs() %}data-validate-form data-msg-required="{{ t('error.required') }}" data-msg-number="{{ t('error.invalid_number') }}" data-msg-url="{{ t('error.invalid_url') }}" data-msg-email="{{ t('error.invalid_email') }}" data-msg-too_small="{{ t('error.too_small') }}" data-msg-too_large="{{ t('error.too_large') }}"{% endmacro %}
+
+{#- Legend for the required marker, once per form. -#}
+{% macro required_note() %}
+<p class="form-note"><span class="req" aria-hidden="true">*</span> {{ t("form.required_note") }}</p>
+{% endmacro %}
+
+{% macro required_mark() %}<span class="req" aria-hidden="true">*</span><span class="visually-hidden"> ({{ t("form.required") }})</span>{% endmacro %}
+
+{#- Group heading inside a form. -#}
+{% macro section(title) %}
+<h2 class="section-label">{{ title }}</h2>
+{% endmacro %}
+
+{#- Collapsed technical options. `open` is decided by the caller (error or non-default value);
+    the content stays in the DOM, so every field is always submitted. -#}
+{% macro advanced(open=False, summary=None, hint=None) %}
+<details class="advanced" data-advanced{% if open %} open{% endif %}>
+  <summary><i class="bi bi-sliders" aria-hidden="true"></i><span class="advanced-title">{{ summary or t("form.advanced") }}</span>{% if hint %}<span class="advanced-hint">{{ hint }}</span>{% endif %}</summary>
+  <div class="advanced-body">{{ caller() }}</div>
+</details>
+{% endmacro %}
+
+{% macro form_actions(label, cancel_url=None, cancel_label=None) %}
+<div class="form-actions">
+  <button type="submit" class="btn btn-primary">{{ label }}</button>
+  {% if cancel_url %}<a class="btn" href="{{ cancel_url }}">{{ cancel_label or t("action.cancel") }}</a>{% endif %}
+</div>
+{% endmacro %}
+
+{#- Show/hide button for a password input. Hidden until app.js runs (the field still works without it). -#}
+{% macro password_toggle(target) %}
+<button class="input-toggle" type="button" hidden data-requires-js data-password-toggle aria-controls="{{ target }}" aria-pressed="false"
+        data-label-show="{{ t('action.show') }}" data-label-hide="{{ t('action.hide') }}">{{ t("action.show") }}</button>
+{% endmacro %}
+
+{#- Text-like field. `validate` opts into light client-side checks on blur (required is implied by
+    `required`): "number", "http-url" or "email". The server stays the authority. -#}
+{% macro field(name, label, value="", errors={}, type="text", help=None, required=False, autocomplete=None, attrs="", validate=None) %}
 {% set err = errors.get(name) if errors else None %}
-<div class="field{% if err %} has-error{% endif %}">
-  <label for="f-{{ name }}">{{ label }}{% if required %} <span aria-hidden="true">*</span>{% endif %}</label>
+{% set describedby = (("h-" ~ name) if help else "") ~ " " ~ (("e-" ~ name) if err else "") %}
+<div class="field{% if err %} has-error{% endif %}" data-field="{{ name }}">
+  <label for="f-{{ name }}">{{ label }}{% if required %} {{ required_mark() }}{% endif %}</label>
   {% if type == "textarea" %}
-  <textarea class="input" id="f-{{ name }}" name="{{ name }}"{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if err %} aria-invalid="true" aria-describedby="e-{{ name }}"{% elif help %} aria-describedby="h-{{ name }}"{% endif %} {{ attrs | safe }}>{{ value if value is not none else "" }}</textarea>
+  <textarea class="input" id="f-{{ name }}" name="{{ name }}"{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if err %} aria-invalid="true"{% endif %}{% if describedby | trim %} aria-describedby="{{ describedby | trim }}"{% endif %}{% if validate %} data-validate="{{ validate }}"{% endif %} {{ attrs | safe }}>{{ value if value is not none else "" }}</textarea>
+  {% elif type == "password" %}
+  <div class="input-wrap">
+    <input class="input has-toggle" id="f-{{ name }}" name="{{ name }}" type="password"{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %} autocapitalize="off" spellcheck="false"{% if err %} aria-invalid="true"{% endif %}{% if describedby | trim %} aria-describedby="{{ describedby | trim }}"{% endif %}{% if validate %} data-validate="{{ validate }}"{% endif %} {{ attrs | safe }}>
+    {{ password_toggle("f-" ~ name) }}
+  </div>
   {% else %}
-  <input class="input" id="f-{{ name }}" name="{{ name }}" type="{{ type }}"{% if type != "password" %} value="{{ value if value is not none else '' }}"{% endif %}{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if err %} aria-invalid="true" aria-describedby="e-{{ name }}"{% elif help %} aria-describedby="h-{{ name }}"{% endif %} {{ attrs | safe }}>
+  <input class="input" id="f-{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ value if value is not none else '' }}"{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if err %} aria-invalid="true"{% endif %}{% if describedby | trim %} aria-describedby="{{ describedby | trim }}"{% endif %}{% if validate %} data-validate="{{ validate }}"{% endif %} {{ attrs | safe }}>
   {% endif %}
   {% if help %}<div class="help" id="h-{{ name }}">{{ help }}</div>{% endif %}
-  {% if err %}<div class="error" id="e-{{ name }}">{{ field_error(err) }}</div>{% endif %}
+  {% if err %}<div class="error" id="e-{{ name }}">{{ error_text(err) }}</div>{% endif %}
 </div>
 {% endmacro %}
 
 {% macro select(name, label, options, value=None, errors={}, help=None, translate=False, blank=True, required=False) %}
 {% set err = errors.get(name) if errors else None %}
-<div class="field{% if err %} has-error{% endif %}">
-  <label for="f-{{ name }}">{{ label }}{% if required %} <span aria-hidden="true">*</span>{% endif %}</label>
-  <select class="input" id="f-{{ name }}" name="{{ name }}"{% if err %} aria-invalid="true" aria-describedby="e-{{ name }}"{% elif help %} aria-describedby="h-{{ name }}"{% endif %}>
+{% set describedby = (("h-" ~ name) if help else "") ~ " " ~ (("e-" ~ name) if err else "") %}
+<div class="field{% if err %} has-error{% endif %}" data-field="{{ name }}">
+  <label for="f-{{ name }}">{{ label }}{% if required %} {{ required_mark() }}{% endif %}</label>
+  <select class="input" id="f-{{ name }}" name="{{ name }}"{% if required %} required{% endif %}{% if err %} aria-invalid="true"{% endif %}{% if describedby | trim %} aria-describedby="{{ describedby | trim }}"{% endif %}>
     {% if blank %}<option value="">—</option>{% endif %}
     {% for opt_value, opt_label in options %}
     <option value="{{ opt_value }}"{% if value is not none and opt_value | string == value | string %} selected{% endif %}>{{ t(opt_label) if translate else opt_label }}</option>
     {% endfor %}
   </select>
   {% if help %}<div class="help" id="h-{{ name }}">{{ help }}</div>{% endif %}
-  {% if err %}<div class="error" id="e-{{ name }}">{{ field_error(err) }}</div>{% endif %}
+  {% if err %}<div class="error" id="e-{{ name }}">{{ error_text(err) }}</div>{% endif %}
 </div>
 {% endmacro %}
 
-{% macro checkbox(name, label, checked=False) %}
-<div class="field"><label class="check"><input type="checkbox" name="{{ name }}" value="1"{% if checked %} checked{% endif %}> {{ label }}</label></div>
+{% macro checkbox(name, label, checked=False, help=None) %}
+<div class="field" data-field="{{ name }}">
+  <label class="check" for="f-{{ name }}"><input type="checkbox" id="f-{{ name }}" name="{{ name }}" value="1"{% if checked %} checked{% endif %}{% if help %} aria-describedby="h-{{ name }}"{% endif %}> <span>{{ label }}</span></label>
+  {% if help %}<div class="help help-check" id="h-{{ name }}">{{ help }}</div>{% endif %}
+</div>
 {% endmacro %}
 
 {% macro kv(rows) %}

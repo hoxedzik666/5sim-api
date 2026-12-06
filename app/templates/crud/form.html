@@ -1,46 +1,108 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
+{% import "crud/_form_layout.html" as lay %}
 {% set title = t("entity." ~ spec.name ~ ".edit") if obj else t("entity." ~ spec.name ~ ".new") %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 {% call m.page_head(title, None, t("entity." ~ spec.name ~ ".plural"), url_for('ui.' ~ spec.name ~ '_list')) %}{% endcall %}
-<div class="panel"><div class="panel-body">
-<form method="post" class="form" novalidate>
-  {{ m.csrf() }}
-  {{ m.form_error(errors) }}
-  {% for f in spec.form %}
-    {% if spec.name == "actions" and f.name in ("path", "chat_id", "text") %}<div data-action-field="{{ 'telegram_message' if f.name in ('chat_id', 'text') else 'webhook' }}">{% endif %}
-    {% set label = t("field." ~ f.name) %}
-    {% set help = t("help." ~ spec.name ~ "." ~ f.name) if f.help else None %}
-    {% set required = spec.schema[f.name].required if f.name in spec.schema else False %}
-    {% set value = values.get(f.name) if values else None %}
-    {% if f.widget == "select" %}
-      {{ m.select(f.name, label, f.options(), value, errors, help, f.translate_options, blank=not required, required=required) }}
-    {% elif f.widget == "checkbox" %}
-      {# New record: default on unless the user unchecked it in a submitted form (query-string prefills keep the default). #}
-      {{ m.checkbox(f.name, label, value if obj or request.method == "POST" else (values.get(f.name, True) if values else True)) }}
-    {% elif f.widget == "textarea" %}
-      {{ m.field(f.name, label, value, errors, "textarea", help, required) }}
-    {% elif f.widget == "tags" %}
-      {{ m.field(f.name, label, value | join(", ") if value is iterable and value is not string else value, errors, "text", help, required) }}
-    {% elif f.widget == "password" %}
-      {% if obj and obj.secret %}
-        {% set help = t("help.secret_keep", hint=obj.secret.hint) %}
-      {% endif %}
-      {{ m.field(f.name, label, "", errors, "password", help, required and not obj, "new-password") }}
-    {% elif f.widget == "datetime" %}
-      {{ m.field(f.name, label, iso(value)[:16] if value is not none and value is not string else value, errors, "datetime-local", help, required) }}
-    {% elif f.widget == "number" %}
-      {{ m.field(f.name, label, value, errors, "text", help, required, attrs='inputmode="decimal"') }}
-    {% else %}
-      {{ m.field(f.name, label, value, errors, "url" if f.widget == "url" else "text", help, required) }}
+
+{% set layout = lay.LAYOUT.get(spec.name) %}
+{#- Visible labels, used by the error summary to name each failing field. -#}
+{% set labels = {} %}
+{% for f in spec.form %}{% set _ = labels.update({f.name: t("field." ~ f.name)}) %}{% endfor %}
+
+{#- One field, by widget. Defaults come from the spec's schema (a new record starts with the value the
+    server would apply anyway); a help line comes from help.<spec>.<field> when there is one. -#}
+{% macro render_field(f, sw=None) %}
+  {% set label = labels[f.name] %}
+  {% set sch = spec.schema.get(f.name) %}
+  {% set help = t("help." ~ spec.name ~ "." ~ f.name) if f.help else t_or("help." ~ spec.name ~ "." ~ f.name, "") %}
+  {% set required = sch.required if sch is not none else False %}
+  {% set raw = values.get(f.name) if values else None %}
+  {% set value = raw if (raw is not none or obj or request.method == "POST") else (sch.default if sch is not none else None) %}
+  {% set action_part = 'telegram_message' if f.name in ('chat_id', 'text') else 'webhook' %}
+  {% if sw %}<div data-show-when="{{ sw[0] }}" data-show-values="{{ sw[1] }}">{% endif %}
+  {% if spec.name == "actions" and f.name in ("path", "chat_id", "text") %}<div data-action-field="{{ action_part }}">{% endif %}
+  {% if f.widget == "select" %}
+    {{ m.select(f.name, label, f.options(), value, errors, help, f.translate_options, blank=not required, required=required) }}
+  {% elif f.widget == "checkbox" %}
+    {# New record: the schema default (on when the schema says nothing) unless a submitted form unchecked it. #}
+    {% set dflt = sch.default if sch is not none and sch.default is not none else True %}
+    {{ m.checkbox(f.name, label, value if obj or request.method == "POST" else (values.get(f.name, dflt) if values else dflt), help) }}
+  {% elif f.widget == "textarea" %}
+    {{ m.field(f.name, label, value, errors, "textarea", help, required) }}
+  {% elif f.widget == "tags" %}
+    {{ m.field(f.name, label, value | join(", ") if value is iterable and value is not string else value, errors, "text", help, required, attrs='autocapitalize="off" spellcheck="false"') }}
+  {% elif f.widget == "password" %}
+    {% if obj and obj.secret %}
+      {% set help = t("help.secret_keep", hint=obj.secret.hint) %}
     {% endif %}
-    {% if spec.name == "actions" and f.name in ("path", "chat_id", "text") %}</div>{% endif %}
-  {% endfor %}
-  <div class="form-actions">
-    <button type="submit" class="btn btn-primary">{{ t("action.save") }}</button>
-    <a class="btn btn-ghost" href="{{ url_for('ui.' ~ spec.name ~ '_detail', obj_id=obj.id) if obj else url_for('ui.' ~ spec.name ~ '_list') }}">{{ t("action.cancel") }}</a>
-  </div>
+    {{ m.field(f.name, label, "", errors, "password", help, required and not obj, "new-password") }}
+  {% elif f.widget == "datetime" %}
+    {{ m.field(f.name, label, iso(value)[:16] if value is not none and value is not string else value, errors, "datetime-local", help, required) }}
+  {% elif f.widget == "number" %}
+    {{ m.field(f.name, label, value, errors, "text", help, required, attrs='inputmode="decimal"', validate="number") }}
+  {% elif f.widget == "url" %}
+    {{ m.field(f.name, label, value, errors, "url", help, required, attrs='autocapitalize="off" spellcheck="false"', validate="http-url") }}
+  {% else %}
+    {{ m.field(f.name, label, value, errors, "text", help, required) }}
+  {% endif %}
+  {% if spec.name == "actions" and f.name in ("path", "chat_id", "text") %}</div>{% endif %}
+  {% if sw %}</div>{% endif %}
+{% endmacro %}
+
+{#- Names the layout does not place still render (first section), so nothing disappears. -#}
+{% set placed = namespace(names=[]) %}
+{% if layout %}
+  {% for sec in layout.sections %}{% set placed.names = placed.names + sec[1] %}{% endfor %}
+  {% if layout.advanced %}{% set placed.names = placed.names + layout.advanced.fields %}{% endif %}
+{% endif %}
+{% set show_when = (layout.show_when if layout else none) or {} %}
+
+<div class="panel"><div class="panel-body">
+<form method="post" class="form" {{ m.validate_attrs() }}>
+  {{ m.csrf() }}
+  {{ m.form_error(errors, labels) }}
+  {{ m.required_note() }}
+  {% if layout %}
+    {% for sec in layout.sections %}
+    {% set first_section = loop.first %}
+    {{ m.section(t(sec[0])) }}
+    <div{% if sec[2] %} class="fields-grid"{% endif %}>
+      {% for n in sec[1] %}{% for f in spec.form if f.name == n %}{{ render_field(f, show_when.get(f.name)) }}{% endfor %}{% endfor %}
+      {% if first_section %}{% for f in spec.form if f.name not in placed.names %}{{ render_field(f) }}{% endfor %}{% endif %}
+    </div>
+    {% endfor %}
+    {% if layout.advanced %}
+      {% set adv = layout.advanced %}
+      {% set adv_open = namespace(value=false) %}
+      {% for n in adv.fields %}{% for f in spec.form if f.name == n %}
+        {% set sch = spec.schema.get(f.name) %}
+        {% set cur = values.get(f.name) if values else None %}
+        {% set dflt = sch.default if sch is not none and sch.default is not none else "" %}
+        {% if errors and errors.get(f.name) %}{% set adv_open.value = true %}
+        {% elif f.widget != "checkbox" and cur is not none and (cur | string | trim) != (dflt | string | trim) %}{% set adv_open.value = true %}{% endif %}
+      {% endfor %}{% endfor %}
+      {% call m.advanced(adv_open.value, t(adv.title), t(adv.hint)) %}
+        <div{% if adv.grid %} class="fields-grid"{% endif %}>
+          {% for n in adv.fields %}{% for f in spec.form if f.name == n %}{{ render_field(f, show_when.get(f.name)) }}{% endfor %}{% endfor %}
+        </div>
+      {% endcall %}
+    {% endif %}
+  {% else %}
+    {% for f in spec.form %}{{ render_field(f) }}{% endfor %}
+  {% endif %}
+  {{ m.form_actions(t("action.save"), url_for('ui.' ~ spec.name ~ '_detail', obj_id=obj.id) if obj else url_for('ui.' ~ spec.name ~ '_list')) }}
 </form>
 </div></div>
+
+{% if obj and spec.allow_delete and can(spec.write_perm) %}
+<section class="danger-zone" aria-labelledby="danger-title">
+  <div>
+    <h2 id="danger-title">{{ t("form.danger_title") }}</h2>
+    <p>{{ t("form.danger_text") }}</p>
+  </div>
+  {{ m.post_button(url_for('ui.' ~ spec.name ~ '_delete', obj_id=obj.id), t("action.delete"), "btn btn-danger", t("confirm.delete")) }}
+</section>
+{% endif %}
 {% endblock %}

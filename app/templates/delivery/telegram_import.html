@@ -3,34 +3,68 @@
 {% block title %}{{ t("telegram.import_title") }}{% endblock %}
 {% block content %}
 {% call m.page_head(t("telegram.import_title"), t("telegram.import_lead"), t("nav.telegram"), url_for('ui.telegram_hub')) %}{% endcall %}
+{% set labels = {"product_id": t("field.product"), "phone": t("telegram.phone_label"), "session_string": t("telegram.session_label"), "session_path": t("telegram.session_path_label"), "password_2fa": t("telegram.2fa_label"), "label": t("field.label")} %}
+{% set details_open = errors.get("phone") or errors.get("password_2fa") or errors.get("label") or values.get("phone") or values.get("password_2fa") or values.get("label") %}
+{% set string_open = errors.get("session_string") or values.get("session_string") %}
+{#- With exactly one Telegram product there is nothing to choose: preselect it. -#}
+{% set chosen_product = values.get("product_id") or (products[0][0] if products | length == 1 else "") %}
 <section class="panel">
   <div class="panel-body">
-    {{ m.form_error(errors) }}
-    <form method="post" class="form">
+    {% if not products %}
+    <p class="inline-hint is-warn" role="status"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+      <span class="hint-body">{{ t("telegram.no_products") }}</span>
+      {% if can("products.write") %}<a class="btn btn-sm" href="{{ url_for('ui.products_new', kind='telegram_account') }}">{{ t("telegram.create_product") }}</a>{% endif %}
+    </p>
+    {% endif %}
+    <form method="post" class="form" id="tg-import-form" {{ m.validate_attrs() }}>
       {{ m.csrf() }}
-      {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, required=True) }}
-      {{ m.field("phone", t("telegram.phone_label"), values.get("phone", ""), errors, help=t("help.telegram.import_phone")) }}
-      {{ m.field("session_string", t("telegram.session_label"), values.get("session_string", ""), errors, type="textarea", help=t("help.telegram.session"), attrs='autocomplete="off" autocapitalize="off" spellcheck="false"') }}
-      {{ m.field("session_path", t("telegram.session_path_label"), values.get("session_path", ""), errors, help=t("help.telegram.session_path"), attrs='autocomplete="off" autocapitalize="off" spellcheck="false"') }}
-      {#- Folder scan: app.js lists SESSIONS_DIR and fills the field above; the import itself is this form's POST. -#}
-      <div class="field" data-tg-scan="{{ url_for('api.telegram_sessions_api') }}"
-           data-tg-scan-error="{{ t('telegram.sessions_error') }}" data-tg-scan-empty="{{ t('telegram.sessions_empty') }}">
-        <button class="btn" type="button" hidden data-requires-js data-tg-scan-button>{{ t("telegram.scan_sessions") }}</button>
-        <p class="help" role="status" aria-live="polite" data-tg-scan-status></p>
-        <ul class="list-plain" data-tg-scan-list>
-          <li hidden data-tg-scan-row>
-            <span class="mono" data-tg-scan-name></span>
-            <span data-tg-scan-meta></span>
-            <button class="btn btn-sm" type="button" data-tg-scan-use>{{ t("telegram.use_file") }}</button>
+      {{ m.form_error(errors, labels) }}
+      {{ m.required_note() }}
+
+      {{ m.section(t("telegram.sec_account")) }}
+      {{ m.select("product_id", t("field.product"), products, chosen_product, errors, required=True) }}
+
+      {% call m.advanced(details_open, t("telegram.adv_details_title"), t("telegram.adv_details_hint")) %}
+        {{ m.field("phone", t("telegram.phone_label"), values.get("phone", ""), errors, type="tel", help=t("help.telegram.import_phone"), autocomplete="off", attrs='inputmode="tel" autocapitalize="off" spellcheck="false"') }}
+        {{ m.field("password_2fa", t("telegram.2fa_label"), values.get("password_2fa", ""), errors, type="password", autocomplete="new-password", help=t("help.telegram.2fa")) }}
+        {{ m.field("label", t("field.label"), values.get("label", ""), errors, help=t("help.telegram.label")) }}
+      {% endcall %}
+
+      {{ m.section(t("telegram.sec_session")) }}
+      {#- Folder scan: app.js lists SESSIONS_DIR (filenames, a masked phone and a date) and one Import button
+          per file fills the field below and submits this form. Without JS the file name is typed. -#}
+      <div class="file-picker" data-tg-scan="{{ url_for('api.telegram_sessions_api') }}" data-tg-form="tg-import-form">
+        <div class="file-picker-head">
+          <h3 id="tg-scan-title">{{ t("telegram.files_title") }}</h3>
+          <button class="btn btn-sm" type="button" hidden data-requires-js data-tg-scan-button><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> {{ t("telegram.scan_sessions") }}</button>
+        </div>
+        <div role="status" aria-live="polite" aria-labelledby="tg-scan-title">
+          <p class="file-picker-state" data-tg-scan-nojs>{{ t("telegram.files_nojs") }}</p>
+          <div class="file-picker-state" data-tg-scan-loading hidden><span class="visually-hidden">{{ t("telegram.files_loading") }}</span><div class="skel"></div><div class="skel"></div></div>
+          <div class="file-picker-state" data-tg-scan-empty hidden><i class="bi bi-inbox empty-icon" aria-hidden="true"></i><strong>{{ t("telegram.sessions_empty") }}</strong><br>{{ t("telegram.files_empty_help") }}</div>
+          <div class="file-picker-state is-error" data-tg-scan-error hidden><i class="bi bi-exclamation-octagon" aria-hidden="true"></i> {{ t("telegram.sessions_error") }}</div>
+        </div>
+        <ul class="file-list" data-tg-scan-list></ul>
+        <template data-tg-scan-row data-label-unreadable="{{ t('telegram.file_unreadable') }}">
+          <li class="file-row">
+            <i class="bi bi-file-earmark-code file-row-icon" aria-hidden="true"></i>
+            <div class="file-row-main">
+              <div class="file-row-name" data-tg-scan-name></div>
+              <div class="file-row-meta"><span data-tg-scan-phone></span><span data-tg-scan-date></span></div>
+            </div>
+            <button class="btn btn-action" type="button" data-tg-scan-use>{{ t("telegram.import_row") }}</button>
           </li>
-        </ul>
+        </template>
       </div>
-      {{ m.field("password_2fa", t("telegram.2fa_label"), values.get("password_2fa", ""), errors, type="password", autocomplete="new-password", help=t("help.telegram.2fa")) }}
-      {{ m.field("label", t("field.label"), values.get("label", ""), errors, help=t("help.telegram.label")) }}
-      <div class="form-actions">
-        <button class="btn btn-primary" type="submit">{{ t("telegram.import_submit") }}</button>
-        <a class="btn" href="{{ url_for('ui.telegram_hub') }}">{{ t("action.cancel") }}</a>
+      <div class="stack">
+        {{ m.field("session_path", t("telegram.session_path_label"), values.get("session_path", ""), errors, help=t("help.telegram.session_path"), attrs='autocomplete="off" autocapitalize="off" spellcheck="false"') }}
       </div>
+
+      {% call m.advanced(string_open, t("telegram.adv_string_title"), t("telegram.adv_string_hint")) %}
+        {{ m.field("session_string", t("telegram.session_label"), values.get("session_string", ""), errors, type="textarea", help=t("help.telegram.session"), attrs='autocomplete="off" autocapitalize="off" spellcheck="false"') }}
+      {% endcall %}
+
+      {{ m.form_actions(t("telegram.import_submit"), url_for('ui.telegram_hub')) }}
     </form>
   </div>
 </section>

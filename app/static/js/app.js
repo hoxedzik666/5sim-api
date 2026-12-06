@@ -28,6 +28,7 @@
     confirmModalEl.addEventListener("hidden.bs.modal", function () { pendingConfirmForm = null; });
   }
   document.addEventListener("submit", function (event) {
+    if (event.defaultPrevented) return;   // e.g. client-side validation already stopped this submit
     var form = event.target;
     var message = form.getAttribute && form.getAttribute("data-confirm");
     if (message && !form.hasAttribute("data-confirmed")) {
@@ -328,48 +329,83 @@
     tgTick();
   }
 
-  // Telegram session folder scan: list SESSIONS_DIR (filenames only) and fill the path field.
-  // <div data-tg-scan="<url>" data-tg-scan-error data-tg-scan-empty>
+  // Telegram session folder picker: lists SESSIONS_DIR (filenames, a masked phone and a date - never
+  // paths, sessions or the full number) and gives every file its own Import button. The button fills
+  // the "session file" field and submits the form; the server does the real import.
+  // <div data-tg-scan="<url>" data-tg-form="<form id>"> with [data-tg-scan-button], [data-tg-scan-list],
+  // <template data-tg-scan-row> and the state boxes [data-tg-scan-nojs|loading|empty|error].
   var tgScan = document.querySelector("[data-tg-scan]");
   if (tgScan && window.fetch) {
     var tgScanUrl = tgScan.getAttribute("data-tg-scan");
+    var tgScanForm = document.getElementById(tgScan.getAttribute("data-tg-form") || "");
     var tgScanButton = tgScan.querySelector("[data-tg-scan-button]");
-    var tgScanStatus = tgScan.querySelector("[data-tg-scan-status]");
     var tgScanList = tgScan.querySelector("[data-tg-scan-list]");
-    var tgScanRow = tgScan.querySelector("[data-tg-scan-row]");
+    var tgScanRow = tgScan.querySelector("template[data-tg-scan-row]");
     var tgPathField = document.getElementById("f-session_path");
-    if (tgScanButton && tgScanList && tgScanRow) {
-      tgScanList.removeChild(tgScanRow);   // the row stays as a template only
-      var tgScanSay = function (attr) {
-        if (tgScanStatus) tgScanStatus.textContent = tgScan.getAttribute(attr) || "";
-      };
-      tgScanButton.addEventListener("click", function () {
+    var tgProductField = document.getElementById("f-product_id");
+    var tgStates = {};
+    ["nojs", "loading", "empty", "error"].forEach(function (name) {
+      tgStates[name] = tgScan.querySelector("[data-tg-scan-" + name + "]");
+    });
+    var tgShowState = function (name) {
+      Object.keys(tgStates).forEach(function (key) { if (tgStates[key]) tgStates[key].hidden = key !== name; });
+    };
+    // "+447700900123" -> "••••0123": the full number never reaches the DOM.
+    var tgMask = function (phone) {
+      var digits = String(phone || "").replace(/\D/g, "");
+      return digits ? "\u2022\u2022\u2022\u2022" + digits.slice(-4) : "";
+    };
+    var tgDate = function (value) {
+      var text = String(value || "");
+      return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 16).replace("T", " ") : text;
+    };
+    if (tgScanButton && tgScanList && tgScanRow && tgScanRow.content) {
+      var tgRowSeq = 0;
+      var tgScanRun = function () {
         tgScanButton.disabled = true;
-        if (tgScanStatus) tgScanStatus.textContent = "";
+        tgScanList.textContent = "";
+        tgShowState("loading");
         fetch(tgScanUrl, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
             tgScanButton.disabled = false;
-            tgScanList.textContent = "";
-            if (!data) { tgScanSay("data-tg-scan-error"); return; }
+            if (!data) { tgShowState("error"); return; }
             var items = data.items || [];
-            if (!items.length) { tgScanSay("data-tg-scan-empty"); return; }
+            if (!items.length) { tgShowState("empty"); return; }
+            tgShowState("");
             items.forEach(function (item) {
-              var row = tgScanRow.cloneNode(true);
-              row.removeAttribute("hidden");
-              row.querySelector("[data-tg-scan-name]").textContent = item.filename;
-              row.querySelector("[data-tg-scan-meta]").textContent =
-                [item.phone, item.saved_at].filter(Boolean).join(" · ");
-              row.querySelector("[data-tg-scan-use]").addEventListener("click", function () {
-                if (!tgPathField) return;
+              var row = tgScanRow.content.firstElementChild.cloneNode(true);
+              var nameEl = row.querySelector("[data-tg-scan-name]");
+              var useBtn = row.querySelector("[data-tg-scan-use]");
+              nameEl.textContent = item.filename;
+              nameEl.id = "tg-file-" + (tgRowSeq += 1);
+              useBtn.setAttribute("aria-describedby", nameEl.id);
+              row.querySelector("[data-tg-scan-phone]").textContent = tgMask(item.phone);
+              row.querySelector("[data-tg-scan-date]").textContent = tgDate(item.saved_at);
+              if (item.readable === false) {
+                useBtn.disabled = true;
+                var flag = document.createElement("span");
+                flag.className = "badge badge-warning";
+                flag.textContent = tgScanRow.getAttribute("data-label-unreadable") || "";
+                row.querySelector(".file-row-meta").appendChild(flag);
+              }
+              useBtn.addEventListener("click", function () {
+                if (!tgPathField || !tgScanForm) return;
+                if (tgProductField && !tgProductField.value) {   // the one thing the server needs besides the file
+                  tgProductField.dispatchEvent(new Event("focusout", { bubbles: true }));   // shows the inline error
+                  tgProductField.focus();
+                  return;
+                }
                 tgPathField.value = item.filename;
-                tgPathField.focus();
+                if (tgScanForm.requestSubmit) { tgScanForm.requestSubmit(); } else { tgScanForm.submit(); }
               });
               tgScanList.appendChild(row);
             });
           })
-          .catch(function () { tgScanButton.disabled = false; tgScanSay("data-tg-scan-error"); });
-      });
+          .catch(function () { tgScanButton.disabled = false; tgShowState("error"); });
+      };
+      tgScanButton.addEventListener("click", tgScanRun);
+      tgScanRun();
     }
   }
 
@@ -384,4 +420,148 @@
     actionKind.addEventListener("change", syncActionFields);
     syncActionFields();
   }
+
+  // ── Forms ────────────────────────────────────────────────────────────────
+  // A <details class="advanced"> that holds the target is opened (error links, failed validation).
+  var openAdvanced = function (el) {
+    var box = el && el.closest ? el.closest("details") : null;
+    if (box && !box.open) box.open = true;
+  };
+
+  // Password show/hide: <button data-password-toggle aria-controls="<input id>" data-label-show data-label-hide>
+  var passwordToggles = [];
+  document.querySelectorAll("[data-password-toggle]").forEach(function (btn) {
+    var input = document.getElementById(btn.getAttribute("aria-controls"));
+    if (!input) return;
+    var setShown = function (shown) {
+      input.type = shown ? "text" : "password";
+      btn.textContent = btn.getAttribute(shown ? "data-label-hide" : "data-label-show") || btn.textContent;
+      btn.setAttribute("aria-pressed", shown ? "true" : "false");
+    };
+    btn.addEventListener("click", function () { setShown(input.type === "password"); });
+    passwordToggles.push(function () { setShown(false); });
+  });
+  // Never leave a revealed password in the bfcache.
+  window.addEventListener("pagehide", function () { passwordToggles.forEach(function (reset) { reset(); }); });
+
+  // After a failed submit the server renders <div data-error-summary tabindex="-1">: focus it, and let
+  // every item jump to its field (opening the "advanced" block that holds it).
+  var errorSummary = document.querySelector("[data-error-summary]");
+  if (errorSummary) {
+    errorSummary.focus();
+    errorSummary.querySelectorAll("[data-error-link]").forEach(function (link) {
+      link.addEventListener("click", function (event) {
+        var target = document.getElementById((link.getAttribute("href") || "").slice(1));
+        if (!target) return;
+        event.preventDefault();
+        openAdvanced(target);
+        target.focus();
+      });
+    });
+  }
+
+  // Show a field only while another select has one of the listed values (progressive enhancement:
+  // without JS every field is visible and submitted).
+  // <div data-show-when="kind" data-show-values="secret_bundle|other">
+  document.querySelectorAll("[data-show-when]").forEach(function (box) {
+    var control = document.getElementById("f-" + box.getAttribute("data-show-when"));
+    if (!control) return;
+    var allowed = (box.getAttribute("data-show-values") || "").split("|");
+    var sync = function () {
+      box.hidden = allowed.indexOf(control.value) === -1 && !box.querySelector(".has-error");
+    };
+    control.addEventListener("change", sync);
+    sync();
+  });
+
+  // Light client-side validation on blur: required, number, http(s) URL, e-mail, number range.
+  // Progressive enhancement only: the server stays the authority and re-checks everything.
+  // <form data-validate-form data-msg-required="..." ...> with fields inside <div class="field">.
+  document.querySelectorAll("form[data-validate-form]").forEach(function (form) {
+    form.noValidate = true;   // we show our own messages; without JS the browser's own checks apply
+    var message = function (key) { return form.getAttribute("data-msg-" + key) || ""; };
+    var skip = function (el) {
+      return !el.name || el.disabled || el.type === "hidden" || el.type === "file" || el.type === "checkbox" ||
+        el.type === "submit" || el.type === "button" || !!el.closest("[hidden]");
+    };
+    var problem = function (el) {
+      var value = (el.value || "").trim();
+      if (!value) return el.required ? "required" : "";
+      var kind = el.getAttribute("data-validate");
+      if (kind === "number") {
+        if (el.type === "number") {
+          if (el.validity.badInput) return "number";
+          if (el.validity.rangeUnderflow) return "too_small";
+          if (el.validity.rangeOverflow) return "too_large";
+        } else if (!/^-?\d+([.,]\d+)?$/.test(value)) {
+          return "number";
+        }
+      } else if (kind === "http-url") {
+        if (!/^https?:\/\/[^\s@]+$/i.test(value)) return "url";
+      } else if (kind === "email") {
+        if (!/^[^@\s]+@[^@\s]+$/.test(value)) return "email";
+      }
+      return "";
+    };
+    var describedBy = function (el, id, on) {
+      var ids = (el.getAttribute("aria-describedby") || "").split(/\s+/).filter(function (x) { return x && x !== id; });
+      if (on) ids.push(id);
+      if (ids.length) { el.setAttribute("aria-describedby", ids.join(" ")); } else { el.removeAttribute("aria-describedby"); }
+    };
+    var showError = function (el, key) {
+      var field = el.closest(".field");
+      if (!field) return;
+      var box = field.querySelector(".error");
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "error";
+        box.id = "e-" + el.name;
+        box.setAttribute("data-client-error", "");
+        field.appendChild(box);
+      }
+      box.textContent = message(key);
+      field.classList.add("has-error");
+      el.setAttribute("aria-invalid", "true");
+      describedBy(el, box.id, true);
+    };
+    // A message rendered by the server stays until the user edits the field (it may still be wrong);
+    // one created here goes away as soon as the value passes.
+    var clearError = function (el, clientOnly) {
+      var field = el.closest(".field");
+      if (!field) return;
+      var box = field.querySelector(".error");
+      if (box && clientOnly && !box.hasAttribute("data-client-error")) return;
+      if (box) { describedBy(el, box.id, false); box.remove(); }
+      field.classList.remove("has-error");
+      el.removeAttribute("aria-invalid");
+    };
+    var validate = function (el) {
+      var key = problem(el);
+      if (key) { showError(el, key); } else { clearError(el, true); }
+      return key;
+    };
+    form.addEventListener("focusout", function (event) {
+      var el = event.target;
+      if (el && el.matches && el.matches("input, select, textarea") && !skip(el)) validate(el);
+    });
+    // Once a field shows an error, clear it as soon as the value becomes acceptable.
+    form.addEventListener("input", function (event) {
+      var el = event.target;
+      if (!el || !el.matches || !el.matches("input, select, textarea") || skip(el)) return;
+      var field = el.closest(".field");
+      if (field && field.classList.contains("has-error") && !problem(el)) clearError(el);
+    });
+    form.addEventListener("submit", function (event) {
+      var first = null;
+      form.querySelectorAll("input, select, textarea").forEach(function (el) {
+        if (skip(el)) return;
+        if (validate(el) && !first) first = el;
+      });
+      if (first) {
+        event.preventDefault();
+        openAdvanced(first);
+        first.focus();
+      }
+    });
+  });
 })();

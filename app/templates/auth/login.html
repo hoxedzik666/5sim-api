@@ -1,18 +1,26 @@
 {% extends "auth/_layout.html" %}
+{% import "_macros.html" as m %}
 {% block title %}{{ t("auth.login.title") }}{% endblock %}
 {% block card %}
 <h1>{{ t("auth.login.title") }}</h1>
 <p class="lead">{{ t("auth.login.lead") }}</p>
-{% if error %}<div class="flash flash-error" role="alert">{{ t(error) }}</div>{% endif %}
-<form method="post" action="{{ url_for('auth.login') }}" novalidate>
+{#- The server gives one generic message (never which half was wrong), so it belongs to the form, not to a field. -#}
+{% if error %}<div class="flash flash-error" id="login-error" role="alert" tabindex="-1" data-error-summary>{{ t(error) }}</div>{% endif %}
+<form method="post" action="{{ url_for('auth.login') }}" {{ m.validate_attrs() }}>
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <div class="field">
-    <label for="email">{{ t("field.email") }}</label>
-    <input class="input" id="email" name="email" type="email" value="{{ email }}" autocomplete="username" required autofocus>
+  <div class="field" data-field="email">
+    <label for="f-email">{{ t("field.email") }}</label>
+    <input class="input" id="f-email" name="email" type="email" value="{{ email }}" autocomplete="username" inputmode="email"
+           autocapitalize="off" spellcheck="false" required{% if error %} aria-invalid="true" aria-describedby="login-error"{% else %} autofocus{% endif %}
+           data-validate="email">
   </div>
-  <div class="field">
-    <label for="password">{{ t("field.password") }}</label>
-    <input class="input" id="password" name="password" type="password" autocomplete="current-password" required>
+  <div class="field" data-field="password">
+    <label for="f-password">{{ t("field.password") }}</label>
+    <div class="input-wrap">
+      <input class="input has-toggle" id="f-password" name="password" type="password" autocomplete="current-password"
+             autocapitalize="off" spellcheck="false" required{% if error %} aria-invalid="true" aria-describedby="login-error" autofocus{% endif %}>
+      {{ m.password_toggle("f-password") }}
+    </div>
   </div>
   <button type="submit" class="btn btn-primary">{{ t("auth.login.submit") }}</button>
 </form>

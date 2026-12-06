@@ -2,7 +2,9 @@ import secrets
 import time
 from urllib.parse import urlparse
 
-from flask import Flask, abort, current_app, g, request
+from flask import Flask, current_app, g, request
+
+from app.common.errors import ApiError
 
 _CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -27,9 +29,12 @@ def register_security(app: Flask) -> None:
         if not source:
             if current_app.testing:
                 return
-            abort(403, "Missing Origin/Referer")
+            # Distinct code/message from RBAC's "forbidden" (require() in auth.py): this is
+            # the browser's own missing Origin/Referer, not a permission problem, and an
+            # anonymous buyer on /d/ has no role to be told about.
+            raise ApiError("origin_required", "Missing Origin/Referer", 403)
         if urlparse(source).netloc != request.host:
-            abort(403, "Cross-origin request rejected")
+            raise ApiError("origin_required", "Cross-origin request rejected", 403)
 
     @app.after_request
     def _headers(resp):
@@ -47,7 +52,11 @@ def register_security(app: Flask) -> None:
             h["Cache-Control"] = "no-store"
         if request.path.startswith("/d/"):  # public delivery pages (ADR-009)
             h["Cache-Control"] = "no-store"
-            h["Referrer-Policy"] = "no-referrer"
+            # same-origin, not no-referrer: per the Fetch spec, a "no-referrer" page also
+            # strips the Origin header from that page's own POSTs, which made every buyer's
+            # own claim/start-handoff/session POST fail _same_origin() below. same-origin
+            # still keeps the link's token out of any third-party Referer.
+            h["Referrer-Policy"] = "same-origin"
             h["X-Robots-Tag"] = "noindex, nofollow"
         h.pop("Server", None)
         return resp

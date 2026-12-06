@@ -15,17 +15,17 @@
 <form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}">
   {% for f in spec.filters %}
   <div class="field">
-    <label class="visually-hidden" for="flt-{{ f.param }}">{{ t("filter." ~ f.param) }}</label>
+    <label for="flt-{{ f.param }}">{{ t("filter." ~ f.param) }}</label>
     {% if f.options %}
     <select class="input" id="flt-{{ f.param }}" name="{{ f.param }}" data-autosubmit>
-      <option value="">{{ t("filter." ~ f.param) }}: {{ t("filter.all") }}</option>
+      <option value="">{{ t("filter.all") }}</option>
       {% for value, label in f.options() %}
       <option value="{{ value }}"{% if args.get(f.param) == value | string %} selected{% endif %}>{{ t(label) if f.translate_options else label }}</option>
       {% endfor %}
     </select>
     {% else %}
     <input class="input" id="flt-{{ f.param }}" name="{{ f.param }}" value="{{ args.get(f.param, '') }}"
-           type="{{ 'date' if f.param in ('from', 'to') else 'search' }}" placeholder="{{ t('filter.' ~ f.param) }}">
+           type="{{ 'date' if f.param in ('from', 'to') else 'search' }}" autocomplete="off">
     {% endif %}
   </div>
   {% endfor %}
@@ -36,8 +36,9 @@
 
 <div class="panel">
 {% if items %}
-  <div class="table-wrap">
+  {% call m.table_wrap(t("entity." ~ spec.name ~ ".plural")) %}
   <table class="data">
+    <caption class="visually-hidden">{{ t("entity." ~ spec.name ~ ".plural") }}</caption>
     <thead><tr>
       {% for c in spec.columns %}<th scope="col"{% if c.kind in ("money",) %} class="num"{% endif %}>{{ t("field." ~ c.attr) }}</th>{% endfor %}
     </tr></thead>
@@ -47,13 +48,13 @@
     {% endfor %}
     </tbody>
   </table>
-  </div>
+  {% endcall %}
   {{ m.pagination(page, total, page_size) }}
 {% elif args | reject("equalto", "page") | list %}
-  {{ m.empty(t("empty.filtered"), t("empty.filtered_text"), url_for(request.endpoint), t("action.clear")) }}
+  {{ m.empty(t("empty.filtered"), t("empty.filtered_text"), url_for(request.endpoint), t("action.clear"), icon="bi-funnel") }}
 {% else %}
   {{ m.empty(t("entity." ~ spec.name ~ ".empty"), t_or("entity." ~ spec.name ~ ".empty_text", ""),
-             url_for('ui.' ~ spec.name ~ '_new') if can(spec.write_perm) else None, t("entity." ~ spec.name ~ ".new")) }}
+             url_for('ui.' ~ spec.name ~ '_new') if can(spec.write_perm) else None, t("entity." ~ spec.name ~ ".new"), icon="bi-inbox") }}
 {% endif %}
 </div>
 {% endblock %}

@@ -4,14 +4,14 @@
 {% block content %}
 {% call m.page_head(t("nav.links"), t("links.list_lead")) %}
   {% if can("links.write") %}
-  <a class="btn btn-primary" href="{{ url_for('ui.links_new') }}">{{ t("links.create") }}</a>
+  <a class="btn btn-primary" href="{{ url_for('ui.links_new') }}"><i class="bi bi-plus-lg" aria-hidden="true"></i> {{ t("links.create") }}</a>
   {% endif %}
 {% endcall %}
 
 <form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}">
   <div class="field">
     <label for="q">{{ t("links.search") }}</label>
-    <input class="input" type="search" id="q" name="q" value="{{ args.get('q', '') }}">
+    <input class="input" type="search" id="q" name="q" value="{{ args.get('q', '') }}" autocomplete="off">
   </div>
   <div class="field">
     <label for="product_id">{{ t("field.product") }}</label>
@@ -39,8 +39,9 @@
 
 <section class="panel">
   {% if items %}
-  <div class="table-wrap">
+  {% call m.table_wrap(t("nav.links")) %}
     <table class="data">
+      <caption class="visually-hidden">{{ t("nav.links") }}</caption>
       <thead>
         <tr>
           <th scope="col">{{ t("field.product") }}</th>
@@ -56,7 +57,7 @@
         <tr>
           <td><a href="{{ url_for('ui.link_detail', link_id=link.id) }}">{{ link.product.name }}</a></td>
           <td>{{ link.note or "—" }}</td>
-          <td>{{ badge(link.status) }}</td>
+          <td>{{ badge(link.status, "linkstatus") }}</td>
           <td class="num">{{ link.views }} / {{ link.max_views }}</td>
           <td>{{ fmt_dt(link.expires_at) }}</td>
           <td>{{ fmt_dt(link.created_at) }}</td>
@@ -64,12 +65,12 @@
         {% endfor %}
       </tbody>
     </table>
-  </div>
+  {% endcall %}
   {{ m.pagination(page, total, page_size) }}
   {% elif args | reject("equalto", "page") | list %}
-  {{ m.empty(t("empty.filtered"), t("empty.filtered_text"), url_for('ui.links_list'), t("action.clear")) }}
+  {{ m.empty(t("empty.filtered"), t("empty.filtered_text"), url_for('ui.links_list'), t("action.clear"), icon="bi-funnel") }}
   {% else %}
-  {{ m.empty(t("links.empty"), t("links.empty_text"), url_for('ui.links_new') if can("links.write") else None, t("links.create")) }}
+  {{ m.empty(t("links.empty"), t("links.empty_text"), url_for('ui.links_new') if can("links.write") else None, t("links.create"), icon="bi-link-45deg") }}
   {% endif %}
 </section>
 {% endblock %}

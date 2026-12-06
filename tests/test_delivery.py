@@ -337,7 +337,11 @@ def test_invalid_pgp_key_is_rejected(app, admin):
 # ── Headers and rate limits ──────────────────────────────────────────────────
 def _assert_public_headers(resp):
     assert resp.headers["Cache-Control"] == "no-store"
-    assert resp.headers["Referrer-Policy"] == "no-referrer"
+    # same-origin, not no-referrer: a "no-referrer" page also strips the Origin header from
+    # its own POSTs (Fetch spec), which made every real-browser claim/start-handoff/session
+    # POST fail security.py's _same_origin() check (found 2026-12-06). same-origin still
+    # keeps the link's token out of any third-party Referer.
+    assert resp.headers["Referrer-Policy"] == "same-origin"
     assert "noindex" in resp.headers["X-Robots-Tag"]
 
 

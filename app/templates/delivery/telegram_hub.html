@@ -3,32 +3,39 @@
 {% block title %}{{ t("nav.telegram") }}{% endblock %}
 {% block content %}
 {% call m.page_head(t("nav.telegram"), t("telegram.hub_lead"), t("nav.stock"), url_for('ui.stock_list')) %}{% endcall %}
+
 {% if not products %}
-<div class="flash flash-warning" role="alert">{{ t("telegram.no_products") }}</div>
+{#- _tg_products() lists the telegram_account products: without one there is nowhere to put an account. -#}
+<p class="inline-hint is-warn" role="status">
+  <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+  <span class="hint-body"><strong>{{ t("telegram.no_products_title") }}</strong> {{ t("telegram.no_products") }}</span>
+  {% if can("products.write") %}
+  <a class="btn btn-sm btn-primary" href="{{ url_for('ui.products_new', kind='telegram_account') }}">{{ t("telegram.create_product") }}</a>
+  {% else %}
+  <span class="subtle">{{ t("telegram.ask_admin") }}</span>
+  {% endif %}
+</p>
 {% endif %}
-<section class="panel">
-  <ul class="list">
-    <li>
-      <div>
-        <a href="{{ url_for('ui.telegram_import') }}">{{ t("telegram.import_title") }}</a>
-        <p class="subtle">{{ t("telegram.import_desc") }}</p>
-      </div>
-      <a class="btn btn-sm" href="{{ url_for('ui.telegram_import') }}">{{ t("telegram.method_open") }}</a>
-    </li>
-    <li>
-      <div>
-        <a href="{{ url_for('ui.telegram_generator') }}">{{ t("telegram.generator_title") }}</a>
-        <p class="subtle">{{ t("telegram.generator_desc") }}</p>
-      </div>
-      <a class="btn btn-sm" href="{{ url_for('ui.telegram_generator') }}">{{ t("telegram.method_open") }}</a>
-    </li>
-    <li>
-      <div>
-        <a href="{{ url_for('ui.telegram_login') }}">{{ t("telegram.login_title") }}</a>
-        <p class="subtle">{{ t("telegram.login_desc") }}</p>
-      </div>
-      <a class="btn btn-sm" href="{{ url_for('ui.telegram_login') }}">{{ t("telegram.method_open") }}</a>
-    </li>
-  </ul>
-</section>
+
+<h2 class="section-label">{{ t("telegram.pick_method") }}</h2>
+<ul class="method-cards">
+  <li class="method-card">
+    <span class="method-card-icon" aria-hidden="true"><i class="bi bi-file-earmark-lock"></i></span>
+    <h3>{{ t("telegram.import_title") }}</h3>
+    <p>{{ t("telegram.import_desc") }}</p>
+    <a class="btn btn-action" href="{{ url_for('ui.telegram_import') }}">{{ t("telegram.import_action") }} <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+  </li>
+  <li class="method-card">
+    <span class="method-card-icon" aria-hidden="true"><i class="bi bi-magic"></i></span>
+    <h3>{{ t("telegram.generator_title") }}</h3>
+    <p>{{ t("telegram.generator_desc") }}</p>
+    <a class="btn btn-action" href="{{ url_for('ui.telegram_generator') }}">{{ t("telegram.generator_action") }} <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+  </li>
+  <li class="method-card">
+    <span class="method-card-icon" aria-hidden="true"><i class="bi bi-phone"></i></span>
+    <h3>{{ t("telegram.login_title") }}</h3>
+    <p>{{ t("telegram.login_desc") }}</p>
+    <a class="btn btn-action" href="{{ url_for('ui.telegram_login') }}">{{ t("telegram.login_action") }} <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+  </li>
+</ul>
 {% endblock %}

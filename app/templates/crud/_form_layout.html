@@ -1,0 +1,89 @@
+{#- Form grouping for the generic crud form, keyed by spec name. Everything here is presentation:
+    fields are only reordered, grouped and (for "advanced") collapsed - none is removed, and a field
+    that is not listed is appended to the first section, so a new FormField can never disappear.
+
+    sections : [(title key, [field names], two-column?)]
+    advanced : {title key, hint key, fields, grid} - collapsed <details>; it opens by itself when a
+               field in it has an error or a value that differs from the schema default.
+    show_when: {field: (controlling field, "value|value")} - progressive enhancement, app.js hides the
+               field while the controlling select has another value (all fields show without JS).
+
+    A one-line backend hint (FormField(group=..., advanced=True)) would replace this table. -#}
+{% set LAYOUT = {
+  "products": {
+    "sections": [
+      ("form.sec.product", ["name", "kind", "bundle_mode", "is_active"], false),
+      ("form.sec.buyer_page", ["buyer_title", "buyer_instructions"], false),
+    ],
+    "advanced": {"title": "form.adv.link_defaults", "hint": "form.adv.link_defaults_hint", "fields": ["default_ttl_h", "default_max_views"], "grid": true},
+    "show_when": {"bundle_mode": ("kind", "secret_bundle")},
+  },
+  "actions": {
+    "sections": [
+      ("form.sec.action", ["product_id", "kind", "integration_id"], false),
+      ("form.sec.action_details", ["path", "chat_id", "text"], false),
+      ("form.sec.options", ["enabled", "show_result"], false),
+    ],
+    "advanced": {"title": "form.adv.action", "hint": "form.adv.action_hint", "fields": ["position"], "grid": false},
+  },
+  "integrations": {
+    "sections": [
+      ("form.sec.integration", ["name", "provider", "project_id", "status", "notes"], true),
+      ("form.sec.connection", ["base_url", "auth_type", "secret"], false),
+    ],
+    "advanced": {"title": "form.adv.integration", "hint": "form.adv.integration_hint",
+                 "fields": ["health_path", "auth_header", "rate_limit_per_min", "cost_per_call", "currency"], "grid": true},
+    "show_when": {"auth_header": ("auth_type", "header")},
+  },
+  "monitors": {
+    "sections": [
+      ("form.sec.monitor", ["name", "kind", "enabled"], false),
+      ("form.sec.target", ["target", "integration_id", "project_id"], false),
+      ("form.sec.timing", ["interval_s"], false),
+    ],
+    "advanced": {"title": "form.adv.monitor", "hint": "form.adv.monitor_hint",
+                 "fields": ["timeout_s", "expected_status", "failure_threshold"], "grid": true},
+  },
+  "schedules": {
+    "sections": [
+      ("form.sec.job", ["name", "job_type", "target_id", "enabled"], false),
+      ("form.sec.timing", ["interval_min", "run_at"], true),
+    ],
+  },
+  "channels": {
+    "sections": [
+      ("form.sec.channel", ["name", "kind", "target"], false),
+      ("form.sec.notify", ["integration_id", "min_severity", "enabled"], false),
+    ],
+  },
+  "budgets": {
+    "sections": [
+      ("form.sec.budget", ["name", "scope", "scope_id", "limit_amount", "currency"], true),
+      ("form.sec.alerting", ["alert_threshold_pct"], false),
+    ],
+  },
+  "usage": {
+    "sections": [
+      ("form.sec.usage", ["metric", "quantity", "unit_cost", "currency"], true),
+      ("form.sec.context", ["project_id", "integration_id", "occurred_at", "note"], true),
+    ],
+  },
+  "resources": {
+    "sections": [
+      ("form.sec.resource", ["name", "kind", "project_id", "environment", "status", "url"], true),
+      ("form.sec.meta", ["tags", "owner_id", "notes"], false),
+    ],
+  },
+  "projects": {
+    "sections": [
+      ("form.sec.project", ["name", "slug", "status"], true),
+      ("form.sec.meta", ["description", "tags", "owner_id"], false),
+    ],
+  },
+  "runbooks": {
+    "sections": [
+      ("form.sec.runbook", ["title", "project_id", "resource_id", "tags"], true),
+      ("form.sec.content", ["body"], false),
+    ],
+  },
+} %}

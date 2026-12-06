@@ -3,17 +3,30 @@
 {% block title %}{{ t("telegram.login_title") }}{% endblock %}
 {% block content %}
 {% call m.page_head(t("telegram.login_title"), t("telegram.login_lead"), t("nav.telegram"), url_for('ui.telegram_hub')) %}{% endcall %}
+{% set labels = {"product_id": t("field.product"), "phone": t("telegram.phone_label")} %}
 <section class="panel">
   <div class="panel-body">
-    {{ m.form_error(errors) }}
-    <form method="post" class="form">
+    {% if not products %}
+    <p class="inline-hint is-warn" role="status"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+      <span class="hint-body">{{ t("telegram.no_products") }}</span>
+      {% if can("products.write") %}<a class="btn btn-sm" href="{{ url_for('ui.products_new', kind='telegram_account') }}">{{ t("telegram.create_product") }}</a>{% endif %}
+    </p>
+    {% endif %}
+    <form method="post" class="form" {{ m.validate_attrs() }}>
       {{ m.csrf() }}
-      {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, required=True) }}
-      {{ m.field("phone", t("telegram.phone_label"), values.get("phone", ""), errors, required=True, help=t("help.telegram.login_phone")) }}
-      <div class="form-actions">
-        <button class="btn btn-primary" type="submit">{{ t("telegram.start_login") }}</button>
-        <a class="btn" href="{{ url_for('ui.telegram_hub') }}">{{ t("action.cancel") }}</a>
+      {{ m.form_error(errors, labels) }}
+      {{ m.required_note() }}
+      <div class="next-steps">
+        <h2>{{ t("telegram.next_title") }}</h2>
+        <ol>
+          <li>{{ t("telegram.next_1") }}</li>
+          <li>{{ t("telegram.next_2") }}</li>
+          <li>{{ t("telegram.next_3") }}</li>
+        </ol>
       </div>
+      {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, required=True) }}
+      {{ m.field("phone", t("telegram.phone_label"), values.get("phone", ""), errors, type="tel", required=True, help=t("help.telegram.login_phone"), autocomplete="off", attrs='inputmode="tel" autocapitalize="off" spellcheck="false"') }}
+      {{ m.form_actions(t("telegram.start_login"), url_for('ui.telegram_hub')) }}
     </form>
   </div>
 </section>

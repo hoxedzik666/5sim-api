@@ -6,9 +6,17 @@
 
 <section class="panel onetime-panel" aria-labelledby="onetime-heading">
   <div class="panel-body stack">
-    <div class="onetime-warning">
-      <h2 id="onetime-heading">{{ t("links.once_title") }}</h2>
-      <p>{{ t("links.created_notice") }} {{ t("links.url_once") }}</p>
+    <div class="created-head">
+      <span class="success-mark" aria-hidden="true"><i class="bi bi-check-lg"></i></span>
+      <div>
+        <h2>{{ link.product.name }}</h2>
+        <p class="subtle">{{ t("links.created_notice") }}</p>
+      </div>
+    </div>
+
+    <div class="onetime-warning" role="note">
+      <h2 id="onetime-heading"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> {{ t("links.once_title") }}</h2>
+      <p>{{ t("links.url_once") }}</p>
     </div>
 
     <div class="field onetime-field">
@@ -25,8 +33,9 @@
     <dl class="kv">
       <dt>{{ t("field.product") }}</dt><dd>{{ link.product.name }}</dd>
       {% if link.note %}<dt>{{ t("links.note") }}</dt><dd>{{ link.note }}</dd>{% endif %}
+      <dt>{{ t("field.status") }}</dt><dd>{{ badge(link.status, "linkstatus") }}</dd>
       <dt>{{ t("field.expires_at") }}</dt><dd>{{ fmt_dt(link.expires_at) }}</dd>
-      <dt>{{ t("links.max_views") }}</dt><dd>{{ link.max_views }}</dd>
+      <dt>{{ t("links.max_views") }}</dt><dd class="mono-num">{{ link.max_views }}</dd>
     </dl>
 
     <div class="page-actions">

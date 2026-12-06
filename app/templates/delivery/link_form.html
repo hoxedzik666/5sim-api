@@ -4,19 +4,33 @@
 {% block content %}
 {% call m.page_head(t("links.new_title"), t("links.new_lead"), t("nav.links"), url_for('ui.links_list')) %}{% endcall %}
 
+{% set labels = {"product_id": t("field.product"), "ttl_h": t("links.ttl"), "max_views": t("links.max_views"), "note": t("links.note")} %}
+{#- Validity and view limit fall back to the product's own defaults when left blank, so the form is
+    one required choice plus an optional note; the two overrides sit in a collapsed block that opens
+    when one of them has an error or a value. -#}
+{% set override_open = errors.get("ttl_h") or errors.get("max_views") or values.get("ttl_h") or values.get("max_views") %}
 <section class="panel">
   <div class="panel-body">
-    {{ m.form_error(errors) }}
-    <form method="post" class="form">
+    <form method="post" class="form" {{ m.validate_attrs() }}>
       {{ m.csrf() }}
+      {{ m.form_error(errors, labels) }}
+      {{ m.required_note() }}
+      {% if not products %}
+      <p class="inline-hint is-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+        <span class="hint-body">{{ t("links.no_products") }}</span>
+        {% if can("products.write") %}<a class="btn btn-sm" href="{{ url_for('ui.products_new') }}">{{ t("product.add") }}</a>{% endif %}
+      </p>
+      {% endif %}
+      {{ m.section(t("links.sec_what")) }}
       {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, help=t("links.product_help"), required=True) }}
-      {{ m.field("ttl_h", t("links.ttl"), values.get("ttl_h", ""), errors, type="number", help=t("links.ttl_help"), attrs='min="1" max="2160"') }}
-      {{ m.field("max_views", t("links.max_views"), values.get("max_views", ""), errors, type="number", help=t("links.max_views_help"), attrs='min="1" max="100"') }}
-      {{ m.field("note", t("links.note"), values.get("note", ""), errors, help=t("links.note_help")) }}
-      <div class="form-actions">
-        <button class="btn btn-primary" type="submit">{{ t("links.create") }}</button>
-        <a class="btn" href="{{ url_for('ui.links_list') }}">{{ t("action.cancel") }}</a>
-      </div>
+      {{ m.field("note", t("links.note"), values.get("note", ""), errors, help=t("links.note_help"), attrs='maxlength="300"') }}
+      {% call m.advanced(override_open, t("links.adv_title"), t("links.adv_hint")) %}
+        <div class="fields-grid">
+          {{ m.field("ttl_h", t("links.ttl"), values.get("ttl_h", ""), errors, type="number", help=t("links.ttl_help"), attrs='inputmode="numeric" min="1" max="2160"', validate="number") }}
+          {{ m.field("max_views", t("links.max_views"), values.get("max_views", ""), errors, type="number", help=t("links.max_views_help"), attrs='inputmode="numeric" min="1" max="100"', validate="number") }}
+        </div>
+      {% endcall %}
+      {{ m.form_actions(t("links.create"), url_for('ui.links_list')) }}
     </form>
   </div>
 </section>
