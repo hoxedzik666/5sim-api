@@ -11,6 +11,10 @@ Delivery has two modes (ADR-011):
      for the buyer to download.
   2. Code relay (`run_handoff_flow`): listens for 777000 messages while buyer triggers a login from
      their device; detects the new authorisation and signals completion.
+
+Acquiring an account (`run_login_flow`) keeps **one** TelegramClient alive for the whole login:
+Telegram binds a login code to the session that requested it, so the code request, the sign-in and
+the 2FA step must all run on the same client.
 """
 from __future__ import annotations
 
@@ -24,15 +28,62 @@ from typing import Any
 log = logging.getLogger(__name__)
 _CODE_RE = re.compile(r"\b(\d{5,6})\b")
 
+# One login attempt holds a worker slot while it waits for the operator (dedicated `telegram` queue).
+MAX_CODE_ATTEMPTS = 3
+CODE_WAIT_S = 300
+PASSWORD_WAIT_S = 300
+
+OnStage = Callable[..., None]
+WaitInput = Callable[[str, int], str | None]
+
+
+class LoginFailed(Exception):
+    """A login that cannot continue. `code` is a stable identifier, never a Telegram message.
+
+    It is safe to show in the panel and to store in a job error: it never carries a phone number,
+    a login code, a 2FA password or a session string.
+    """
+
+    def __init__(self, code: str, **data: Any) -> None:
+        super().__init__(code)
+        self.code = code
+        self.data = data
+
 
 def _creds(cfg: dict) -> tuple[int, str]:
     return int(cfg["TELEGRAM_API_ID"]), cfg["TELEGRAM_API_HASH"]
 
 
-def request_code(phone: str, cfg: dict) -> str:
-    """Send a code request to Telegram; return phone_code_hash (used for account acquisition)."""
+def _delivery_channel(type_name: str) -> str:
+    """Map Telethon's SentCodeType* class name to a short channel name for the operator."""
+    for needle, name in (("App", "app"), ("Sms", "sms"), ("Call", "call"),
+                         ("Flash", "call"), ("Email", "email")):
+        if needle in type_name:
+            return name
+    return "other"
+
+
+def run_login_flow(phone: str, cfg: dict, *, on_stage: OnStage, wait_input: WaitInput) -> str:
+    """Log in interactively on a single client and return the StringSession string.
+
+    on_stage(stage, **data)        — the caller persists progress (Redis state document).
+    wait_input(kind, timeout)      — the caller fetches operator input ("code" / "password");
+                                     returns None on timeout.
+
+    Stages: sending_code → awaiting_code → signing_in → (awaiting_2fa → signing_in) → done.
+    Raises LoginFailed with a safe code; never logs or returns the phone, code, password or session.
+    """
     from telethon import TelegramClient
+    from telethon.errors import (
+        FloodWaitError,
+        PhoneCodeExpiredError,
+        PhoneCodeInvalidError,
+        PhoneNumberBannedError,
+        PhoneNumberUnoccupiedError,
+        SessionPasswordNeededError,
+    )
     from telethon.sessions import StringSession
+    from telethon.tl.functions.auth import ResendCodeRequest
 
     api_id, api_hash = _creds(cfg)
 
@@ -40,30 +91,67 @@ def request_code(phone: str, cfg: dict) -> str:
         client = TelegramClient(StringSession(), api_id, api_hash)
         await client.connect()
         try:
-            result = await client.send_code_request(phone)
-            return result.phone_code_hash
+            on_stage("sending_code")
+            try:
+                sent = await client.send_code_request(phone)
+            except FloodWaitError as exc:
+                raise LoginFailed("flood_wait", seconds=int(getattr(exc, "seconds", 0) or 0)) from exc
+            except PhoneNumberBannedError as exc:
+                raise LoginFailed("phone_banned") from exc
+
+            phone_code_hash = sent.phone_code_hash
+            code_type = type(sent.type).__name__
+            # Codes sent to an already-logged-in Telegram app are useless to us: force SMS.
+            if "App" in code_type and getattr(sent, "next_type", None):
+                try:
+                    resent = await client(ResendCodeRequest(phone, phone_code_hash))
+                except Exception:  # resend is best effort; fall back to the app code
+                    log.info("telegram login: SMS resend refused, keeping the app code")
+                else:
+                    code_type = type(resent.type).__name__
+                    phone_code_hash = resent.phone_code_hash
+            delivery = _delivery_channel(code_type)
+
+            attempt = 0
+            while True:
+                attempt += 1
+                if attempt == 1:
+                    on_stage("awaiting_code", delivery=delivery, attempts=0)
+                code = await asyncio.to_thread(wait_input, "code", CODE_WAIT_S)
+                if not code:
+                    raise LoginFailed("code_timeout")
+                on_stage("signing_in", delivery=delivery, attempts=attempt)
+                try:
+                    await client.sign_in(phone, code, phone_code_hash=phone_code_hash)
+                except SessionPasswordNeededError as exc:
+                    on_stage("awaiting_2fa", delivery=delivery)
+                    password = await asyncio.to_thread(wait_input, "password", PASSWORD_WAIT_S)
+                    if not password:
+                        raise LoginFailed("password_timeout") from exc
+                    on_stage("signing_in", delivery=delivery, attempts=attempt)
+                    try:
+                        await client.sign_in(password=password)
+                    except Exception as pwd_exc:
+                        raise LoginFailed("password_invalid") from pwd_exc
+                    break
+                except PhoneCodeInvalidError as exc:
+                    # The old tool gave up here and the operator had to restart the whole login.
+                    if attempt >= MAX_CODE_ATTEMPTS:
+                        raise LoginFailed("code_invalid", attempts=attempt) from exc
+                    on_stage("awaiting_code", delivery=delivery, error="code_invalid", attempts=attempt)
+                    continue
+                except PhoneCodeExpiredError as exc:
+                    raise LoginFailed("code_expired") from exc
+                except PhoneNumberUnoccupiedError as exc:
+                    raise LoginFailed("phone_unoccupied") from exc
+                except FloodWaitError as exc:
+                    raise LoginFailed("flood_wait", seconds=int(getattr(exc, "seconds", 0) or 0)) from exc
+                break
+
+            return str(client.session.save())
         finally:
-            await client.disconnect()
-
-    return asyncio.run(_run())
-
-
-def start_session(phone: str, code: str, phone_code_hash: str,
-                  password: str | None, cfg: dict) -> str:
-    """Login and return a StringSession string. Never log the result."""
-    from telethon import TelegramClient
-    from telethon.sessions import StringSession
-
-    api_id, api_hash = _creds(cfg)
-
-    async def _run() -> str:
-        client = TelegramClient(StringSession(), api_id, api_hash)
-        await client.connect()
-        try:
-            await client.sign_in(phone, code, phone_code_hash=phone_code_hash, password=password)
-            return client.session.save()
-        finally:
-            await client.disconnect()
+            with contextlib.suppress(Exception):
+                await client.disconnect()
 
     return asyncio.run(_run())
 

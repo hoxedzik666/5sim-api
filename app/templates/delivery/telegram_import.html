@@ -9,8 +9,22 @@
     <form method="post" class="form">
       {{ m.csrf() }}
       {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, required=True) }}
-      {{ m.field("phone", t("telegram.phone_label"), values.get("phone", ""), errors, required=True, help=t("help.telegram.phone")) }}
-      {{ m.field("session_string", t("telegram.session_label"), values.get("session_string", ""), errors, required=True, type="textarea", help=t("help.telegram.session"), attrs='autocomplete="off" autocapitalize="off" spellcheck="false"') }}
+      {{ m.field("phone", t("telegram.phone_label"), values.get("phone", ""), errors, help=t("help.telegram.import_phone")) }}
+      {{ m.field("session_string", t("telegram.session_label"), values.get("session_string", ""), errors, type="textarea", help=t("help.telegram.session"), attrs='autocomplete="off" autocapitalize="off" spellcheck="false"') }}
+      {{ m.field("session_path", t("telegram.session_path_label"), values.get("session_path", ""), errors, help=t("help.telegram.session_path"), attrs='autocomplete="off" autocapitalize="off" spellcheck="false"') }}
+      {#- Folder scan: app.js lists SESSIONS_DIR and fills the field above; the import itself is this form's POST. -#}
+      <div class="field" data-tg-scan="{{ url_for('api.telegram_sessions_api') }}"
+           data-tg-scan-error="{{ t('telegram.sessions_error') }}" data-tg-scan-empty="{{ t('telegram.sessions_empty') }}">
+        <button class="btn" type="button" hidden data-requires-js data-tg-scan-button>{{ t("telegram.scan_sessions") }}</button>
+        <p class="help" role="status" aria-live="polite" data-tg-scan-status></p>
+        <ul class="list-plain" data-tg-scan-list>
+          <li hidden data-tg-scan-row>
+            <span class="mono" data-tg-scan-name></span>
+            <span data-tg-scan-meta></span>
+            <button class="btn btn-sm" type="button" data-tg-scan-use>{{ t("telegram.use_file") }}</button>
+          </li>
+        </ul>
+      </div>
       {{ m.field("password_2fa", t("telegram.2fa_label"), values.get("password_2fa", ""), errors, type="password", autocomplete="new-password", help=t("help.telegram.2fa")) }}
       {{ m.field("label", t("field.label"), values.get("label", ""), errors, help=t("help.telegram.label")) }}
       <div class="form-actions">

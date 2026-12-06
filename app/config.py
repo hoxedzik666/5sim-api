@@ -97,6 +97,8 @@ class Config:
     FIVESIM_API_KEY: str = os.getenv("FIVESIM_API_KEY", "")
     TELEGRAM_API_ID: str = os.getenv("TELEGRAM_API_ID", "")
     TELEGRAM_API_HASH: str = os.getenv("TELEGRAM_API_HASH", "")
+    # Only directory session files may be imported from (created on demand, mode 0700).
+    SESSIONS_DIR = os.getenv("SESSIONS_DIR") or os.path.join(os.path.dirname(os.path.dirname(__file__)), "sessions")
 
     def validate(self) -> None:
         if not self.SECRET_KEY:
@@ -118,3 +120,4 @@ class TestConfig(Config):
     )
     RQ_QUEUE = _queue_name(SQLALCHEMY_DATABASE_URI)
     BACKUP_DIR = "/nonexistent-backup-dir"
+    SESSIONS_DIR = "/nonexistent-sessions-dir"  # tests point this at a tmp_path when they need it

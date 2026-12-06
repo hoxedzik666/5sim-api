@@ -5,7 +5,6 @@ one item at a time (`stock.reveal`, audited). A link URL is shown once, right af
 """
 from __future__ import annotations
 
-import base64
 import contextlib
 import json
 from typing import Any
@@ -21,7 +20,8 @@ from app.common.validation import F, validate
 from app.extensions import db
 from app.models import DeliveryLink, Integration, Job, Product, ProductAction, StockItem
 from app.modules import api, options, ui
-from app.services import delivery
+from app.services import delivery, tg_sessions
+from app.services import tg_login_state as tg_state
 
 PAGE_SIZE = 50
 
@@ -448,6 +448,13 @@ def _tg_products():
     return options.products(kind="telegram_account")()
 
 
+def _current_user_id() -> int | None:
+    with contextlib.suppress(Exception):
+        from flask_login import current_user
+        return current_user.id if current_user.is_authenticated else None
+    return None
+
+
 @ui.route("/telegram/")
 @require("stock.write")
 def telegram_hub():
@@ -510,21 +517,15 @@ def telegram_login():
             phone = values["phone"].strip()
             if not phone:
                 raise ApiError("validation_error", "Validation failed", 422, fields={"phone": "required"})
-            from app.services.telegram import request_code
-            phone_code_hash = request_code(phone, current_app.config)
-            created_by = None
-            with contextlib.suppress(Exception):
-                from flask_login import current_user
-                created_by = current_user.id if current_user.is_authenticated else None
             from app.jobs import core as jobs_core
-            jobs_core.enqueue("tg_manual_login", {
+            # The job requests the code itself: Telegram binds a code to the session that asked
+            # for it, so the whole login must happen on one client inside the job.
+            job, _ = jobs_core.enqueue("tg_manual_login", {
                 "product_id": product_id,
                 "phone": phone,
-                "phone_code_hash": phone_code_hash,
-                "created_by": created_by,
+                "created_by": _current_user_id(),
             })
-            flash("flash.created", "success")
-            return redirect(url_for("ui.jobs_list"))
+            return redirect(url_for("ui.telegram_login_progress", job_id=job.id))
         except ApiError as exc:
             if exc.status != 422:
                 raise
@@ -542,31 +543,49 @@ def telegram_import():
     values: dict[str, Any] = {}
     errors: dict[str, str] = {}
     if request.method == "POST":
-        values = {k: request.form.get(k, "") for k in ("product_id", "phone", "session_string", "password_2fa", "label")}
+        values = {k: request.form.get(k, "")
+                  for k in ("product_id", "phone", "session_string", "session_path", "password_2fa", "label")}
         try:
             product_id = int(values["product_id"]) if str(values.get("product_id", "")).isdigit() else None
             if product_id is None:
                 raise ApiError("validation_error", "Validation failed", 422, fields={"product_id": "required"})
             phone = values["phone"].strip()
             session_string = values["session_string"].strip()
+            session_path = values["session_path"].strip()
+            if not session_string and not session_path:
+                raise ApiError("validation_error", "Validation failed", 422,
+                               fields={"session_string": "required_or_path"})
+            if session_path:
+                # Validated here so the operator sees the error on the form, and again in the job.
+                try:
+                    data = tg_sessions.read_session_file(
+                        tg_sessions.resolve(session_path, current_app.config))
+                except ApiError as exc:
+                    raise ApiError("validation_error", "Validation failed", 422,
+                                   fields={"session_path": exc.code}) from exc
+                phone = phone or data["phone"]
             if not phone:
                 raise ApiError("validation_error", "Validation failed", 422, fields={"phone": "required"})
-            if not session_string:
-                raise ApiError("validation_error", "Validation failed", 422, fields={"session_string": "required"})
-            session_b64 = base64.b64encode(session_string.encode()).decode()
-            created_by = None
-            with contextlib.suppress(Exception):
-                from flask_login import current_user
-                created_by = current_user.id if current_user.is_authenticated else None
+            from app.extensions import get_redis
             from app.jobs import core as jobs_core
-            jobs_core.enqueue("tg_import_session", {
+
+            # The session string and the 2FA password stay out of jobs.params (rendered on the
+            # job page to anyone with `view`); they go through Redis, read once by the job.
+            job, created = jobs_core.create_job("tg_import_session", {
                 "product_id": product_id,
                 "phone": phone,
-                "session_b64": session_b64,
-                "password_2fa": values["password_2fa"],
+                "session_path": session_path,
+                "has_secrets": bool(session_string or values["password_2fa"]),
                 "label": values["label"] or f"import-{phone[-4:]}",
-                "created_by": created_by,
+                "created_by": _current_user_id(),
             })
+            db.session.commit()
+            if created:
+                tg_sessions.stash_import(get_redis(), job.id, {
+                    "session_string": session_string,
+                    "password_2fa": values["password_2fa"],
+                })
+                jobs_core.push(job)
             flash("flash.created", "success")
             return redirect(url_for("ui.jobs_list"))
         except ApiError as exc:
@@ -580,18 +599,108 @@ def telegram_import():
                            products=_tg_products()), (422 if errors else 200)
 
 
+def _login_job(job_id: int) -> tuple[Job, dict | None]:
+    """The tg_manual_login job and its Redis progress document (404 for any other job)."""
+    job = db.session.get(Job, job_id)
+    if job is None or job.type != "tg_manual_login":
+        raise not_found("job")
+    doc = None
+    with contextlib.suppress(Exception):   # Redis down: the page still renders from the job row
+        from app.extensions import get_redis
+        doc = tg_state.read(get_redis(), job_id)
+    return job, doc
+
+
+def login_state_json(job: Job, doc: dict | None) -> dict:
+    """Progress as the panel sees it. Carries no phone number, code, password or session string."""
+    stage = str((doc or {}).get("stage") or "queued")
+    if job.status == "succeeded":
+        stage = "done"
+    elif job.status in ("failed", "cancelled"):
+        stage = "failed"
+    elif job.status == "running" and stage == "queued":
+        stage = "sending_code"
+    error = (doc or {}).get("error")
+    if stage == "failed" and not error:
+        error = "login_failed"
+    log = [{"ts": str(e.get("ts", "")), "level": str(e.get("level", "info")), "msg": str(e.get("msg", ""))}
+           for e in ((doc or {}).get("log") or []) if isinstance(e, dict)]
+    return {
+        "job_id": job.id,
+        "status": job.status,
+        "stage": stage,
+        "delivery": (doc or {}).get("delivery"),
+        "attempts": int((doc or {}).get("attempts") or 0),
+        "max_attempts": tg_state.MAX_CODE_ATTEMPTS,
+        "error": error,
+        "phone_tail": str((doc or {}).get("phone_tail") or ""),
+        "awaiting": tg_state.STAGE_INPUT.get(stage),
+        "finished": stage in tg_state.FINAL_STAGES,
+        "log": log,
+    }
+
+
+@ui.route("/telegram/login/<int:job_id>")
+@require("stock.write")
+def telegram_login_progress(job_id: int):
+    """Live progress of one manual login: current stage, log and the prompt for the next answer."""
+    job, doc = _login_job(job_id)
+    return render_template("delivery/telegram_login_progress.html", job=job,
+                           state=login_state_json(job, doc), stages=tg_state.STAGES,
+                           events=tg_state.EVENT_CODES)
+
+
+@api.route("/telegram/login/<int:job_id>")
+@require("stock.write")
+def telegram_login_state_api(job_id: int):
+    job, doc = _login_job(job_id)
+    response = jsonify(login_state_json(job, doc))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@api.route("/telegram/sessions")
+@require("stock.write")
+def telegram_sessions_api():
+    """List importable session files in SESSIONS_DIR. Filenames only — never server paths."""
+    response = jsonify({"items": tg_sessions.list_files(current_app.config)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @api.route("/jobs/<int:job_id>/input", methods=["POST"])
 @require("stock.write")
 def job_input_api(job_id: int):
-    """Write operator input (OTP / 2FA password) to Redis for a waiting tg_manual_login job."""
-    body = request.get_json(silent=True) or {}
-    value = str(body.get("input", "")).strip()
-    if not value:
-        raise ApiError("validation_error", "Validation failed", 422, fields={"input": "required"})
+    """Hand one operator answer (login code / 2FA password) to a waiting tg_manual_login job.
+
+    The value goes straight to Redis for the job to read once: never to the database, the audit
+    log, the job result or the application log.
+    """
     from app.extensions import get_redis
-    r = get_redis()
-    r.setex(f"tg:input:{job_id}", 300, value)
-    return jsonify({"ok": True})
+
+    job, doc = _login_job(job_id)
+    if job.status != "running":
+        raise ApiError("not_waiting", "The job is not running", 409)
+    expected = tg_state.awaiting(doc)
+    if not expected:
+        raise ApiError("not_waiting", "The job is not waiting for input", 409)
+
+    body = request.get_json(silent=True) or {}
+    # The job page's fallback form posts {"input": ...} without a type: answer what is expected.
+    kind = str(body.get("type") or expected)
+    raw = body.get("value")
+    value = str(raw if raw is not None else body.get("input", "")).strip()
+    if kind not in tg_state.INPUT_KINDS:
+        raise ApiError("validation_error", "Validation failed", 422, fields={"type": "unsupported"})
+    if kind != expected:
+        raise ApiError("not_waiting", "The job is waiting for another value", 409)
+    if not value:
+        raise ApiError("validation_error", "Validation failed", 422, fields={"value": "required"})
+    if len(value) > tg_state.VALUE_MAX:
+        raise ApiError("validation_error", "Validation failed", 422, fields={"value": "too_long"})
+
+    tg_state.put_input(get_redis(), job_id, kind, value)
+    return jsonify({"ok": True, "stage": str((doc or {}).get("stage") or "")})
 
 
 def delivery_overview() -> dict:

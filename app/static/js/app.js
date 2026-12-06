@@ -6,11 +6,39 @@
   document.querySelectorAll("[data-requires-js]").forEach(function (el) { el.hidden = false; });
 
   // Confirm destructive actions: <form data-confirm="message">
+  // Uses the shared Bootstrap modal (#confirm-modal, base.html) when available, so the
+  // confirmation reads like the rest of the UI instead of the browser's native dialog;
+  // falls back to window.confirm() if Bootstrap's JS did not load.
+  var confirmModalEl = document.getElementById("confirm-modal");
+  var confirmBody = confirmModalEl && confirmModalEl.querySelector("[data-confirm-body]");
+  var confirmOk = confirmModalEl && confirmModalEl.querySelector("[data-confirm-ok]");
+  var confirmModal = confirmModalEl && window.bootstrap ? window.bootstrap.Modal.getOrCreateInstance(confirmModalEl) : null;
+  var pendingConfirmForm = null;
+  var submitPendingForm = function (form) {
+    form.setAttribute("data-confirmed", "1");
+    if (form.requestSubmit) { form.requestSubmit(); } else { form.submit(); }
+  };
+  if (confirmModal && confirmOk) {
+    confirmOk.addEventListener("click", function () {
+      var form = pendingConfirmForm;
+      pendingConfirmForm = null;
+      confirmModal.hide();
+      if (form) { submitPendingForm(form); }
+    });
+    confirmModalEl.addEventListener("hidden.bs.modal", function () { pendingConfirmForm = null; });
+  }
   document.addEventListener("submit", function (event) {
     var form = event.target;
     var message = form.getAttribute && form.getAttribute("data-confirm");
-    if (message && !window.confirm(message)) {
+    if (message && !form.hasAttribute("data-confirmed")) {
       event.preventDefault();
+      if (confirmModal && confirmOk) {
+        if (confirmBody) { confirmBody.textContent = message; }
+        pendingConfirmForm = form;
+        confirmModal.show();
+      } else if (window.confirm(message)) {
+        submitPendingForm(form);
+      }
       return;
     }
     var button = form.querySelector("button[type=submit]");
@@ -171,6 +199,173 @@
         fail();
       }).catch(fail);
     });
+  }
+
+  // Telegram manual-login progress page: poll the state endpoint at a fixed 2 s interval.
+  // Deliberately not the data-job-poll poller: that one backs off to 10 s and only reacts when the
+  // job *status* changes, so a running job asking for a code never showed its prompt.
+  // <section data-tg-login="<state url>" data-tg-input-url="<input url>" data-tg-error="...">
+  var tgLogin = document.querySelector("[data-tg-login]");
+  if (tgLogin && window.fetch) {
+    var tgStateUrl = tgLogin.getAttribute("data-tg-login");
+    var tgInputUrl = tgLogin.getAttribute("data-tg-input-url");
+    var tgLabels = {};
+    document.querySelectorAll("[data-tg-label]").forEach(function (el) {
+      tgLabels[el.getAttribute("data-tg-label")] = el.textContent;
+    });
+    var tgDeliveryLabels = {};
+    document.querySelectorAll("[data-tg-delivery-label]").forEach(function (el) {
+      tgDeliveryLabels[el.getAttribute("data-tg-delivery-label")] = el.textContent;
+    });
+    var tgLabel = function (code) { return (code && tgLabels[code]) || code || ""; };
+    var tgNojs = tgLogin.querySelector("[data-tg-nojs]");
+    if (tgNojs) tgNojs.hidden = true;
+    var tgStageEl = tgLogin.querySelector("[data-tg-stage]");
+    var tgDeliveryEl = tgLogin.querySelector("[data-tg-delivery]");
+    var tgLogEl = document.querySelector("[data-tg-log]");
+    var tgAttemptBox = tgLogin.querySelector("[data-tg-attempt-error]");
+    var tgAttemptsEl = tgLogin.querySelector("[data-tg-attempts]");
+    var tgDoneEl = tgLogin.querySelector("[data-tg-done]");
+    var tgFailedEl = tgLogin.querySelector("[data-tg-failed]");
+    var tgFailedMsg = tgLogin.querySelector("[data-tg-failed-msg]");
+    var tgLoginStatus = tgLogin.querySelector("[data-tg-status]");
+    var tgForms = {};
+    tgLogin.querySelectorAll("[data-tg-form]").forEach(function (form) {
+      tgForms[form.getAttribute("data-tg-form")] = form;
+    });
+    var tgTimer = null;
+    var tgSending = false;
+
+    var tgRenderLog = function (entries) {
+      if (!tgLogEl) return;
+      tgLogEl.textContent = "";
+      entries.forEach(function (entry) {
+        var li = document.createElement("li");
+        var stamp = document.createElement("span");
+        stamp.className = "mono";
+        stamp.textContent = entry.ts + " ";
+        li.appendChild(stamp);
+        li.appendChild(document.createTextNode(tgLabel(entry.msg)));
+        tgLogEl.appendChild(li);
+      });
+    };
+
+    var tgRender = function (data) {
+      if (tgStageEl) tgStageEl.textContent = tgLabel(data.stage);
+      if (tgDeliveryEl) {
+        tgDeliveryEl.textContent = data.delivery ? (tgDeliveryLabels[data.delivery] || data.delivery) : "—";
+      }
+      tgRenderLog(data.log || []);
+      Object.keys(tgForms).forEach(function (kind) {
+        var form = tgForms[kind];
+        if (data.awaiting === kind) {
+          if (form.hidden) {
+            form.hidden = false;
+            var field = form.querySelector("[name=value]");
+            if (field) field.focus();
+          }
+        } else {
+          form.hidden = true;
+        }
+      });
+      if (tgAttemptBox) tgAttemptBox.hidden = !(data.stage === "awaiting_code" && data.error === "code_invalid");
+      if (tgAttemptsEl) tgAttemptsEl.textContent = (data.attempts || 0) + "/" + (data.max_attempts || 3);
+      if (tgDoneEl) tgDoneEl.hidden = data.stage !== "done";
+      if (tgFailedEl) tgFailedEl.hidden = data.stage !== "failed";
+      if (tgFailedMsg && data.stage === "failed") tgFailedMsg.textContent = tgLabel(data.error || "login_failed");
+      return !data.finished;
+    };
+
+    var tgTick = function () {
+      fetch(tgStateUrl, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (!data) return;
+          if (!tgRender(data) && tgTimer) { window.clearInterval(tgTimer); tgTimer = null; }
+        })
+        .catch(function () { /* transient: the next tick retries */ });
+    };
+
+    Object.keys(tgForms).forEach(function (kind) {
+      tgForms[kind].addEventListener("submit", function (event) {
+        event.preventDefault();
+        var form = tgForms[kind];
+        var field = form.querySelector("[name=value]");
+        var value = field ? field.value.trim() : "";
+        if (!value || tgSending) { if (field && !value) field.focus(); return; }
+        tgSending = true;
+        if (tgLoginStatus) tgLoginStatus.textContent = "";
+        var meta = document.querySelector('meta[name="csrf-token"]');
+        var tgFail = function () {
+          tgSending = false;
+          if (tgLoginStatus) tgLoginStatus.textContent = tgLogin.getAttribute("data-tg-error") || "";
+        };
+        fetch(tgInputUrl, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-CSRFToken": meta ? meta.getAttribute("content") : ""
+          },
+          body: JSON.stringify({ type: kind, value: value })
+        }).then(function (r) {
+          tgSending = false;
+          if (!r.ok) { tgFail(); return; }
+          if (field) field.value = "";   // the code/password does not linger in the page
+          form.hidden = true;
+          tgTick();
+        }).catch(tgFail);
+      });
+    });
+
+    tgTimer = window.setInterval(tgTick, 2000);
+    tgTick();
+  }
+
+  // Telegram session folder scan: list SESSIONS_DIR (filenames only) and fill the path field.
+  // <div data-tg-scan="<url>" data-tg-scan-error data-tg-scan-empty>
+  var tgScan = document.querySelector("[data-tg-scan]");
+  if (tgScan && window.fetch) {
+    var tgScanUrl = tgScan.getAttribute("data-tg-scan");
+    var tgScanButton = tgScan.querySelector("[data-tg-scan-button]");
+    var tgScanStatus = tgScan.querySelector("[data-tg-scan-status]");
+    var tgScanList = tgScan.querySelector("[data-tg-scan-list]");
+    var tgScanRow = tgScan.querySelector("[data-tg-scan-row]");
+    var tgPathField = document.getElementById("f-session_path");
+    if (tgScanButton && tgScanList && tgScanRow) {
+      tgScanList.removeChild(tgScanRow);   // the row stays as a template only
+      var tgScanSay = function (attr) {
+        if (tgScanStatus) tgScanStatus.textContent = tgScan.getAttribute(attr) || "";
+      };
+      tgScanButton.addEventListener("click", function () {
+        tgScanButton.disabled = true;
+        if (tgScanStatus) tgScanStatus.textContent = "";
+        fetch(tgScanUrl, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            tgScanButton.disabled = false;
+            tgScanList.textContent = "";
+            if (!data) { tgScanSay("data-tg-scan-error"); return; }
+            var items = data.items || [];
+            if (!items.length) { tgScanSay("data-tg-scan-empty"); return; }
+            items.forEach(function (item) {
+              var row = tgScanRow.cloneNode(true);
+              row.removeAttribute("hidden");
+              row.querySelector("[data-tg-scan-name]").textContent = item.filename;
+              row.querySelector("[data-tg-scan-meta]").textContent =
+                [item.phone, item.saved_at].filter(Boolean).join(" · ");
+              row.querySelector("[data-tg-scan-use]").addEventListener("click", function () {
+                if (!tgPathField) return;
+                tgPathField.value = item.filename;
+                tgPathField.focus();
+              });
+              tgScanList.appendChild(row);
+            });
+          })
+          .catch(function () { tgScanButton.disabled = false; tgScanSay("data-tg-scan-error"); });
+      });
+    }
   }
 
   // Product action form: show only the fields used by the selected action.

@@ -55,10 +55,11 @@ def job_detail(job_id: int):
         from contextlib import suppress
 
         from app.extensions import get_redis
+        from app.services import tg_login_state as tg_state
         with suppress(Exception):
-            r = get_redis()
-            awaiting_code = bool(r.get(f"tg:awaiting_code:{job_id}"))
-            awaiting_2fa = bool(r.get(f"tg:awaiting_2fa:{job_id}"))
+            awaiting = tg_state.awaiting(tg_state.read(get_redis(), job_id))
+            awaiting_code = awaiting == "code"
+            awaiting_2fa = awaiting == "password"
     return render_template("operations/job_detail.html", job=job,
                            awaiting_code=awaiting_code, awaiting_2fa=awaiting_2fa)
 

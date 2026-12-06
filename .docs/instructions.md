@@ -82,6 +82,9 @@ docker compose up -d --build      # migrate (one-off) → web, worker, scheduler
 - Set `APP_ENCRYPTION_KEY` (`flask security gen-key`). If secrets were stored before it was set, run
   `flask security rotate-encryption` once afterwards. **All stock is encrypted with this key: losing it
   loses the stock.** Keep a copy off the server, separate from the database backups.
+- `SESSIONS_DIR` (default: `sessions/` next to the application) is the only directory Telegram session
+  files may be imported from. It is created on demand with mode 0700; keep it off any public path and
+  delete the files once the accounts are in stock — they are full account access.
 - The image runs as a non-root user and includes `pg_dump` 16 for in-app backups.
 - Building the image needs Docker Hub (`python:3.13-slim-bookworm`) and the PostgreSQL apt repository.
 
@@ -162,6 +165,26 @@ At least one active admin must remain, and admins cannot disable themselves.
     `{note}`, `{claimed_at}`.
   Actions run as jobs with up to 5 attempts. A failed action never undoes a delivery; it shows on the
   overview, in Jobs and in the audit log.
+- **Telegram accounts** — add a pre-owned account to the stock of a *Telegram account* product in one
+  of three ways (`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` are required for all of them):
+  - *Manual login* — you have the number but no session. Enter the product and the phone; the hub
+    starts a login job and opens a **progress page**. The job asks Telegram for the code itself and
+    keeps one connection open for the whole login (a code is only valid in the session that asked for
+    it), so leave the page open: it shows the stage, a log and the form for whatever is needed next —
+    the login code, then the 2FA password if the account has one. If the code sent to the Telegram app
+    cannot be used, the hub asks Telegram to resend it as SMS. A wrong code can be retyped (three
+    attempts); five minutes of silence fails the job. Without JavaScript, use the input form on the
+    job page instead. One login holds a worker slot while it waits.
+  - *Import session* — paste a Telethon session string, or import a session file: type a file name
+    from the server's session folder (`SESSIONS_DIR`, created on demand with mode 0700) or press
+    **Scan session folder** and pick one of the `*.json` files found there
+    (`{"phone": ..., "session": ..., "saved_at": ...}`). Only files inside that folder can be read;
+    paths that point outside it, and symlinks that leave it, are refused. Leave the phone blank to
+    take it from the file.
+  - *5SIM generator* — buy a virtual number through 5SIM (`FIVESIM_API_KEY`) and log in automatically;
+    the code arrives as an SMS on the order.
+  Sessions are stored encrypted in the stock item and never written to files, logs or API responses.
+  Codes and 2FA passwords live only in Redis for the length of the login.
 - **Endpoints** (integrations) — webhook targets (generic REST: base URL + HMAC secret) and your own
   Telegram bots (Bot API token from @BotFather). Secrets are encrypted, write-only and shown only as
   `••••1234`. **Test connection** checks the endpoint. Addresses in link-local / metadata ranges are
@@ -220,6 +243,8 @@ rewrite). The test suite runs every migration from an empty database.
 | Buyer sees "already claimed" | the link was claimed from another browser, the view limit is used up, or cookies are blocked; check the link's history, then reveal the item (admin) or create a new link |
 | Buyer pages answer 429 / 503 | rate limit hit (wait 5 minutes) / Redis unreachable |
 | Action failed | `/jobs/<id>` and the link's audit entries; the delivery itself stands |
+| Manual Telegram login asks for nothing | the progress page needs the worker on the `telegram` queue and Redis; check `/jobs/<id>` |
+| "Only files inside the server's sessions folder" | put the file in `SESSIONS_DIR` (no symlinks out of it) and use its file name |
 | 403 on a POST from a script | send `X-CSRFToken` and an `Origin`/`Referer` of the same host |
 
 Logs are JSON on stdout (`LOG_FORMAT=text` for development). Tokens, `key=value` secrets and bearer

@@ -7,8 +7,10 @@ Security invariants verified:
 """
 from __future__ import annotations
 
-import base64
+import contextlib
 import json
+import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -16,8 +18,9 @@ import pytest
 from app.common import crypto
 from app.extensions import db
 from app.jobs.core import PermanentJobError
-from app.models import DeliveryLink, Product, StockItem
+from app.models import DeliveryLink, Job, Product, StockItem
 from app.services import delivery
+from app.services import tg_login_state as tg_state
 from tests.conftest import csrf_token
 
 SESSION_STRING = "1BQAN_FAKE_SESSION_STRING_FOR_TESTS_ONLY"
@@ -57,26 +60,118 @@ def buyer_client(app):
     return client
 
 
+@pytest.fixture
+def tg_creds(app):
+    """Telethon credentials the service needs; the client itself is always faked."""
+    before = (app.config["TELEGRAM_API_ID"], app.config["TELEGRAM_API_HASH"])
+    app.config["TELEGRAM_API_ID"] = "1234567"
+    app.config["TELEGRAM_API_HASH"] = "fake-api-hash"
+    yield
+    app.config["TELEGRAM_API_ID"], app.config["TELEGRAM_API_HASH"] = before
+
+
+@pytest.fixture
+def sessions_dir(app, tmp_path):
+    """Point SESSIONS_DIR at a scratch directory (never the repository's own sessions/)."""
+    before = app.config["SESSIONS_DIR"]
+    app.config["SESSIONS_DIR"] = str(tmp_path)
+    yield tmp_path
+    app.config["SESSIONS_DIR"] = before
+
+
+def _sent_code(type_name: str = "SentCodeTypeSms", *, next_type=None, phone_code_hash: str = "hash-1"):
+    return SimpleNamespace(type=type(type_name, (), {})(), next_type=next_type,
+                           phone_code_hash=phone_code_hash)
+
+
+class FakeTelethonClient:
+    """Telethon stand-in that records every call, so a test can prove one client ran the flow."""
+
+    def __init__(self, session, api_id, api_hash):
+        self.session = SimpleNamespace(save=lambda: SESSION_STRING)
+        self.calls: list = []
+        self.connected = False
+        self.sent = _sent_code()
+        self.resent = None
+        self.sign_in_effects: list = []   # per call: None, an exception, or a callable
+
+    async def connect(self):
+        self.connected = True
+        self.calls.append(("connect",))
+
+    async def disconnect(self):
+        self.connected = False
+        self.calls.append(("disconnect",))
+
+    async def send_code_request(self, phone):
+        self.calls.append(("send_code_request", phone))
+        return self.sent
+
+    async def sign_in(self, phone=None, code=None, *, phone_code_hash=None, password=None):
+        self.calls.append(("sign_in", phone, code, phone_code_hash, bool(password)))
+        effect = self.sign_in_effects.pop(0) if self.sign_in_effects else None
+        if callable(effect):
+            effect()
+        elif effect is not None:
+            raise effect
+
+    async def __call__(self, request):
+        self.calls.append(("request", type(request).__name__))
+        if self.resent is None:
+            raise RuntimeError("resend not available")
+        return self.resent
+
+
+@contextlib.contextmanager
+def fake_telethon(**attrs):
+    """Patch telethon.TelegramClient; yields the list of clients the flow created."""
+    created: list[FakeTelethonClient] = []
+
+    def factory(session, api_id, api_hash):
+        client = FakeTelethonClient(session, api_id, api_hash)
+        for key, value in attrs.items():
+            setattr(client, key, value)
+        created.append(client)
+        return client
+
+    with patch("telethon.TelegramClient", side_effect=factory):
+        yield created
+
+
+def manual_login_job(app) -> Job:
+    from app.jobs.core import create_job
+
+    job, _ = create_job("tg_manual_login", {})
+    job.status = "running"
+    db.session.commit()
+    return job
+
+
+def login_state(app, job_id: int) -> dict:
+    return tg_state.read(app.extensions["hub_redis"], job_id) or {}
+
+
 # ── 1. tg_import_session — valid session ─────────────────────────────────────
 
 def test_import_session_valid(app):
     product_id = make_tg_product(app)
-    session_b64 = base64.b64encode(SESSION_STRING.encode()).decode()
 
     with patch("app.services.telegram.validate_session", return_value=True), app.test_request_context():
         from app.jobs.core import create_job
         from app.jobs.handlers import tg_import_session
+        from app.services import tg_sessions
 
         db.session.get(Product, product_id)
         job, _ = create_job("tg_import_session", {})
         db.session.commit()
         job = db.session.get(type(job), job.id)
 
+        # The pasted session and the 2FA password travel through Redis, never through params.
+        tg_sessions.stash_import(app.extensions["hub_redis"], job.id,
+                                 {"session_string": SESSION_STRING, "password_2fa": "mypass"})
         params = {
             "product_id": product_id,
             "phone": PHONE,
-            "session_b64": session_b64,
-            "password_2fa": "mypass",
             "label": "test-import",
             "created_by": None,
         }
@@ -98,24 +193,49 @@ def test_import_session_valid(app):
         assert item.label == "test-import"
 
 
+def test_import_form_keeps_secrets_out_of_job_params(app, admin):
+    """The job page renders jobs.params to anyone with `view`, so a pasted session string and
+    the 2FA password must never be stored there."""
+    from app.models import Job
+
+    product_id = make_tg_product(app)
+    resp = admin.post("/telegram/import", data={
+        "product_id": str(product_id),
+        "phone": PHONE,
+        "session_string": SESSION_STRING,
+        "session_path": "",
+        "password_2fa": "topsecret2fa",
+        "label": "leak-check",
+    })
+    assert resp.status_code in (200, 302, 303)
+
+    with app.app_context():
+        job = db.session.scalar(db.select(Job).where(Job.type == "tg_import_session")
+                                .order_by(Job.id.desc()))
+        assert job is not None
+        blob = json.dumps(job.params)
+        assert SESSION_STRING not in blob
+        assert "topsecret2fa" not in blob
+
+
 # ── 2. tg_import_session — invalid session ───────────────────────────────────
 
 def test_import_session_invalid(app):
     product_id = make_tg_product(app)
-    session_b64 = base64.b64encode(b"bad-session").decode()
 
     with patch("app.services.telegram.validate_session", return_value=False), app.test_request_context():
         from app.jobs.core import create_job
         from app.jobs.handlers import tg_import_session
+        from app.services import tg_sessions
 
         job, _ = create_job("tg_import_session", {})
         db.session.commit()
 
+        tg_sessions.stash_import(app.extensions["hub_redis"], job.id,
+                                 {"session_string": "bad-session", "password_2fa": ""})
         params = {
             "product_id": product_id,
             "phone": PHONE,
-            "session_b64": session_b64,
-            "password_2fa": "",
             "label": "bad-import",
             "created_by": None,
         }
@@ -220,7 +340,20 @@ def test_handoff_enqueue_idempotent(app, admin):
 
 # ── 6. tg_generator — success ────────────────────────────────────────────────
 
-def test_tg_generator_success(app):
+def _fake_login_flow(phone, cfg, *, on_stage, wait_input):
+    """Stand-in for run_login_flow: drives the caller's callbacks without touching Telegram."""
+    from app.services.telegram import LoginFailed
+
+    on_stage("sending_code")
+    on_stage("awaiting_code", delivery="sms", attempts=0)
+    code = wait_input("code", 300)
+    if not code:
+        raise LoginFailed("code_timeout")
+    on_stage("signing_in", attempts=1)
+    return SESSION_STRING
+
+
+def test_tg_generator_success(app, tg_creds):
     product_id = make_tg_product(app)
 
     mock_client = MagicMock()
@@ -231,8 +364,8 @@ def test_tg_generator_success(app):
     mock_client.finish_order.return_value = None
 
     with patch("app.services.fivesim.FiveSimClient", return_value=mock_client), \
-         patch("app.services.telegram.start_session", return_value=SESSION_STRING), \
-         app.test_request_context():
+         patch("app.services.telegram.run_login_flow", side_effect=_fake_login_flow), \
+         patch("time.sleep"), app.test_request_context():
         from app.jobs.core import create_job
         from app.jobs.handlers import tg_generator
 
@@ -243,7 +376,6 @@ def test_tg_generator_success(app):
             "product_id": product_id,
             "order_id": 999,
             "phone": PHONE,
-            "phone_code_hash": "fakehash",
             "created_by": None,
         }
         result = tg_generator(params, job)
@@ -261,14 +393,15 @@ def test_tg_generator_success(app):
 
 # ── 7. tg_generator — cancelled order ────────────────────────────────────────
 
-def test_tg_generator_cancelled(app):
+def test_tg_generator_cancelled(app, tg_creds):
     product_id = make_tg_product(app)
 
     mock_client = MagicMock()
     mock_client.check_order.return_value = {"status": "CANCELLED"}
 
     with patch("app.services.fivesim.FiveSimClient", return_value=mock_client), \
-         app.test_request_context():
+         patch("app.services.telegram.run_login_flow", side_effect=_fake_login_flow), \
+         patch("time.sleep"), app.test_request_context():
         from app.jobs.core import create_job
         from app.jobs.handlers import tg_generator
 
@@ -279,7 +412,6 @@ def test_tg_generator_cancelled(app):
             "product_id": product_id,
             "order_id": 777,
             "phone": PHONE,
-            "phone_code_hash": "fakehash",
             "created_by": None,
         }
         with pytest.raises(PermanentJobError, match="CANCELLED"):
@@ -428,3 +560,447 @@ def test_telegram_account_shared_mode_rejected(app):
             delivery.add_tg_stock(product, "test", PHONE, SESSION_STRING, "", None)
     assert exc_info.value.code == "not_allowed"
     assert "shared" in exc_info.value.message
+
+
+# ── 13. tg_manual_login — happy path (one client for the whole login) ────────
+
+def _run_manual_login(app, product_id: int, *, inputs=None, effects=None, client_attrs=None,
+                      code_wait: int | None = None):
+    """Run tg_manual_login with a faked Telethon client. Returns (result/exception, job id, clients)."""
+    from app.jobs.handlers import tg_manual_login
+
+    with app.test_request_context():
+        job = manual_login_job(app)
+        r = app.extensions["hub_redis"]
+        for kind, value in (inputs or []):
+            tg_state.put_input(r, job.id, kind, value)
+        attrs = dict(client_attrs or {})
+        if effects is not None:
+            attrs["sign_in_effects"] = list(effects)
+        stack = contextlib.ExitStack()
+        if code_wait is not None:
+            stack.enter_context(patch("app.services.telegram.CODE_WAIT_S", code_wait))
+            stack.enter_context(patch("app.services.telegram.PASSWORD_WAIT_S", code_wait))
+        with stack, fake_telethon(**attrs) as clients:
+            params = {"product_id": product_id, "phone": PHONE, "created_by": None}
+            try:
+                outcome: object = tg_manual_login(params, job)
+            except Exception as exc:  # the caller asserts on the failure
+                outcome = exc
+        return outcome, job.id, clients
+
+
+def _db_dump(app) -> str:
+    rows = []
+    for table in ("stock_items", "jobs", "audit_events", "delivery_links"):
+        for row in db.session.execute(db.text(f"SELECT * FROM {table}")).mappings().all():  # noqa: S608
+            rows.append({k: str(v) for k, v in row.items()})
+    return json.dumps(rows)
+
+
+def test_manual_login_success(app, tg_creds):
+    product_id = make_tg_product(app)
+    result, job_id, clients = _run_manual_login(app, product_id, inputs=[("code", "12345")])
+
+    assert isinstance(result, dict)
+    assert result == {"phone": PHONE[-4:]}          # masked, no full phone in the job result
+    assert login_state(app, job_id)["stage"] == "done"
+
+    with app.app_context():
+        item = db.session.scalar(db.select(StockItem).where(StockItem.label == f"manual-{PHONE[-4:]}"))
+        assert item is not None
+        assert SESSION_STRING not in item.payload_enc
+        assert json.loads(crypto.decrypt(item.payload_enc))["session_string"] == SESSION_STRING
+        dump = _db_dump(app)
+        assert SESSION_STRING not in dump and "12345" not in dump
+
+
+def test_manual_login_uses_one_client_for_code_and_sign_in(app, tg_creds):
+    """Regression (root cause): the code request and the sign-in must share one client/session.
+
+    The old code requested the code on a throwaway client and signed in on a fresh one, so the
+    phone_code_hash never matched the session that asked for the code.
+    """
+    product_id = make_tg_product(app)
+    _, _, clients = _run_manual_login(app, product_id, inputs=[("code", "12345")])
+
+    assert len(clients) == 1, "the whole login must run on a single TelegramClient"
+    names = [call[0] for call in clients[0].calls]
+    assert names.count("send_code_request") == 1
+    assert names.count("sign_in") == 1
+    assert names.index("send_code_request") < names.index("sign_in")
+    assert names[-1] == "disconnect"
+    # The hash handed to sign_in is the one this client received from send_code_request.
+    sign_in = next(call for call in clients[0].calls if call[0] == "sign_in")
+    assert sign_in[3] == clients[0].sent.phone_code_hash
+
+
+def test_manual_login_forces_sms_when_the_code_goes_to_the_app(app, tg_creds):
+    """An app code is useless to us: resend as SMS and keep the *new* hash (and the new type)."""
+    product_id = make_tg_product(app)
+    sent = _sent_code("SentCodeTypeApp", next_type=object(), phone_code_hash="hash-app")
+    resent = _sent_code("SentCodeTypeSms", phone_code_hash="hash-sms")
+    _, job_id, clients = _run_manual_login(app, product_id, inputs=[("code", "12345")],
+                                           client_attrs={"sent": sent, "resent": resent})
+
+    assert ("request", "ResendCodeRequest") in clients[0].calls
+    sign_in = next(call for call in clients[0].calls if call[0] == "sign_in")
+    assert sign_in[3] == "hash-sms"
+    assert login_state(app, job_id)["delivery"] == "sms"
+
+
+# ── 14. tg_manual_login — 2FA ────────────────────────────────────────────────
+
+def test_manual_login_2fa(app, tg_creds):
+    from telethon.errors import SessionPasswordNeededError
+
+    product_id = make_tg_product(app)
+    seen: dict = {}
+
+    def _need_password():
+        # The operator answers only once the job asks: write the password when the first sign-in fails.
+        r = app.extensions["hub_redis"]
+        job_id = db.session.scalar(db.select(db.func.max(Job.id)))
+        tg_state.put_input(r, job_id, "password", "cloud-pass")
+        raise SessionPasswordNeededError(request=None)
+
+    def _capture():
+        job_id = db.session.scalar(db.select(db.func.max(Job.id)))
+        seen["state"] = login_state(app, job_id)
+
+    result, job_id, clients = _run_manual_login(
+        app, product_id, inputs=[("code", "12345")], effects=[_need_password, _capture])
+
+    assert isinstance(result, dict), result
+    assert login_state(app, job_id)["stage"] == "done"
+    # The job announced the 2FA stage before the password arrived.
+    assert "awaiting_2fa" in [entry["msg"] for entry in login_state(app, job_id)["log"]]
+    assert seen["state"]["stage"] == "signing_in"
+    password_call = clients[0].calls[-2]
+    assert password_call[0] == "sign_in" and password_call[4] is True
+    with app.app_context():
+        item = db.session.scalar(db.select(StockItem).where(StockItem.label == f"manual-{PHONE[-4:]}"))
+        payload = json.loads(crypto.decrypt(item.payload_enc))
+        assert payload["password_2fa"] == "cloud-pass"   # encrypted, never in the job result
+        assert "cloud-pass" not in _db_dump(app)
+
+
+# ── 15. tg_manual_login — wrong code, then a good one ───────────────────────
+
+def test_manual_login_wrong_code_then_success(app, tg_creds):
+    from telethon.errors import PhoneCodeInvalidError
+
+    product_id = make_tg_product(app)
+    seen: dict = {}
+
+    def _invalid_then_retry():
+        r = app.extensions["hub_redis"]
+        job_id = db.session.scalar(db.select(db.func.max(Job.id)))
+        tg_state.put_input(r, job_id, "code", "54321")
+        raise PhoneCodeInvalidError(request=None)
+
+    def _capture():
+        job_id = db.session.scalar(db.select(db.func.max(Job.id)))
+        seen["state"] = login_state(app, job_id)
+
+    result, job_id, clients = _run_manual_login(
+        app, product_id, inputs=[("code", "11111")], effects=[_invalid_then_retry, _capture])
+
+    assert isinstance(result, dict), result
+    # Between the two attempts the job went back to awaiting_code with the attempt counter.
+    log = [entry["msg"] for entry in seen["state"]["log"]]
+    assert "code_invalid" in log and log.count("awaiting_code") == 2
+    assert login_state(app, job_id)["stage"] == "done"
+    assert len([c for c in clients[0].calls if c[0] == "sign_in"]) == 2
+
+
+def test_manual_login_wrong_code_three_times_fails(app, tg_creds):
+    from telethon.errors import PhoneCodeInvalidError
+
+    product_id = make_tg_product(app)
+
+    def _invalid_then_retry():
+        r = app.extensions["hub_redis"]
+        job_id = db.session.scalar(db.select(db.func.max(Job.id)))
+        tg_state.put_input(r, job_id, "code", "54321")
+        raise PhoneCodeInvalidError(request=None)
+
+    result, job_id, clients = _run_manual_login(
+        app, product_id, inputs=[("code", "11111")],
+        effects=[_invalid_then_retry, _invalid_then_retry, _invalid_then_retry])
+
+    assert isinstance(result, PermanentJobError)
+    assert "code_invalid" in str(result)
+    state = login_state(app, job_id)
+    assert state["stage"] == "failed" and state["error"] == "code_invalid"
+    assert len([c for c in clients[0].calls if c[0] == "sign_in"]) == 3   # not a fourth attempt
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(StockItem.id))) == 0
+
+
+# ── 16. tg_manual_login — no code at all ────────────────────────────────────
+
+def test_manual_login_timeout(app, tg_creds):
+    product_id = make_tg_product(app)
+    result, job_id, clients = _run_manual_login(app, product_id, code_wait=1)
+
+    assert isinstance(result, PermanentJobError)
+    assert "code_timeout" in str(result)
+    state = login_state(app, job_id)
+    assert state["stage"] == "failed" and state["error"] == "code_timeout"
+    assert [c[0] for c in clients[0].calls].count("sign_in") == 0
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(StockItem.id))) == 0
+
+
+# ── 17. login state endpoint ─────────────────────────────────────────────────
+
+def test_login_state_endpoint(app, admin):
+    with app.test_request_context():
+        job = manual_login_job(app)
+        job_id = job.id
+        r = app.extensions["hub_redis"]
+        tg_state.start(r, job_id, phone_tail=PHONE[-4:])
+        tg_state.set_stage(r, job_id, "awaiting_code", delivery="sms", attempts=0)
+
+    resp = admin.get(f"/api/v1/telegram/login/{job_id}")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["stage"] == "awaiting_code"
+    assert body["awaiting"] == "code"
+    assert body["delivery"] == "sms"
+    assert body["phone_tail"] == PHONE[-4:]
+    assert body["finished"] is False
+    assert [entry["msg"] for entry in body["log"]][-1] == "awaiting_code"
+    assert PHONE not in resp.get_data(as_text=True)
+    assert resp.headers["Cache-Control"] == "no-store"
+
+    with app.test_request_context():
+        tg_state.set_stage(app.extensions["hub_redis"], job_id, "awaiting_2fa")
+    body = admin.get(f"/api/v1/telegram/login/{job_id}").get_json()
+    assert body["stage"] == "awaiting_2fa" and body["awaiting"] == "password"
+
+
+def test_login_state_endpoint_rejects_other_job_types(app, admin):
+    with app.test_request_context():
+        from app.jobs.core import create_job
+        job, _ = create_job("stock.purge", {})
+        db.session.commit()
+        job_id = job.id
+
+    assert admin.get(f"/api/v1/telegram/login/{job_id}").status_code == 404
+    assert admin.get("/api/v1/telegram/login/999999").status_code == 404
+    assert admin.get(f"/telegram/login/{job_id}").status_code == 404
+
+
+def test_login_progress_page_renders(app, admin, rendered):
+    with app.test_request_context():
+        job = manual_login_job(app)
+        job_id = job.id
+        tg_state.start(app.extensions["hub_redis"], job_id, phone_tail=PHONE[-4:])
+
+    resp = admin.get(f"/telegram/login/{job_id}")
+    assert resp.status_code == 200
+    assert "delivery/telegram_login_progress.html" in rendered
+    html = resp.get_data(as_text=True)
+    assert PHONE not in html
+    assert f'data-tg-login="/api/v1/telegram/login/{job_id}"' in html
+
+
+def test_login_post_redirects_to_the_progress_page(app, admin):
+    product_id = make_tg_product(app)
+    # RQ runs synchronously in tests, so the login itself is stubbed out here.
+    with patch("app.services.telegram.run_login_flow", return_value=SESSION_STRING):
+        resp = admin.post("/telegram/login", data={"product_id": str(product_id), "phone": PHONE})
+    assert resp.status_code == 302
+    with app.app_context():
+        job = db.session.scalar(db.select(Job).where(Job.type == "tg_manual_login"))
+        assert job is not None
+        assert "phone_code_hash" not in job.params      # the job requests the code itself
+        assert resp.headers["Location"].endswith(f"/telegram/login/{job.id}")
+
+
+# ── 18. job input API — hardened ─────────────────────────────────────────────
+
+def test_job_input_api_validation(app, admin):
+    from app.jobs.core import create_job
+
+    with app.test_request_context():
+        other, _ = create_job("stock.purge", {})
+        queued = manual_login_job(app)
+        queued.status = "queued"
+        waiting = manual_login_job(app)
+        db.session.commit()
+        other_id, queued_id, waiting_id = other.id, queued.id, waiting.id
+        r = app.extensions["hub_redis"]
+        tg_state.start(r, waiting_id, phone_tail="4567")
+
+    def post(job_id, body):
+        return admin.post(f"/api/v1/jobs/{job_id}/input", json=body)
+
+    assert post(999999, {"type": "code", "value": "12345"}).status_code == 404   # no such job
+    assert post(other_id, {"type": "code", "value": "12345"}).status_code == 404  # wrong job type
+    assert post(queued_id, {"type": "code", "value": "12345"}).status_code == 409  # not running
+    # Running, but the job is not waiting for anything yet (stage "queued").
+    assert post(waiting_id, {"type": "code", "value": "12345"}).status_code == 409
+
+    with app.test_request_context():
+        tg_state.set_stage(app.extensions["hub_redis"], waiting_id, "awaiting_code")
+
+    assert post(waiting_id, {"type": "pin", "value": "12345"}).status_code == 422   # unknown kind
+    assert post(waiting_id, {"type": "password", "value": "x"}).status_code == 409  # wrong kind now
+    assert post(waiting_id, {"type": "code", "value": ""}).status_code == 422
+    assert post(waiting_id, {"type": "code", "value": "9" * 513}).status_code == 422
+
+    with app.app_context():
+        assert app.extensions["hub_redis"].get(tg_state.input_key(waiting_id)) is None
+
+    assert post(waiting_id, {"type": "code", "value": "12345"}).status_code == 200
+    with app.app_context():
+        raw = app.extensions["hub_redis"].get(tg_state.input_key(waiting_id))
+        assert json.loads(raw) == {"type": "code", "value": "12345"}
+        ttl = app.extensions["hub_redis"].ttl(tg_state.input_key(waiting_id))
+        assert ttl >= tg_state.CODE_WAIT_S     # the TTL covers the whole wait window
+
+
+def test_job_input_api_accepts_the_job_page_fallback_form(app, admin):
+    with app.test_request_context():
+        job = manual_login_job(app)
+        job_id = job.id
+        r = app.extensions["hub_redis"]
+        tg_state.start(r, job_id, phone_tail="4567")
+        tg_state.set_stage(r, job_id, "awaiting_2fa")
+
+    # The job-detail form posts {"input": ...} without a type: it answers what the job expects.
+    assert admin.post(f"/api/v1/jobs/{job_id}/input", json={"input": "cloud-pass"}).status_code == 200
+    with app.app_context():
+        raw = app.extensions["hub_redis"].get(tg_state.input_key(job_id))
+        assert json.loads(raw)["type"] == "password"
+
+
+def test_job_input_api_needs_permission(app, viewer):
+    with app.test_request_context():
+        job = manual_login_job(app)
+        job_id = job.id
+        tg_state.start(app.extensions["hub_redis"], job_id, phone_tail="4567")
+
+    assert viewer.post(f"/api/v1/jobs/{job_id}/input", json={"type": "code", "value": "1"}).status_code == 403
+    assert viewer.get(f"/api/v1/telegram/login/{job_id}").status_code == 403
+    assert viewer.get("/api/v1/telegram/sessions").status_code == 403
+
+
+# ── 19. session files — path import and folder scan ─────────────────────────
+
+def write_session_file(directory, name: str, *, phone: str = PHONE, session: str = SESSION_STRING):
+    path = directory / name
+    path.write_text(json.dumps({"phone": phone, "session": session, "saved_at": "2026-12-01T10:00:00"}),
+                    encoding="utf-8")
+    return path
+
+
+def test_resolve_accepts_a_file_inside_sessions_dir(app, sessions_dir):
+    from app.services import tg_sessions
+
+    write_session_file(sessions_dir, "account.json")
+    with app.app_context():
+        resolved = tg_sessions.resolve("account.json", app.config)
+        assert resolved == str((sessions_dir / "account.json").resolve())
+        assert tg_sessions.resolve(resolved, app.config) == resolved
+        data = tg_sessions.read_session_file(resolved)
+        assert data["session"] == SESSION_STRING and data["phone"] == PHONE
+
+
+def test_resolve_rejects_escapes_and_symlinks(app, sessions_dir, tmp_path):
+    from app.common.errors import ApiError
+    from app.services import tg_sessions
+
+    outside = tmp_path.parent / "outside-secret.json"
+    write_session_file(tmp_path.parent, "outside-secret.json")
+    os.symlink(outside, sessions_dir / "link.json")
+
+    with app.app_context():
+        for value in ("../outside-secret.json", str(outside), "link.json",
+                      "subdir/../../outside-secret.json"):
+            with pytest.raises(ApiError) as exc_info:
+                tg_sessions.resolve(value, app.config)
+            assert exc_info.value.code == "outside_sessions_dir", value
+        with pytest.raises(ApiError) as missing:
+            tg_sessions.resolve("nope.json", app.config)
+        assert missing.value.code == "not_a_file"
+        with pytest.raises(ApiError):
+            tg_sessions.resolve("", app.config)
+        os.mkdir(sessions_dir / "folder.json")
+        with pytest.raises(ApiError) as not_file:
+            tg_sessions.resolve("folder.json", app.config)
+        assert not_file.value.code == "not_a_file"
+
+
+def test_import_session_from_a_path(app, sessions_dir):
+    product_id = make_tg_product(app)
+    write_session_file(sessions_dir, "import-me.json")
+
+    with patch("app.services.telegram.validate_session", return_value=True), app.test_request_context():
+        from app.jobs.core import create_job
+        from app.jobs.handlers import tg_import_session
+
+        job, _ = create_job("tg_import_session", {})
+        db.session.commit()
+        result = tg_import_session({"product_id": product_id, "phone": "", "session_path": "import-me.json",
+                                    "label": "from-file", "created_by": None}, job)
+
+    assert result == {"phone": PHONE[-4:]}
+    with app.app_context():
+        item = db.session.scalar(db.select(StockItem).where(StockItem.label == "from-file"))
+        assert item is not None
+        payload = json.loads(crypto.decrypt(item.payload_enc))
+        assert payload["session_string"] == SESSION_STRING and payload["phone"] == PHONE
+        assert SESSION_STRING not in _db_dump(app)
+
+
+def test_import_session_rejects_a_path_outside_sessions_dir(app, sessions_dir, tmp_path):
+    product_id = make_tg_product(app)
+    write_session_file(tmp_path.parent, "outside-secret2.json")
+
+    with app.test_request_context():
+        from app.jobs.core import create_job
+        from app.jobs.handlers import tg_import_session
+
+        job, _ = create_job("tg_import_session", {})
+        db.session.commit()
+        with pytest.raises(PermanentJobError, match="outside_sessions_dir"):
+            tg_import_session({"product_id": product_id, "phone": PHONE,
+                               "session_path": str(tmp_path.parent / "outside-secret2.json"),
+                               "created_by": None}, job)
+
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(StockItem.id))) == 0
+
+
+def test_import_form_rejects_a_path_escape(app, admin, sessions_dir, tmp_path):
+    product_id = make_tg_product(app)
+    write_session_file(tmp_path.parent, "outside-secret3.json")
+
+    resp = admin.post("/telegram/import", data={"product_id": str(product_id), "phone": PHONE,
+                                                "session_path": "../outside-secret3.json"})
+    assert resp.status_code == 422
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(Job.id))) == 0
+
+
+def test_sessions_scan_returns_filenames_only(app, admin, sessions_dir, tmp_path):
+    write_session_file(sessions_dir, "b-account.json")
+    write_session_file(sessions_dir, "a-account.json", phone="+15550001111")
+    (sessions_dir / "notes.txt").write_text("ignored", encoding="utf-8")
+    (sessions_dir / "broken.json").write_text("{not json", encoding="utf-8")
+    os.symlink(tmp_path.parent / "b-account.json", sessions_dir / "linked.json")
+
+    resp = admin.get("/api/v1/telegram/sessions")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    names = [item["filename"] for item in body["items"]]
+    assert names == ["a-account.json", "b-account.json", "broken.json"]   # no .txt, no symlink
+    raw = resp.get_data(as_text=True)
+    assert str(sessions_dir) not in raw and SESSION_STRING not in raw
+    first = next(item for item in body["items"] if item["filename"] == "a-account.json")
+    assert first["phone"] == "+15550001111" and first["saved_at"] == "2026-12-01T10:00:00"
+    assert next(item for item in body["items"] if item["filename"] == "broken.json")["readable"] is False

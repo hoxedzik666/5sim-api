@@ -385,21 +385,22 @@ def stock_purge(params: dict[str, Any], job: Job) -> dict[str, Any]:
 
 # ── Telegram account delivery (ADR-011) ─────────────────────────────────────
 
-@handler("tg_generator", queue="telegram", timeout=360, max_attempts=1,
+@handler("tg_generator", queue="telegram", timeout=1200, max_attempts=1,
          manual=True, permission="stock.write")
 def tg_generator(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
+    """Log in to a freshly bought 5SIM number. 5SIM plays the operator: its SMS carries the code."""
     import time
 
-    from app.extensions import db
+    from app.extensions import db, get_redis
     from app.models import Product
     from app.services import delivery
     from app.services import fivesim as fsvc
     from app.services import telegram as tgsvc
+    from app.services import tg_login_state as state
 
     product_id = params["product_id"]
     order_id = params["order_id"]
     phone = params["phone"]
-    phone_code_hash = params.get("phone_code_hash", "")
     created_by = params.get("created_by")
 
     client = fsvc.FiveSimClient(current_app.config["FIVESIM_API_KEY"])
@@ -407,51 +408,73 @@ def tg_generator(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
     if not product:
         raise PermanentJobError(f"product {product_id} not found")
 
-    code = ""
-    for _ in range(60):   # up to 5 min
-        time.sleep(5)
-        data = client.check_order(order_id)
-        if data.get("status") == "RECEIVED":
-            sms = data.get("sms") or []
-            if sms:
-                text = sms[-1].get("text", "")
-                m = re.search(r"\b(\d{5,6})\b", text)
-                if m:
-                    code = m.group(1)
-                    break
-        if data.get("status") in ("CANCELLED", "TIMEOUT", "BANNED"):
-            raise PermanentJobError(f"order {order_id} status: {data.get('status')}")
+    r = get_redis()
+    state.start(r, job.id, phone_tail=phone[-4:])
+    dead_status = ""
+    served: set[str] = set()
 
-    if not code:
-        client.cancel_order(order_id)
-        raise PermanentJobError(f"no SMS code received for order {order_id}")
+    def _on_stage(stage: str, **data: Any) -> None:
+        state.set_stage(r, job.id, stage, **data)
+
+    def _wait_sms(kind: str, timeout: int) -> str | None:
+        nonlocal dead_status
+        if kind != "code":
+            return None  # a fresh 5SIM number has no 2FA password to answer with
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            time.sleep(5)
+            data = client.check_order(order_id)
+            if data.get("status") == "RECEIVED":
+                for sms in reversed(data.get("sms") or []):
+                    m = re.search(r"\b(\d{5,6})\b", sms.get("text", ""))
+                    if m and m.group(1) not in served:
+                        served.add(m.group(1))
+                        return m.group(1)
+            if data.get("status") in ("CANCELLED", "TIMEOUT", "BANNED"):
+                dead_status = str(data.get("status"))
+                return None
+        return None
 
     try:
-        session_string = tgsvc.start_session(phone, code, phone_code_hash, None,
-                                              current_app.config)
-        label = f"5sim-{order_id}"
-        delivery.add_tg_stock(product, label, phone, session_string, "", created_by)
+        session_string = tgsvc.run_login_flow(phone, current_app.config,
+                                              on_stage=_on_stage, wait_input=_wait_sms)
+    except Exception as exc:
+        state.set_stage(r, job.id, "failed", error=getattr(exc, "code", "login_failed"))
+        if dead_status:
+            raise PermanentJobError(f"order {order_id} status: {dead_status}") from exc
+        client.cancel_order(order_id)
+        if isinstance(exc, tgsvc.LoginFailed):
+            raise PermanentJobError(f"telegram login failed: {exc.code}") from exc
+        raise
+
+    try:
+        delivery.add_tg_stock(product, f"5sim-{order_id}", phone, session_string, "", created_by)
         db.session.commit()
         client.finish_order(order_id)
     except Exception:
         client.cancel_order(order_id)
+        state.set_stage(r, job.id, "failed", error="save_failed")
         raise
+    state.set_stage(r, job.id, "done")
     return {"order_id": order_id}
 
 
-@handler("tg_manual_login", queue="telegram", timeout=720, max_attempts=1,
+@handler("tg_manual_login", queue="telegram", timeout=1800, max_attempts=1,
          manual=True, permission="stock.write")
 def tg_manual_login(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
-    import time
+    """Interactive login: this job requests the code itself and waits for the operator to type it.
 
+    It holds a worker slot while waiting — intended, it runs on the dedicated `telegram` queue.
+    Progress goes to Redis (`tg:login:<job id>`); the panel polls it and posts the answers back.
+    """
     from app.extensions import db, get_redis
     from app.models import Product
     from app.services import delivery
     from app.services import telegram as tgsvc
+    from app.services import tg_login_state as state
 
     product_id = params["product_id"]
     phone = params["phone"]
-    phone_code_hash = params["phone_code_hash"]
     created_by = params.get("created_by")
 
     product = db.session.get(Product, product_id)
@@ -459,69 +482,77 @@ def tg_manual_login(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
         raise PermanentJobError(f"product {product_id} not found")
 
     r = get_redis()
-    r.setex(f"tg:awaiting_code:{job.id}", 720, "1")
+    tail = phone[-4:]
+    state.start(r, job.id, phone_tail=tail)
+    password = ""
 
-    code = None
-    for _ in range(200):   # up to ~600 s
-        time.sleep(3)
-        raw = r.get(f"tg:input:{job.id}")
-        if raw:
-            code = raw.decode().strip()
-            r.delete(f"tg:input:{job.id}")
-            break
+    def _on_stage(stage: str, **data: Any) -> None:
+        state.set_stage(r, job.id, stage, **data)
 
-    if not code:
-        r.delete(f"tg:awaiting_code:{job.id}")
-        raise PermanentJobError("no code received within timeout")
-
-    r.delete(f"tg:awaiting_code:{job.id}")
-    password = None
+    def _wait_input(kind: str, timeout: int) -> str | None:
+        nonlocal password
+        value = state.wait_input(r, job.id, kind, timeout)
+        if kind == "password" and value:
+            password = value  # kept only to store it encrypted with the account; never logged
+        return value
 
     try:
-        session_string = tgsvc.start_session(phone, code, phone_code_hash, None,
-                                              current_app.config)
-    except Exception as exc:
-        if "SessionPasswordNeeded" in type(exc).__name__ or "SessionPasswordNeededError" in str(exc):
-            r.setex(f"tg:awaiting_2fa:{job.id}", 180, "1")
-            for _ in range(50):
-                time.sleep(3)
-                raw = r.get(f"tg:input:{job.id}")
-                if raw:
-                    password = raw.decode().strip()
-                    r.delete(f"tg:input:{job.id}")
-                    break
-            r.delete(f"tg:awaiting_2fa:{job.id}")
-            if not password:
-                raise PermanentJobError("2FA password not provided in time") from exc
-            session_string = tgsvc.start_session(phone, code, phone_code_hash, password,
-                                                  current_app.config)
-        else:
-            raise
+        session_string = tgsvc.run_login_flow(phone, current_app.config,
+                                              on_stage=_on_stage, wait_input=_wait_input)
+    except tgsvc.LoginFailed as exc:
+        state.set_stage(r, job.id, "failed", error=exc.code)
+        raise PermanentJobError(f"telegram login failed: {exc.code}") from exc
+    except Exception:
+        state.set_stage(r, job.id, "failed", error="login_failed")
+        raise
+    finally:
+        r.delete(state.input_key(job.id))
 
-    label = f"manual-{phone[-4:]}"
-    delivery.add_tg_stock(product, label, phone, session_string, password or "", created_by)
-    db.session.commit()
-    return {"phone": phone[-4:]}  # masked
+    try:
+        delivery.add_tg_stock(product, f"manual-{tail}", phone, session_string, password, created_by)
+        db.session.commit()
+    except Exception:
+        state.set_stage(r, job.id, "failed", error="save_failed")
+        raise
+    state.set_stage(r, job.id, "done")
+    return {"phone": tail}  # masked
 
 
 @handler("tg_import_session", queue="telegram", timeout=60, max_attempts=1,
          manual=True, permission="stock.write")
 def tg_import_session(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
-    import base64
+    """Add an account from a session file (`session_path`) or a pasted session string.
 
-    from app.extensions import db
+    A pasted session string and the 2FA password are never in `params` (the job page shows those
+    to anyone with `view`): they are stashed in Redis by the view and read once here.
+    """
+    from app.common.errors import ApiError
+    from app.extensions import db, get_redis
     from app.models import Product
-    from app.services import delivery
+    from app.services import delivery, tg_sessions
     from app.services import telegram as tgsvc
 
     product_id = params["product_id"]
-    phone = params["phone"]
-    session_b64 = params["session_b64"]
-    password_2fa = params.get("password_2fa", "")
-    label = params.get("label", f"import-{phone[-4:]}")
+    phone = params.get("phone", "")
+    session_path = params.get("session_path") or ""
     created_by = params.get("created_by")
 
-    session_string = base64.b64decode(session_b64.encode()).decode()
+    secrets_in = tg_sessions.take_import(get_redis(), job.id)
+    password_2fa = secrets_in.get("password_2fa", "")
+
+    if session_path:
+        try:
+            data = tg_sessions.read_session_file(tg_sessions.resolve(session_path, current_app.config))
+        except ApiError as exc:
+            raise PermanentJobError(f"session_file: {exc.code}") from exc
+        session_string = data["session"]
+        phone = phone or data["phone"]
+    elif secrets_in.get("session_string"):
+        session_string = secrets_in["session_string"]
+    else:
+        raise PermanentJobError("session_path or a pasted session string is required")
+
+    label = params.get("label") or f"import-{phone[-4:]}"
 
     product = db.session.get(Product, product_id)
     if not product:
