@@ -1,0 +1,37 @@
+# secrets and environment
+.env
+.env.*
+!.env.example
+.vscode/python.env
+.claude/settings.local.json
+instance/
+
+# data that must never be committed
+sessions/
+appdb_dump_*.sql
+backups/
+*.session
+*.session-journal
+.backup-*/
+
+# python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.Python
+build/
+dist/
+
+# tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.log
+node_modules/
+test-results/
+playwright-report/

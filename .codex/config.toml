@@ -1,0 +1,9 @@
+# Project-scoped Codex defaults. Keep global model, permission and sandbox
+# choices in the user's Codex configuration; this file only adds repository
+# behavior that is safe to share with the project.
+
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 4
+default_subagent_reasoning_effort = "medium"
+interrupt_message = true

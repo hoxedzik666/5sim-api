@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>charli3vintage77 — transfer</title>
+  <script src="/static/i18n.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0a0c10;
+      --surface: rgba(255,255,255,0.05);
+      --surface-2: rgba(255,255,255,0.08);
+      --border: rgba(255,255,255,0.09);
+      --accent: #6c63ff;
+      --accent-glow: rgba(108,99,255,0.3);
+      --green: #34d399;
+      --green-bg: rgba(52,211,153,0.08);
+      --green-border: rgba(52,211,153,0.2);
+      --red: #f87171;
+      --red-bg: rgba(248,113,113,0.08);
+      --red-border: rgba(248,113,113,0.2);
+      --yellow: #fbbf24;
+      --yellow-bg: rgba(251,191,36,0.07);
+      --yellow-border: rgba(251,191,36,0.2);
+      --blue: #60a5fa;
+      --blue-bg: rgba(96,165,250,0.07);
+      --blue-border: rgba(96,165,250,0.2);
+      --purple: #a78bfa;
+      --text: #e8eaf0;
+      --muted: #6b7280;
+      --dim: #9ca3af;
+    }
+    body {
+      min-height: 100vh;
+      background: var(--bg);
+      background-image:
+        radial-gradient(ellipse 70% 40% at 20% 10%, rgba(108,99,255,0.1) 0%, transparent 60%),
+        radial-gradient(ellipse 50% 40% at 80% 90%, rgba(52,211,153,0.06) 0%, transparent 60%);
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 2rem 1rem 4rem;
+    }
+
+    .brand { display:flex; align-items:center; gap:.55rem; margin-bottom:2rem; }
+    .brand-icon { width:40px; height:40px; background:linear-gradient(135deg,var(--accent),#a78bfa); border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:1.1rem; }
+    .brand-text { font-size:1.2rem; font-weight:800; letter-spacing:-.03em; }
+    .brand-text span { color:var(--accent); }
+
+    .sale-badge { display:inline-flex; align-items:center; gap:.5rem; background:linear-gradient(135deg,rgba(108,99,255,.15),rgba(167,139,250,.1)); border:1px solid rgba(108,99,255,.3); border-radius:999px; padding:.4rem 1.1rem; font-size:.8125rem; font-weight:600; color:var(--purple); margin-bottom:2rem; }
+
+    .split { display:grid; grid-template-columns:1fr 1fr; gap:1.25rem; width:100%; max-width:920px; }
+    @media(max-width:680px) { .split { grid-template-columns:1fr; } }
+
+    .card { background:var(--surface); border:1px solid var(--border); border-radius:18px; overflow:hidden; display:flex; flex-direction:column; }
+    .card-hd { padding:1.25rem 1.5rem; border-bottom:1px solid var(--border); }
+    .card-title { font-size:.9375rem; font-weight:700; display:flex; align-items:center; gap:.5rem; }
+    .card-sub { font-size:.78rem; color:var(--muted); margin-top:.2rem; }
+    .card-bd { padding:1.5rem; flex:1; display:flex; flex-direction:column; gap:1.1rem; }
+
+    .data-lbl { font-size:.68rem; font-weight:600; text-transform:uppercase; letter-spacing:.1em; color:var(--muted); margin-bottom:.3rem; }
+    .data-val { font-family:monospace; font-size:1rem; font-weight:700; display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; }
+    .data-val.blurred span.val { filter:blur(5px); transition:filter .25s; cursor:pointer; }
+    .data-val.blurred span.val:hover { filter:blur(0); }
+    .copy-btn { background:var(--surface-2); border:1px solid var(--border); border-radius:6px; padding:.18rem .52rem; font-size:.68rem; color:var(--dim); cursor:pointer; font-family:system-ui; transition:color .15s,border-color .15s; flex-shrink:0; }
+    .copy-btn:hover { color:var(--text); border-color:rgba(255,255,255,.18); }
+    .copy-btn.ok { color:var(--green); border-color:var(--green-border); }
+
+    .btn { display:inline-flex; align-items:center; justify-content:center; gap:.5rem; padding:.85rem 1.4rem; border-radius:10px; font-size:.9rem; font-weight:600; cursor:pointer; border:none; transition:opacity .2s,transform .15s; width:100%; }
+    .btn:disabled { opacity:.35; cursor:not-allowed; transform:none !important; }
+    .btn-accent { background:linear-gradient(135deg,var(--accent),#8b85ff); color:#fff; box-shadow:0 4px 20px var(--accent-glow); }
+    .btn-accent:hover:not(:disabled) { opacity:.9; transform:translateY(-1px); }
+    .btn-green { background:linear-gradient(135deg,#059669,var(--green)); color:#fff; box-shadow:0 4px 18px rgba(52,211,153,.22); }
+    .btn-green:hover:not(:disabled) { opacity:.9; transform:translateY(-1px); }
+    .btn .sp { width:16px; height:16px; border:2px solid rgba(255,255,255,.3); border-top-color:#fff; border-radius:50%; animation:spin .6s linear infinite; display:none; }
+    .btn.loading .lbl { display:none; }
+    .btn.loading .sp  { display:block; }
+    @keyframes spin { to{transform:rotate(360deg)} }
+
+    /* Info box (blue) */
+    .info-box { background:var(--blue-bg); border:1px solid var(--blue-border); border-radius:10px; padding:.85rem 1rem; font-size:.8rem; color:var(--blue); display:flex; gap:.6rem; }
+    .info-box strong { display:block; font-weight:700; margin-bottom:.3rem; }
+    .info-steps { list-style:none; display:flex; flex-direction:column; gap:.25rem; padding:0; }
+    .info-steps li { display:flex; align-items:baseline; gap:.45rem; }
+    .info-steps li::before { content:attr(data-n); background:rgba(96,165,250,.2); border-radius:50%; width:16px; height:16px; display:inline-flex; align-items:center; justify-content:center; font-size:.65rem; font-weight:700; flex-shrink:0; }
+
+    /* Code display */
+    .code-display { display:none; text-align:center; background:rgba(108,99,255,.08); border:1.5px solid rgba(108,99,255,.3); border-radius:14px; padding:1.25rem; }
+    .code-display.visible { display:block; }
+    .code-lbl { font-size:.7rem; font-weight:600; text-transform:uppercase; letter-spacing:.12em; color:var(--purple); margin-bottom:.6rem; }
+    .code-digits { font-family:monospace; font-size:2.8rem; font-weight:900; letter-spacing:.28em; color:#fff; text-shadow:0 0 30px rgba(108,99,255,.5); }
+    .code-copy { margin-top:.75rem; display:inline-flex; align-items:center; gap:.4rem; padding:.3rem .85rem; background:rgba(108,99,255,.15); border:1px solid rgba(108,99,255,.3); border-radius:7px; font-size:.75rem; color:var(--purple); cursor:pointer; transition:background .15s; font-family:system-ui; }
+    .code-copy:hover { background:rgba(108,99,255,.25); }
+    .code-timer { font-size:.7rem; color:var(--muted); margin-top:.4rem; }
+
+    /* Progress log */
+    .progress-box { background:rgba(0,0,0,.3); border:1px solid var(--border); border-radius:10px; overflow:hidden; flex:1; min-height:160px; display:flex; flex-direction:column; }
+    .plog { flex:1; padding:.75rem 1rem; overflow-y:auto; display:flex; flex-direction:column; gap:.3rem; scroll-behavior:smooth; max-height:300px; }
+    .plog-line { font-family:'SF Mono','Fira Code',monospace; font-size:.775rem; line-height:1.5; display:flex; gap:.5rem; }
+    .plog-ts  { color:var(--muted); flex-shrink:0; font-size:.7rem; margin-top:.05rem; }
+    .plog-msg { word-break:break-word; }
+    .plog-line.step    .plog-msg { color:var(--dim); }
+    .plog-line.success .plog-msg { color:var(--green); font-weight:600; }
+    .plog-line.error   .plog-msg { color:var(--red); }
+    .plog-line.warn    .plog-msg { color:var(--yellow); }
+    .plog-line.wait    .plog-msg { color:var(--blue); }
+
+    .divider { height:1px; background:var(--border); margin:.25rem 0; }
+
+    /* Status indicators */
+    .status-steps { display:flex; flex-direction:column; gap:.5rem; }
+    .sstep { display:flex; align-items:center; gap:.65rem; font-size:.8125rem; color:var(--muted); }
+    .sstep .dot { width:8px; height:8px; border-radius:50%; background:rgba(255,255,255,.15); border:1px solid var(--border); flex-shrink:0; transition:background .3s,border-color .3s; }
+    .sstep.done   .dot { background:var(--green); border-color:var(--green); box-shadow:0 0 8px rgba(52,211,153,.4); }
+    .sstep.done        { color:var(--green); }
+    .sstep.active .dot { background:var(--accent); border-color:var(--accent); box-shadow:0 0 8px var(--accent-glow); animation:dotpulse 1s ease-in-out infinite; }
+    .sstep.active      { color:var(--text); }
+    .sstep.error  .dot { background:var(--red); border-color:var(--red-border); }
+    .sstep.error       { color:var(--red); }
+    @keyframes dotpulse { 0%,100%{opacity:1}50%{opacity:.5} }
+
+    /* Success banner */
+    .done-banner { display:none; text-align:center; background:var(--green-bg); border:1px solid var(--green-border); border-radius:12px; padding:1.5rem; }
+    .done-banner.visible { display:block; }
+    .done-icon  { font-size:2.25rem; margin-bottom:.5rem; }
+    .done-title { font-size:1rem; font-weight:700; color:var(--green); }
+    .done-sub   { font-size:.8rem; color:var(--dim); margin-top:.25rem; }
+  </style>
+</head>
+<body>
+
+<button class="lang-btn" onclick="toggleLang()" style="position:fixed;top:1rem;right:1rem;padding:.35rem .75rem;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:7px;color:#9ca3af;font-size:.75rem;font-weight:600;cursor:pointer;transition:color .2s,border-color .2s;font-family:inherit;z-index:100;">🇬🇧 EN</button>
+<div class="brand">
+  <div class="brand-icon">📱</div>
+  <div class="brand-text">charli3<span>vintage</span>77</div>
+</div>
+<div class="sale-badge">
+  <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M9.568 3H5.25A2.25 2.25 0 003 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 005.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 009.568 3z"/><path stroke-linecap="round" stroke-linejoin="round" d="M6 6h.008v.008H6V6z"/></svg>
+  <span data-i18n="sell_badge">transaction panel — transfer</span>
+</div>
+
+<div class="split">
+
+  <!-- ══ LEWA: Dane konta ══ -->
+  <div class="card">
+    <div class="card-hd">
+      <div class="card-title">
+        <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"/></svg>
+        <span data-i18n="sell_left_title">Dane konta</span>
+      </div>
+      <div class="card-sub" data-i18n="sell_left_sub">Bot jest gotowy — czeka na Twoje logowanie w Telegramie</div>
+    </div>
+    <div class="card-bd">
+
+      <!-- Numer -->
+      <div>
+        <div class="data-lbl" data-i18n="sell_phone">Numer telefonu</div>
+        <div class="data-val">
+          <span>{{ acc.phone }}</span>
+          <button class="copy-btn" onclick="cp('{{ acc.phone }}', this)" data-i18n="copy">Kopiuj</button>
+        </div>
+      </div>
+
+      <!-- 2FA -->
+      {% if acc.two_fa_code %}
+      <div>
+        <div class="data-lbl" data-i18n="sell_2fa_pwd">Hasło 2FA (Cloud Password)</div>
+        <div class="data-val blurred" id="pwdRow">
+          <span class="val" onclick="document.getElementById('pwdRow').classList.remove('blurred')">{{ acc.two_fa_code }}</span>
+          <button class="copy-btn" onclick="cp('{{ acc.two_fa_code }}', this)" data-i18n="copy">Kopiuj</button>
+        </div>
+      </div>
+      {% else %}
+      <div>
+        <div class="data-lbl">2FA</div>
+        <div style="font-size:.85rem;color:var(--muted)" data-i18n="sell_no_2fa">Brak hasła 2FA</div>
+      </div>
+      {% endif %}
+
+      {% if acc.two_fa_email %}
+      <div>
+        <div class="data-lbl" data-i18n="sell_email">Email do 2FA</div>
+        <div class="data-val">
+          <span>{{ acc.two_fa_email }}</span>
+          <button class="copy-btn" onclick="cp('{{ acc.two_fa_email }}', this)" data-i18n="copy">Kopiuj</button>
+        </div>
+      </div>
+      {% endif %}
+
+      <div class="divider"></div>
+
+      <!-- Info box -->
+      <div class="info-box">
+        <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" style="flex-shrink:0;margin-top:.1rem"><path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z"/></svg>
+        <div>
+          <strong data-i18n="sell_info_title">Co teraz zrobić?</strong>
+          <ol class="info-steps">
+            <li data-n="1" data-i18n="sell_info_s1">Otwórz Telegram i wpisz numer telefonu z lewej</li>
+            <li data-n="2" data-i18n="sell_info_s2">Wpisz hasło 2FA jeśli Telegram tego wymaga</li>
+            <li data-n="3" data-i18n="sell_info_s3">Kod pojawi się tutaj automatycznie — nic więcej nie klikaj</li>
+          </ol>
+        </div>
+      </div>
+
+      <!-- Wyświetlenie kodu -->
+      <div class="code-display" id="codeDisplay">
+        <div class="code-lbl" data-i18n="sell_code_lbl">Twój kod weryfikacyjny</div>
+        <div class="code-digits" id="codeDigits">·····</div>
+        <button class="code-copy" onclick="cp(document.getElementById('codeDigits').textContent.replace(/\s/g,''), this)">
+          <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M15.666 3.888A2.25 2.25 0 0013.5 2.25h-3c-1.03 0-1.9.693-2.166 1.638m7.332 0c.055.194.084.4.084.612v0a.75.75 0 01-.75.75H9a.75.75 0 01-.75-.75v0c0-.212.03-.418.084-.612m7.332 0c.646.049 1.288.11 1.927.184 1.1.128 1.907 1.077 1.907 2.185V19.5a2.25 2.25 0 01-2.25 2.25H6.75A2.25 2.25 0 014.5 19.5V6.257c0-1.108.806-2.057 1.907-2.185a48.208 48.208 0 011.927-.184"/></svg>
+          <span data-i18n="sell_code_copy">Kopiuj kod</span>
+        </button>
+        <div class="code-timer" id="codeTimer"></div>
+      </div>
+
+      <!-- Restart (widoczny tylko po błędzie/timeout) -->
+      <button class="btn btn-accent" id="restartBtn" onclick="restartJob()" style="display:none">
+        <span class="lbl">
+          <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" style="display:inline-block;vertical-align:-2px;margin-right:3px"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
+          <span data-i18n="sell_restart_btn">Uruchom ponownie</span>
+        </span>
+        <div class="sp"></div>
+      </button>
+
+    </div>
+  </div>
+
+  <!-- ══ PRAWA: Status + Log + Pobierz sesję ══ -->
+  <div class="card">
+    <div class="card-hd">
+      <div class="card-title">
+        <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z"/></svg>
+        <span data-i18n="sell_right_title">Status transferu</span>
+      </div>
+      <div class="card-sub" data-i18n="sell_right_sub">Postęp odczytywania kodu i przekazania konta</div>
+    </div>
+    <div class="card-bd">
+
+      <!-- Status steps -->
+      <div class="status-steps">
+        <div class="sstep active" id="st-send">  <div class="dot"></div> <span data-i18n="sell_st_send">Oczekiwanie na kod od Telegrama</span></div>
+        <div class="sstep" id="st-read">         <div class="dot"></div> <span data-i18n="sell_st_read">Kod przechwycony</span></div>
+        <div class="sstep" id="st-wait">         <div class="dot"></div> <span data-i18n="sell_st_wait">Oczekiwanie na logowanie kupującego</span></div>
+        <div class="sstep" id="st-clean">        <div class="dot"></div> <span data-i18n="sell_st_clean">Czyszczenie historii i wylogowanie</span></div>
+        <div class="sstep" id="st-done">         <div class="dot"></div> <span data-i18n="sell_st_done">Zakończono</span></div>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Log — widoczny od razu -->
+      <div class="progress-box" id="progressBox">
+        <div class="plog" id="plog"></div>
+      </div>
+
+      <!-- Success -->
+      <div class="done-banner" id="doneBanner">
+        <div class="done-icon">✅</div>
+        <div class="done-title" data-i18n="sell_done_title">Transfer zakończony!</div>
+        <div class="done-sub" data-i18n="sell_done_sub">Sesja panelu usunięta. Konto należy do kupującego.</div>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Alternatywna opcja: pobierz plik sesji -->
+      <div>
+        <div class="data-lbl" style="margin-bottom:.6rem" data-i18n="sell_alt_lbl">Alternatywa — pobierz plik sesji bezpośrednio</div>
+        <button class="btn btn-green" id="getSessionBtn" onclick="getSessionFile()">
+          <span class="lbl">
+            <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" style="display:inline-block;vertical-align:-2px;margin-right:3px"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>
+            <span data-i18n="sell_session_btn">Pobierz plik sesji</span>
+          </span>
+          <div class="sp"></div>
+        </button>
+        <div style="font-size:.72rem;color:var(--muted);margin-top:.45rem;line-height:1.5" data-i18n="sell_alt_note">Pobiera obecną sesję, unieważnia pozostałe, usuwa z naszego systemu.</div>
+      </div>
+
+    </div>
+  </div>
+
+</div>
+
+<script>
+  const ACC_ID = {{ acc_id | tojson }};
+  const SK     = {{ sk | tojson }};
+  const JOB_ID = {{ job_id | tojson }};
+
+  let jobId = JOB_ID;
+  let es = null;
+  let codeTimerInterval = null;
+
+  // ── Auto-start SSE na load ────────────────────────────────────────────────
+  document.addEventListener('DOMContentLoaded', () => {
+    if (jobId) {
+      openStream(jobId);
+    } else {
+      stepError('st-send');
+      plog('error', window.t('sell_no_session'));
+      document.getElementById('restartBtn').style.display = '';
+    }
+  });
+
+  // ── Copy ──────────────────────────────────────────────────────────────────
+  function cp(val, btn) {
+    navigator.clipboard.writeText(String(val).trim()).then(() => {
+      const orig = btn.textContent;
+      btn.textContent = '✓ OK';
+      btn.classList.add('ok');
+      setTimeout(() => { btn.textContent = orig; btn.classList.remove('ok'); }, 1800);
+    });
+  }
+
+  // ── Step indicators ───────────────────────────────────────────────────────
+  const STEPS = ['st-send','st-read','st-wait','st-clean','st-done'];
+  function stepActive(id) {
+    document.getElementById(id)?.classList.add('active');
+  }
+  function stepDone(id) {
+    const el = document.getElementById(id);
+    el?.classList.remove('active');
+    el?.classList.add('done');
+  }
+  function stepError(id) {
+    const el = document.getElementById(id);
+    el?.classList.remove('active');
+    el?.classList.add('error');
+  }
+  function resetSteps() {
+    STEPS.forEach(id => {
+      const el = document.getElementById(id);
+      el?.classList.remove('active','done','error');
+    });
+  }
+
+  // ── SSE Stream ────────────────────────────────────────────────────────────
+  function openStream(jid) {
+    if (es) es.close();
+    es = new EventSource('/api/sell/stream/' + jid);
+    es.onmessage = e => handleEv(JSON.parse(e.data));
+    es.onerror = () => plog('warn', window.t('sell_sse_broken'));
+  }
+
+  function handleEv(ev) {
+    const d = ev.data || {};
+    switch (ev.type) {
+      case 'step':
+        plog('step', `${d.icon||''} ${d.msg}`);
+        if (d.icon === '👁️') { stepActive('st-send'); }
+        if (d.icon === '🧹') { stepDone('st-wait'); stepActive('st-clean'); }
+        break;
+
+      case 'code_received':
+        stepDone('st-send');
+        stepDone('st-read');
+        stepActive('st-wait');
+        showCode(d.code);
+        plog('success', `${window.t('sell_code_cap')}: ${d.code}`);
+        break;
+
+      case 'waiting_login':
+        plog('wait', `⏳ ${d.msg}`);
+        break;
+
+      case 'login_detected':
+        stepDone('st-wait');
+        stepActive('st-clean');
+        plog('success', `🎯 ${d.msg}`);
+        clearInterval(codeTimerInterval);
+        document.getElementById('codeTimer').textContent = window.t('sell_code_used');
+        break;
+
+      case 'success':
+        stepDone('st-clean'); stepDone('st-done');
+        plog('success', `✅ ${d.msg}`);
+        document.getElementById('doneBanner').classList.add('visible');
+        document.getElementById('getSessionBtn').disabled = true;
+        document.getElementById('restartBtn').style.display = 'none';
+        if (es) { es.close(); es = null; }
+        break;
+
+      case 'error':
+        plog('error', `✗ ${d.msg}`);
+        stepError('st-send');
+        document.getElementById('restartBtn').style.display = '';
+        document.getElementById('getSessionBtn').disabled = false;
+        if (es) { es.close(); es = null; }
+        break;
+
+      case 'done':
+        if (es) { es.close(); es = null; }
+        break;
+    }
+  }
+
+  // ── Restart ───────────────────────────────────────────────────────────────
+  async function restartJob() {
+    const btn = document.getElementById('restartBtn');
+    btn.classList.add('loading'); btn.disabled = true;
+    document.getElementById('getSessionBtn').disabled = true;
+    resetSteps();
+    stepActive('st-send');
+    document.getElementById('codeDisplay').classList.remove('visible');
+    clearInterval(codeTimerInterval);
+
+    try {
+      const res = await fetch('/api/sell/push-code', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({acc_id: ACC_ID, sk: SK})
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || window.t('err_server'));
+      jobId = data.job_id;
+      btn.classList.remove('loading'); btn.disabled = false;
+      btn.style.display = 'none';
+      document.getElementById('getSessionBtn').disabled = false;
+      openStream(jobId);
+    } catch (err) {
+      plog('error', `✗ ${err.message}`);
+      btn.classList.remove('loading'); btn.disabled = false;
+      document.getElementById('getSessionBtn').disabled = false;
+    }
+  }
+
+  // ── Show code ─────────────────────────────────────────────────────────────
+  function showCode(code) {
+    const disp = document.getElementById('codeDisplay');
+    disp.classList.add('visible');
+    document.getElementById('codeDigits').textContent = String(code).split('').join(' ');
+    let seconds = 300;
+    clearInterval(codeTimerInterval);
+    codeTimerInterval = setInterval(() => {
+      seconds--;
+      const m = Math.floor(seconds / 60);
+      const s = seconds % 60;
+      document.getElementById('codeTimer').textContent =
+        `${window.t('sell_valid_for')}: ${m}:${String(s).padStart(2,'0')}`;
+      if (seconds <= 0) {
+        clearInterval(codeTimerInterval);
+        document.getElementById('codeTimer').textContent = window.t('sell_expired');
+      }
+    }, 1000);
+  }
+
+  // ── Pobierz plik sesji ────────────────────────────────────────────────────
+  async function getSessionFile() {
+    const btn = document.getElementById('getSessionBtn');
+    btn.classList.add('loading'); btn.disabled = true;
+    document.getElementById('restartBtn').disabled = true;
+    plog('step', window.t('sell_preparing'));
+
+    try {
+      const res = await fetch('/api/sell/get-session', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({acc_id: ACC_ID, sk: SK})
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Błąd serwera');
+      }
+      const blob = await res.blob();
+      const fname = res.headers.get('Content-Disposition')?.match(/filename="(.+)"/)?.[1]
+                    || `session_${ACC_ID}.json`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = fname; a.click();
+      URL.revokeObjectURL(url);
+
+      plog('success', window.t('sell_downloaded'));
+      document.getElementById('doneBanner').classList.add('visible');
+      btn.disabled = true;
+      document.getElementById('restartBtn').disabled = true;
+    } catch (err) {
+      plog('error', `✗ ${err.message}`);
+      btn.classList.remove('loading'); btn.disabled = false;
+      document.getElementById('restartBtn').disabled = false;
+    }
+  }
+
+  // ── Log ───────────────────────────────────────────────────────────────────
+  function plog(type, msg) {
+    const log = document.getElementById('plog');
+    const ts = new Date().toLocaleTimeString(window._lang === 'en' ? 'en-GB' : 'pl',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    const line = document.createElement('div');
+    line.className = `plog-line ${type}`;
+    line.innerHTML = `<span class="plog-ts">${ts}</span><span class="plog-msg">${esc(msg)}</span>`;
+    log.appendChild(line);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function esc(s) {
+    return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+</script>
+</body>
+</html>
