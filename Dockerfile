@@ -1,12 +1,39 @@
-FROM python:3.13.14-slim-bookworm
+# Operations Hub image: gunicorn web, RQ worker and scheduler all run from this image.
+FROM python:3.13-slim-bookworm
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# pg_dump must match the server major version (16) for in-app backups.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && install -d /usr/share/postgresql-common/pgdg \
+ && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+ && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
+      > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends postgresql-client-16 \
+ && apt-get purge -y curl gnupg && apt-get autoremove -y \
+ && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-ENV PYTHONUNBUFFERED=1
-
 COPY requirements.txt .
-RUN python -m pip install --upgrade pip setuptools wheel && \
-    pip install --no-cache-dir -r requirements.txt
+RUN pip install -r requirements.txt
 
-COPY . .
+RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin hub \
+ && mkdir -p /app/backups && chown hub:hub /app/backups && chmod 700 /app/backups
+COPY --chown=hub:hub app ./app
+COPY --chown=hub:hub migrations ./migrations
+COPY --chown=hub:hub wsgi.py ./
+
+USER hub
+# Gunicorn trusts X-Forwarded-Proto only from these addresses. The app itself honours X-Forwarded-*
+# only when TRUSTED_PROXIES > 0 (werkzeug ProxyFix). Set this to your proxy's address if it is not local.
+ENV FLASK_APP=wsgi BACKUP_DIR=/app/backups FORWARDED_ALLOW_IPS=127.0.0.1
 EXPOSE 5000
-CMD ["python", "app.py"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "3", "--threads", "2", "--timeout", "60", \
+     "--access-logfile", "-", "wsgi:app"]

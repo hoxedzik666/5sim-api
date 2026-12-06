@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("auth.account.title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("auth.account.title"), current_user.email) %}
+  <a class="btn" href="{{ url_for('auth.change_password') }}">{{ t("auth.password.title") }}</a>
+  {{ m.post_button(url_for('auth.sign_out_all'), t("auth.account.sign_out_all"), "btn btn-danger", t("confirm.sign_out_all")) }}
+{% endcall %}
+<div class="grid-2">
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("auth.account.profile") }}</h2></div>
+    <div class="panel-body">
+      {{ m.kv([
+        (t("field.email"), current_user.email),
+        (t("field.display_name"), current_user.display_name),
+        (t("field.role"), current_user.role_names | sort | map("format_role") | join(", ")),
+        (t("field.mfa"), t("bool.true") if current_user.mfa_enabled else t("bool.false")),
+        (t("field.last_login_at"), fmt_dt(current_user.last_login_at)),
+      ]) }}
+      <p class="subtle">{{ t("auth.account.mfa_help") }}</p>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("auth.account.recent_logins") }}</h2></div>
+    {% if logins %}
+    <ul class="list">
+      {% for e in logins %}
+      <li><span>{{ badge("ok" if e.action == "auth.login" else "failed", "test") }} <span class="subtle">{{ e.ip or "—" }}</span></span>{{ fmt_dt(e.created_at) }}</li>
+      {% endfor %}
+    </ul>
+    {% else %}{{ m.empty(t("empty.logins")) }}{% endif %}
+  </section>
+</div>
+{% endblock %}

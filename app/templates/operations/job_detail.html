@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("jobs.job") }} #{{ job.id }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("jobs.job") ~ " #" ~ job.id ~ " · " ~ t("jobtype." ~ job.type), None, t("nav.jobs"), url_for('ui.jobs_list')) %}
+  {% if job.status in ("queued", "running") and can("jobs.cancel") %}
+    {{ m.post_button(url_for('ui.job_cancel_page', job_id=job.id), t("action.cancel_job"), "btn btn-danger", t("confirm.cancel_job")) }}
+  {% endif %}
+  {% if job.status in ("failed", "cancelled") and can("jobs.run") %}
+    {{ m.post_button(url_for('ui.job_retry_page', job_id=job.id), t("action.retry"), "btn") }}
+  {% endif %}
+{% endcall %}
+<div class="grid-3"{% if job.status in ("queued", "running") %} data-job-poll="{{ url_for('api.job_api', job_id=job.id) }}" data-job-status="{{ job.status }}"{% endif %}>
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("section.details") }}</h2>
+      <span>{% if job.status in ("queued", "running") %}<span class="spinner" aria-hidden="true"></span> {% endif %}{{ badge(job.status) }}</span></div>
+    <div class="panel-body">
+      {{ m.kv([
+        (t("field.attempts"), job.attempts ~ "/" ~ job.max_attempts),
+        (t("field.timeout_s"), job.timeout_s ~ " s"),
+        (t("field.owner_id"), job.owner.email if job.owner else t("jobs.system")),
+        (t("field.schedule_id"), job.schedule_id),
+        (t("field.queued_at"), fmt_dt(job.queued_at, true)),
+        (t("field.started_at"), fmt_dt(job.started_at, true) if job.started_at else None),
+        (t("field.finished_at"), fmt_dt(job.finished_at, true) if job.finished_at else None),
+      ]) }}
+      {% if job.error %}<h3 class="stack">{{ t("field.error") }}</h3><div class="flash flash-error">{{ job.error }}</div>{% endif %}
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("field.params") }}</h2></div>
+    <div class="panel-body">{% if job.params %}<pre class="json">{{ job.params | tojson(indent=2) }}</pre>{% else %}<span class="subtle">—</span>{% endif %}</div>
+  </section>
+</div>
+<section class="panel stack">
+  <div class="panel-head"><h2>{{ t("field.result") }}</h2></div>
+  <div class="panel-body">
+    {% if job.result %}<pre class="json">{{ job.result | tojson(indent=2) }}</pre>
+    {% elif job.status in ("queued", "running") %}<p class="muted"><span class="spinner" aria-hidden="true"></span> {{ t("jobs.waiting") }}</p>
+    {% else %}<span class="subtle">—</span>{% endif %}
+  </div>
+</section>
+{% endblock %}

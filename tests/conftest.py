@@ -1,0 +1,149 @@
+"""Test fixtures: a real PostgreSQL test database (migrated from empty), fakeredis and a synchronous job queue.
+
+Requires the dev containers (`docker compose -f docker-compose.dev.yml up -d db redis`) and
+POSTGRES_HOST=localhost. The database is `<POSTGRES_DB>_test` (or TEST_DATABASE_URL) and is reset
+at the start of every session.
+"""
+from __future__ import annotations
+
+import os
+import re
+import time
+
+import fakeredis
+import pyotp
+import pytest
+from sqlalchemy import text
+
+os.environ.setdefault("POSTGRES_HOST", "localhost")
+os.environ.setdefault("LOG_FORMAT", "text")
+
+from app import create_app  # noqa: E402
+from app.config import TestConfig  # noqa: E402
+from app.extensions import db  # noqa: E402
+
+PASSWORD = "correct horse battery staple"
+KEEP_TABLES = {"roles", "alembic_version"}
+
+
+class Config(TestConfig):
+    RQ_SYNC = True
+
+
+@pytest.fixture(scope="session")
+def app():
+    from flask_migrate import upgrade
+
+    application = create_app(Config)
+    url = application.config["SQLALCHEMY_DATABASE_URI"]
+    assert url.rsplit("/", 1)[-1].endswith("_test"), "refusing to run tests against a non-test database"
+    with application.app_context():
+        db.session.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
+        db.session.commit()
+        upgrade()  # the real migrations, from an empty database
+    yield application
+
+
+@pytest.fixture(autouse=True)
+def _clean(app):
+    redis = fakeredis.FakeRedis()
+    app.extensions["hub_redis"] = redis
+    with app.app_context():
+        tables = [t for t in db.metadata.sorted_tables if t.name not in KEEP_TABLES]
+        db.session.execute(text("TRUNCATE " + ", ".join(t.name for t in tables) + " RESTART IDENTITY CASCADE"))
+        db.session.commit()
+    yield
+    with app.app_context():
+        db.session.remove()
+
+
+@pytest.fixture
+def ctx(app):
+    with app.test_request_context():
+        yield
+
+
+def make_user(app, email: str = "admin@example.com", role: str = "admin", *, mfa: bool = True,
+              must_change: bool = False, password: str = PASSWORD):
+    from app.common import crypto
+    from app.common.auth import hash_password
+    from app.common.auth import role as get_role
+    from app.models import User
+
+    with app.test_request_context():
+        secret = pyotp.random_base32()
+        user = User(email=email, display_name=email.split("@")[0], password_hash=hash_password(password),
+                    is_active_flag=True, must_change_password=must_change, session_version=1,
+                    mfa_secret_enc=crypto.encrypt(secret) if mfa else None)
+        user.roles = [get_role(role)]
+        db.session.add(user)
+        db.session.commit()
+        return user.id, secret
+
+
+def csrf_token(client, path: str = "/login") -> str:
+    html = client.get(path).get_data(as_text=True)
+    match = re.search(r'name="csrf-token" content="([^"]+)"', html)
+    assert match, f"no CSRF token on {path}"
+    return match.group(1)
+
+
+def totp_now(secret: str, offset_steps: int = 0) -> str:
+    return pyotp.TOTP(secret).at(time.time() + offset_steps * 30)
+
+
+class Session:
+    """A logged-in browser: sends the CSRF token with every unsafe request."""
+
+    def __init__(self, client):
+        self.client = client
+        self.token = csrf_token(client, "/account")
+
+    def refresh(self) -> None:
+        self.token = csrf_token(self.client, "/account")
+
+    def get(self, path, **kw):
+        return self.client.get(path, **kw)
+
+    def _send(self, method, path, **kw):
+        headers = dict(kw.pop("headers", {}) or {})
+        headers.setdefault("X-CSRFToken", self.token)
+        return getattr(self.client, method)(path, headers=headers, **kw)
+
+    def post(self, path, **kw):
+        return self._send("post", path, **kw)
+
+    def patch(self, path, **kw):
+        return self._send("patch", path, **kw)
+
+    def delete(self, path, **kw):
+        return self._send("delete", path, **kw)
+
+
+def login(app, email: str, secret: str, password: str = PASSWORD, step_offset: int = 0):
+    client = app.test_client()
+    token = csrf_token(client)
+    resp = client.post("/login", data={"email": email, "password": password, "csrf_token": token})
+    assert resp.status_code == 302 and resp.headers["Location"].endswith("/login/mfa"), resp.status_code
+    token = csrf_token(client, "/login/mfa")
+    resp = client.post("/login/mfa", data={"code": totp_now(secret, step_offset), "csrf_token": token})
+    assert resp.status_code == 302, resp.get_data(as_text=True)[:500]
+    return client
+
+
+@pytest.fixture
+def admin(app):
+    uid, secret = make_user(app, "admin@example.com", "admin")
+    return Session(login(app, "admin@example.com", secret))
+
+
+@pytest.fixture
+def operator(app):
+    uid, secret = make_user(app, "operator@example.com", "operator")
+    return Session(login(app, "operator@example.com", secret))
+
+
+@pytest.fixture
+def viewer(app):
+    uid, secret = make_user(app, "viewer@example.com", "viewer")
+    return Session(login(app, "viewer@example.com", secret))

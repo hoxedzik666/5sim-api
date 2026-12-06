@@ -1,0 +1,68 @@
+{% extends "crud/detail.html" %}
+{% import "_macros.html" as m %}
+{% block detail %}
+<div class="grid-3">
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("section.connection") }}</h2>{{ badge(obj.status) }}</div>
+    <div class="panel-body">
+      {{ m.kv([
+        (t("field.provider"), t("provider." ~ obj.provider)),
+        (t("field.base_url"), obj.base_url),
+        (t("field.health_path"), obj.health_path),
+        (t("field.auth_type"), t("auth." ~ obj.auth_type)),
+        (t("field.auth_header"), obj.auth_header if obj.auth_type == "header" else None),
+        (t("field.project"), obj.project.name if obj.project else None),
+        (t("field.rate_limit_per_min"), obj.rate_limit_per_min),
+        (t("field.cost_per_call"), fmt_money(obj.cost_per_call, obj.currency) if obj.cost_per_call is not none else None),
+      ]) }}
+      {% if obj.notes %}<p class="prose">{{ obj.notes }}</p>{% endif %}
+    </div>
+  </section>
+  <div>
+    <section class="panel">
+      <div class="panel-head"><h2>{{ t("section.secret") }}</h2></div>
+      <div class="panel-body">
+        {% if obj.secret %}
+        {{ m.kv([
+          (t("field.secret"), obj.secret.hint),
+          (t("field.version"), obj.secret.version),
+          (t("field.rotated_at"), fmt_dt(obj.secret.rotated_at) if obj.secret.rotated_at else None),
+        ]) }}
+        <p class="subtle">{{ t("help.secret_never_shown") }}</p>
+        {% else %}<p class="muted">{{ t("help.no_secret") }}</p>{% endif %}
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>{{ t("section.last_test") }}</h2>
+        {{ badge("untested" if obj.last_test_ok is none else ("ok" if obj.last_test_ok else "failed"), "test") }}</div>
+      <div class="panel-body">
+        {{ m.kv([(t("field.last_tested_at"), fmt_dt(obj.last_tested_at) if obj.last_tested_at else None),
+                 (t("field.message"), obj.last_test_message)]) }}
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}
+{% block extra %}
+{% if obj.provider == "telegram_bot" and obj.attributes %}
+<section class="panel stack">
+  <div class="panel-head"><h2>{{ t("section.bot_info") }}</h2></div>
+  <div class="panel-body"><pre class="json">{{ obj.attributes | tojson(indent=2) }}</pre></div>
+</section>
+{% endif %}
+<div class="grid-2 stack">
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("section.recent_jobs") }}</h2></div>
+    {% if jobs %}
+    <ul class="list">{% for j in jobs %}<li><a href="{{ url_for('ui.job_detail', job_id=j.id) }}">#{{ j.id }} {{ t("jobtype." ~ j.type) }}</a><span>{{ badge(j.status) }} {{ fmt_dt(j.queued_at) }}</span></li>{% endfor %}</ul>
+    {% else %}{{ m.empty(t("empty.jobs")) }}{% endif %}
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("nav.monitors") }}</h2>
+      {% if can("monitors.write") %}<a class="btn btn-sm" href="{{ url_for('ui.monitors_new', kind='integration', integration_id=obj.id) }}">{{ t("entity.monitors.new") }}</a>{% endif %}</div>
+    {% if monitors %}
+    <ul class="list">{% for mon in monitors %}<li><a href="{{ url_for('ui.monitors_detail', obj_id=mon.id) }}">{{ mon.name }}</a>{{ badge(mon.last_status) }}</li>{% endfor %}</ul>
+    {% else %}{{ m.empty(t("entity.monitors.empty")) }}{% endif %}
+  </section>
+</div>
+{% endblock %}

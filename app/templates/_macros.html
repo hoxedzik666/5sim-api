@@ -1,0 +1,84 @@
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
+
+{% macro post_button(action, label, cls="btn btn-sm", confirm=None) %}
+<form method="post" action="{{ action }}" class="inline-form"{% if confirm %} data-confirm="{{ confirm }}"{% endif %}>
+  {{ csrf() }}<button type="submit" class="{{ cls }}">{{ label }}</button>
+</form>
+{% endmacro %}
+
+{% macro page_head(title, subtitle=None, crumb=None, crumb_url=None) %}
+<div class="page-head">
+  <div>
+    {% if crumb %}<div class="breadcrumb"><a href="{{ crumb_url }}">{{ crumb }}</a> /</div>{% endif %}
+    <h1>{{ title }}</h1>
+    {% if subtitle %}<p>{{ subtitle }}</p>{% endif %}
+  </div>
+  <div class="page-actions">{{ caller() if caller else "" }}</div>
+</div>
+{% endmacro %}
+
+{% macro empty(title, text=None, action_url=None, action_label=None) %}
+<div class="empty">
+  <h3>{{ title }}</h3>
+  {% if text %}<p>{{ text }}</p>{% endif %}
+  {% if action_url %}<a class="btn btn-primary" href="{{ action_url }}">{{ action_label }}</a>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro pagination(page, total, page_size=50) %}
+{% if total > page_size %}
+<div class="pagination">
+  <span>{{ t("list.range", start=(page - 1) * page_size + 1, end=[page * page_size, total] | min, total=total) }}</span>
+  <span class="page-actions">
+    {% if page > 1 %}<a class="btn btn-sm" href="{{ page_url(page - 1) }}" rel="prev">{{ t("list.prev") }}</a>{% endif %}
+    {% if page * page_size < total %}<a class="btn btn-sm" href="{{ page_url(page + 1) }}" rel="next">{{ t("list.next") }}</a>{% endif %}
+  </span>
+</div>
+{% elif total %}
+<div class="pagination"><span>{{ t("list.total", total=total) }}</span></div>
+{% endif %}
+{% endmacro %}
+
+{% macro form_error(errors) %}
+{% if errors and errors.get("_form") %}<div class="flash flash-error" role="alert">{{ field_error(errors.get("_form")) }}</div>
+{% elif errors %}<div class="flash flash-error" role="alert">{{ t("flash.validation_failed") }}</div>{% endif %}
+{% endmacro %}
+
+{% macro field(name, label, value="", errors={}, type="text", help=None, required=False, autocomplete=None, attrs="") %}
+{% set err = errors.get(name) if errors else None %}
+<div class="field{% if err %} has-error{% endif %}">
+  <label for="f-{{ name }}">{{ label }}{% if required %} <span aria-hidden="true">*</span>{% endif %}</label>
+  {% if type == "textarea" %}
+  <textarea class="input" id="f-{{ name }}" name="{{ name }}"{% if err %} aria-invalid="true" aria-describedby="e-{{ name }}"{% elif help %} aria-describedby="h-{{ name }}"{% endif %}>{{ value if value is not none else "" }}</textarea>
+  {% else %}
+  <input class="input" id="f-{{ name }}" name="{{ name }}" type="{{ type }}"{% if type != "password" %} value="{{ value if value is not none else '' }}"{% endif %}{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if err %} aria-invalid="true" aria-describedby="e-{{ name }}"{% elif help %} aria-describedby="h-{{ name }}"{% endif %} {{ attrs | safe }}>
+  {% endif %}
+  {% if help %}<div class="help" id="h-{{ name }}">{{ help }}</div>{% endif %}
+  {% if err %}<div class="error" id="e-{{ name }}">{{ field_error(err) }}</div>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro select(name, label, options, value=None, errors={}, help=None, translate=False, blank=True, required=False) %}
+{% set err = errors.get(name) if errors else None %}
+<div class="field{% if err %} has-error{% endif %}">
+  <label for="f-{{ name }}">{{ label }}{% if required %} <span aria-hidden="true">*</span>{% endif %}</label>
+  <select class="input" id="f-{{ name }}" name="{{ name }}"{% if err %} aria-invalid="true" aria-describedby="e-{{ name }}"{% elif help %} aria-describedby="h-{{ name }}"{% endif %}>
+    {% if blank %}<option value="">—</option>{% endif %}
+    {% for opt_value, opt_label in options %}
+    <option value="{{ opt_value }}"{% if value is not none and opt_value | string == value | string %} selected{% endif %}>{{ t(opt_label) if translate else opt_label }}</option>
+    {% endfor %}
+  </select>
+  {% if help %}<div class="help" id="h-{{ name }}">{{ help }}</div>{% endif %}
+  {% if err %}<div class="error" id="e-{{ name }}">{{ field_error(err) }}</div>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro checkbox(name, label, checked=False) %}
+<div class="field"><label class="check"><input type="checkbox" name="{{ name }}" value="1"{% if checked %} checked{% endif %}> {{ label }}</label></div>
+{% endmacro %}
+
+{% macro kv(rows) %}
+<dl class="kv">
+{% for label, value in rows %}<dt>{{ label }}</dt><dd>{{ value if value not in (none, "") else "—" }}</dd>{% endfor %}
+</dl>
+{% endmacro %}

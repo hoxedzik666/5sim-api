@@ -1,0 +1,168 @@
+"""Outbound HTTP for integrations, monitors and notifications. Never logs URLs with secrets."""
+from __future__ import annotations
+
+import ipaddress
+import smtplib
+import socket
+import time
+from dataclasses import dataclass
+from email.message import EmailMessage
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+import requests
+from flask import current_app
+
+from app.common import crypto
+from app.models import Integration
+
+TELEGRAM_API = "https://api.telegram.org"
+USER_AGENT = "OperationsHub/1.0"
+MAX_REDIRECTS = 3
+
+
+@dataclass
+class CheckResult:
+    ok: bool
+    status_code: int | None
+    latency_ms: int | None
+    message: str
+    data: dict[str, Any] | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"ok": self.ok, "status_code": self.status_code, "latency_ms": self.latency_ms,
+                "message": self.message}
+
+
+def _scrub(text: str, secret: str | None) -> str:
+    if secret:
+        text = text.replace(secret, "••••")
+    return text[:300]
+
+
+def integration_secret(integration: Integration) -> str | None:
+    if integration.secret is None:
+        return None
+    return crypto.decrypt(integration.secret.ciphertext)
+
+
+def _session() -> requests.Session:
+    s = requests.Session()
+    s.max_redirects = 3
+    s.headers["User-Agent"] = USER_AGENT
+    return s
+
+
+class BlockedDestination(requests.RequestException):
+    """Target resolves to a link-local, multicast or unspecified address (e.g. cloud metadata)."""
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    return parts.scheme, (parts.hostname or "").lower(), parts.port
+
+
+def _check_destination(url: str) -> None:
+    """Private LAN targets are allowed on purpose (the hub monitors your own services);
+    link-local/metadata, multicast and unspecified addresses never are."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise BlockedDestination("unsupported_url")
+    try:
+        infos = socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80),
+                                   proto=socket.IPPROTO_TCP)
+    except OSError as exc:
+        raise requests.ConnectionError("dns_failure") from exc
+    for info in infos:
+        ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+            raise BlockedDestination("blocked_destination")
+
+
+def _get(url: str, *, headers: dict[str, str], auth: Any, timeout: int) -> requests.Response:
+    """GET with manual redirects: every hop is checked, and credentials go only to the original origin."""
+    session = _session()
+    origin = _origin(url)
+    for _ in range(MAX_REDIRECTS + 1):
+        _check_destination(url)
+        same_origin = _origin(url) == origin
+        resp = session.get(url, headers=headers if same_origin else {}, auth=auth if same_origin else None,
+                           timeout=timeout, stream=True, allow_redirects=False)
+        location = resp.headers.get("Location")
+        if not resp.is_redirect or not location:
+            return resp
+        resp.close()
+        url = urljoin(url, location)
+    raise requests.TooManyRedirects("too_many_redirects")
+
+
+def http_check(url: str, *, expected_status: int = 200, timeout: int | None = None,
+               headers: dict[str, str] | None = None, auth: Any = None, secret: str | None = None) -> CheckResult:
+    timeout = timeout or current_app.config["OUTBOUND_TIMEOUT_SEC"]
+    started = time.monotonic()
+    try:
+        resp = _get(url, headers=headers or {}, auth=auth, timeout=timeout)
+        resp.close()
+    except BlockedDestination as exc:
+        return CheckResult(False, None, None, str(exc))
+    except requests.RequestException as exc:
+        return CheckResult(False, None, None, _scrub(type(exc).__name__, secret))
+    latency = int((time.monotonic() - started) * 1000)
+    ok = resp.status_code == expected_status
+    return CheckResult(ok, resp.status_code, latency, f"HTTP {resp.status_code}")
+
+
+def telegram_call(token: str, method: str, payload: dict[str, Any] | None = None, timeout: int | None = None) -> CheckResult:
+    timeout = timeout or current_app.config["OUTBOUND_TIMEOUT_SEC"]
+    started = time.monotonic()
+    try:
+        resp = _session().post(f"{TELEGRAM_API}/bot{token}/{method}", json=payload or {}, timeout=timeout)
+        body = resp.json()
+    except (requests.RequestException, ValueError) as exc:
+        return CheckResult(False, None, None, _scrub(type(exc).__name__, token))
+    latency = int((time.monotonic() - started) * 1000)
+    if body.get("ok"):
+        return CheckResult(True, resp.status_code, latency, "ok", data=body.get("result"))
+    return CheckResult(False, resp.status_code, latency, _scrub(str(body.get("description", "error")), token))
+
+
+def test_integration(integration: Integration) -> CheckResult:
+    secret = integration_secret(integration)
+    if integration.provider == "telegram_bot":
+        if not secret:
+            return CheckResult(False, None, None, "missing_secret")
+        return telegram_call(secret, "getMe")
+    if not integration.base_url:
+        return CheckResult(False, None, None, "missing_base_url")
+    url = integration.base_url.rstrip("/") + (integration.health_path or "")
+    headers: dict[str, str] = {}
+    auth = None
+    if integration.auth_type != "none" and not secret:
+        return CheckResult(False, None, None, "missing_secret")
+    if integration.auth_type == "bearer":
+        headers["Authorization"] = f"Bearer {secret}"
+    elif integration.auth_type == "header":
+        headers[integration.auth_header or "X-API-Key"] = secret or ""
+    elif integration.auth_type == "basic" and secret:
+        user, _, pwd = secret.partition(":")
+        auth = (user, pwd)
+    return http_check(url, headers=headers, auth=auth, secret=secret)
+
+
+def send_email(to: str, subject: str, body: str) -> None:
+    cfg = current_app.config
+    if not cfg["SMTP_HOST"] or not cfg["SMTP_FROM"]:
+        raise RuntimeError("smtp_not_configured")
+    msg = EmailMessage()
+    msg["From"] = cfg["SMTP_FROM"]
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg.set_content(body)
+    with smtplib.SMTP(cfg["SMTP_HOST"], cfg["SMTP_PORT"], timeout=cfg["OUTBOUND_TIMEOUT_SEC"]) as smtp:
+        if cfg["SMTP_STARTTLS"]:
+            smtp.starttls()
+        if cfg["SMTP_USER"]:
+            smtp.login(cfg["SMTP_USER"], cfg["SMTP_PASSWORD"])
+        smtp.send_message(msg)

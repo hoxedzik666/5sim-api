@@ -1,0 +1,210 @@
+/* Operations Hub design tokens — primitive → semantic → component.
+   Components reference only semantic/component tokens, never primitives or raw values. */
+
+/* ── 1. Primitive ─────────────────────────────────────────────────────────── */
+:root {
+  --gray-0: #ffffff;
+  --gray-50: #f6f7f9;
+  --gray-100: #eceef2;
+  --gray-200: #dadde4;
+  --gray-300: #b9bec9;
+  --gray-400: #8b92a1;
+  --gray-500: #6b7282;
+  --gray-600: #4b5262;
+  --gray-700: #343a48;
+  --gray-800: #232833;
+  --gray-850: #1a1e27;
+  --gray-900: #13161d;
+  --gray-950: #0c0e13;
+
+  --indigo-300: #a9a4ff;
+  --indigo-400: #8b85ff;
+  --indigo-500: #6c63ff;
+  --indigo-600: #574ee6;
+  --indigo-700: #463eba;
+
+  --green-300: #7ee2a8;
+  --green-500: #22a061;
+  --green-700: #17703f;
+  --amber-300: #f7cf74;
+  --amber-500: #c98a0b;
+  --amber-700: #8a5d00;
+  --red-300: #ff9b9b;
+  --red-500: #dc3c3c;
+  --red-700: #a32222;
+  --blue-300: #8fc2ff;
+  --blue-500: #2f7ae5;
+  --blue-700: #1d55a8;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 14px;
+  --radius-full: 999px;
+
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --leading-tight: 1.25;
+  --leading-normal: 1.55;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ── 2. Semantic — dark (default) ─────────────────────────────────────────── */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: var(--gray-950);
+  --color-surface: var(--gray-900);
+  --color-surface-raised: var(--gray-850);
+  --color-surface-sunken: #0a0c10;
+  --color-border: var(--gray-800);
+  --color-border-strong: var(--gray-700);
+  --color-text: #e8eaf0;
+  --color-text-muted: var(--gray-400);
+  --color-text-subtle: var(--gray-500);
+  --color-primary: var(--indigo-400);
+  --color-primary-strong: var(--indigo-300);
+  --color-primary-bg: var(--indigo-500);
+  --color-primary-bg-hover: var(--indigo-600);
+  --color-on-primary: var(--gray-0);
+  --color-primary-soft: rgba(108, 99, 255, 0.14);
+  --color-focus: var(--indigo-300);
+  --color-success: var(--green-300);
+  --color-success-soft: rgba(34, 160, 97, 0.16);
+  --color-warning: var(--amber-300);
+  --color-warning-soft: rgba(201, 138, 11, 0.18);
+  --color-danger: var(--red-300);
+  --color-danger-soft: rgba(220, 60, 60, 0.16);
+  --color-danger-bg: var(--red-500);
+  --color-info: var(--blue-300);
+  --color-info-soft: rgba(47, 122, 229, 0.16);
+  --color-neutral-soft: rgba(139, 146, 161, 0.14);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* ── 2b. Semantic — light ─────────────────────────────────────────────────── */
+[data-theme="light"] {
+  color-scheme: light;
+  --color-bg: var(--gray-50);
+  --color-surface: var(--gray-0);
+  --color-surface-raised: var(--gray-0);
+  --color-surface-sunken: var(--gray-100);
+  --color-border: var(--gray-200);
+  --color-border-strong: var(--gray-300);
+  --color-text: #161922;
+  --color-text-muted: var(--gray-600);
+  --color-text-subtle: var(--gray-500);
+  --color-primary: var(--indigo-700);
+  --color-primary-strong: var(--indigo-700);
+  --color-primary-bg: var(--indigo-600);
+  --color-primary-bg-hover: var(--indigo-700);
+  --color-on-primary: var(--gray-0);
+  --color-primary-soft: rgba(87, 78, 230, 0.1);
+  --color-focus: var(--indigo-600);
+  --color-success: var(--green-700);
+  --color-success-soft: rgba(34, 160, 97, 0.12);
+  --color-warning: var(--amber-700);
+  --color-warning-soft: rgba(201, 138, 11, 0.14);
+  --color-danger: var(--red-700);
+  --color-danger-soft: rgba(220, 60, 60, 0.1);
+  --color-danger-bg: var(--red-700);
+  --color-info: var(--blue-700);
+  --color-info-soft: rgba(47, 122, 229, 0.1);
+  --color-neutral-soft: rgba(107, 114, 130, 0.12);
+  --shadow-sm: 0 1px 2px rgba(20, 24, 33, 0.08);
+  --shadow-md: 0 8px 24px rgba(20, 24, 33, 0.1);
+}
+
+@media (prefers-color-scheme: light) {
+  [data-theme="auto"] {
+    color-scheme: light;
+    --color-bg: var(--gray-50);
+    --color-surface: var(--gray-0);
+    --color-surface-raised: var(--gray-0);
+    --color-surface-sunken: var(--gray-100);
+    --color-border: var(--gray-200);
+    --color-border-strong: var(--gray-300);
+    --color-text: #161922;
+    --color-text-muted: var(--gray-600);
+    --color-text-subtle: var(--gray-500);
+    --color-primary: var(--indigo-700);
+    --color-primary-strong: var(--indigo-700);
+    --color-primary-bg: var(--indigo-600);
+    --color-primary-bg-hover: var(--indigo-700);
+    --color-on-primary: var(--gray-0);
+    --color-primary-soft: rgba(87, 78, 230, 0.1);
+    --color-focus: var(--indigo-600);
+    --color-success: var(--green-700);
+    --color-success-soft: rgba(34, 160, 97, 0.12);
+    --color-warning: var(--amber-700);
+    --color-warning-soft: rgba(201, 138, 11, 0.14);
+    --color-danger: var(--red-700);
+    --color-danger-soft: rgba(220, 60, 60, 0.1);
+    --color-danger-bg: var(--red-700);
+    --color-info: var(--blue-700);
+    --color-info-soft: rgba(47, 122, 229, 0.1);
+    --color-neutral-soft: rgba(107, 114, 130, 0.12);
+    --shadow-sm: 0 1px 2px rgba(20, 24, 33, 0.08);
+    --shadow-md: 0 8px 24px rgba(20, 24, 33, 0.1);
+  }
+}
+
+/* ── 3. Component ─────────────────────────────────────────────────────────── */
+:root {
+  --shell-sidebar-width: 15.5rem;
+  --shell-sidebar-bg: var(--color-surface);
+  --shell-topbar-height: 3.5rem;
+  --nav-item-color: var(--color-text-muted);
+  --nav-item-active-bg: var(--color-primary-soft);
+  --nav-item-active-color: var(--color-text);
+
+  --button-height: 2.25rem;
+  --button-radius: var(--radius-md);
+  --button-primary-bg: var(--color-primary-bg);
+  --button-primary-bg-hover: var(--color-primary-bg-hover);
+  --button-primary-text: var(--color-on-primary);
+  --button-secondary-bg: var(--color-surface-raised);
+  --button-secondary-border: var(--color-border-strong);
+  --button-danger-bg: var(--color-danger-bg);
+
+  --input-height: 2.375rem;
+  --input-bg: var(--color-surface-sunken);
+  --input-border: var(--color-border-strong);
+  --input-border-focus: var(--color-focus);
+  --input-radius: var(--radius-md);
+
+  --card-bg: var(--color-surface);
+  --card-border: var(--color-border);
+  --card-radius: var(--radius-lg);
+  --card-padding: var(--space-5);
+
+  --table-header-color: var(--color-text-muted);
+  --table-row-border: var(--color-border);
+  --table-row-hover: var(--color-neutral-soft);
+
+  --badge-radius: var(--radius-full);
+  --focus-ring: 0 0 0 3px var(--color-focus);
+}

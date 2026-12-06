@@ -1,0 +1,44 @@
+[project]
+name = "operations-hub"
+version = "1.0.0"
+description = "Private operations and integrations hub (Flask, PostgreSQL, Redis, RQ)"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+extend-exclude = [".backup-*", "migrations/versions", ".claude", ".codex", ".agents", "backups", "sessions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "S", "UP", "C4", "SIM"]
+ignore = [
+  "S101",   # assert in tests and narrow type checks
+  "S311",   # random not used for security
+  "B008",   # function calls in defaults (Flask idioms)
+  "SIM108", # ternaries are not always clearer
+  "UP017",  # keep timezone.utc for readability
+  "S105",   # flags error-code strings such as "invalid_password"
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S108"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_ignores = false
+exclude = ["migrations/", "tests/", "\\.backup-"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["app/jobs/scheduler.py:run_forever"]
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv", "migrations"]
+skips = ["B101", "B105", "B404"]  # asserts; error-code strings flagged as passwords; subprocess import (pg_dump only)

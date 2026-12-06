@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("nav.settings") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("nav.settings"), t("settings.lead")) %}{% endcall %}
+{% set import_result = session.pop("import_result", None) %}
+{% if import_result %}
+<div class="flash flash-info" role="status">{{ t("settings.import_result", projects=import_result.projects, resources=import_result.resources, runbooks=import_result.runbooks, skipped=import_result.skipped) }}</div>
+{% endif %}
+<div class="grid-2">
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("settings.retention") }}</h2></div>
+    <div class="panel-body">
+      <form method="post" novalidate>
+        {{ m.csrf() }}
+        {{ m.form_error(errors) }}
+        {{ m.field("retention.monitor_checks_days", t("settings.monitor_checks_days"), values.get("retention.monitor_checks_days"), errors, "text", None, False, None, 'inputmode="numeric"') }}
+        {{ m.field("retention.jobs_days", t("settings.jobs_days"), values.get("retention.jobs_days"), errors, "text", None, False, None, 'inputmode="numeric"') }}
+        {{ m.field("ui.default_currency", t("settings.default_currency"), values.get("ui.default_currency"), errors) }}
+        <p class="subtle">{{ t("settings.retention_help") }}</p>
+        <div class="form-actions"><button type="submit" class="btn btn-primary">{{ t("action.save") }}</button></div>
+      </form>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("settings.config") }}</h2></div>
+    <div class="panel-body">
+      <p class="muted">{{ t("settings.config_help") }}</p>
+      <p><a class="btn" href="{{ url_for('ui.config_export') }}">{{ t("settings.export") }}</a></p>
+      {% if can("import.config") %}
+      <form method="post" action="{{ url_for('ui.config_import') }}" enctype="multipart/form-data" class="stack">
+        {{ m.csrf() }}
+        <div class="field">
+          <label for="import-file">{{ t("settings.import") }}</label>
+          <input class="input" type="file" id="import-file" name="file" accept="application/json,.json" required>
+          <div class="help">{{ t("settings.import_help") }}</div>
+        </div>
+        <button type="submit" class="btn">{{ t("settings.import_submit") }}</button>
+      </form>
+      {% endif %}
+    </div>
+  </section>
+</div>
+<section class="panel stack">
+  <div class="panel-head"><h2>{{ t("settings.backups") }}</h2>
+    {{ m.post_button(url_for('ui.backup_now'), t("settings.backup_now"), "btn btn-sm") }}</div>
+  <div class="panel-body">
+    <p class="muted">{{ t("settings.backups_help") }}</p>
+    {% if backups %}
+    <table class="data"><thead><tr><th scope="col">{{ t("field.file") }}</th><th scope="col" class="num">{{ t("field.size") }}</th><th scope="col">{{ t("field.modified") }}</th></tr></thead>
+      <tbody>{% for b in backups %}<tr><td><code>{{ b.name }}</code></td><td class="num">{{ (b.size / 1024) | round(1) }} KB</td><td>{{ fmt_dt(b.modified) }}</td></tr>{% endfor %}</tbody></table>
+    {% else %}<p class="subtle">{{ t("settings.no_backups") }}</p>{% endif %}
+    {% if backup_jobs %}
+    <h3 class="stack">{{ t("section.recent_jobs") }}</h3>
+    <ul class="list">{% for j in backup_jobs %}<li><a href="{{ url_for('ui.job_detail', job_id=j.id) }}">#{{ j.id }}</a><span>{{ badge(j.status) }} {{ fmt_dt(j.queued_at) }}</span></li>{% endfor %}</ul>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("action.rotate_secret") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("action.rotate_secret") ~ ": " ~ obj.name, t("help.rotate_lead"), t("nav.integrations"), url_for('ui.integrations_detail', obj_id=obj.id)) %}{% endcall %}
+<div class="panel"><div class="panel-body">
+<form method="post" class="form" novalidate>
+  {{ m.csrf() }}
+  {{ m.form_error(errors) }}
+  {% if obj.secret %}<p class="muted">{{ t("help.secret_current", hint=obj.secret.hint, version=obj.secret.version) }}</p>{% endif %}
+  {{ m.field("secret", t("field.new_secret"), "", errors, "password", t("help.integrations.secret"), True, "new-password") }}
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">{{ t("action.rotate_secret") }}</button>
+    <a class="btn btn-ghost" href="{{ url_for('ui.integrations_detail', obj_id=obj.id) }}">{{ t("action.cancel") }}</a>
+  </div>
+</form>
+</div></div>
+{% endblock %}

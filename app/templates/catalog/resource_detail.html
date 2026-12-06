@@ -1,0 +1,36 @@
+{% extends "crud/detail.html" %}
+{% import "_macros.html" as m %}
+{% block detail %}
+<div class="grid-3">
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("section.details") }}</h2>{{ badge(obj.status) }}</div>
+    <div class="panel-body">
+      {{ m.kv([
+        (t("field.kind"), t("kind." ~ obj.kind)),
+        (t("field.project"), obj.project.name if obj.project else None),
+        (t("field.environment"), t("env." ~ obj.environment)),
+        (t("field.url"), obj.url),
+        (t("field.owner_id"), obj.owner.email if obj.owner else None),
+        (t("field.updated_at"), fmt_dt(obj.updated_at)),
+      ]) }}
+      {% if obj.tags %}<p>{% for tag in obj.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</p>{% endif %}
+      {% if obj.attributes %}<h3>{{ t("field.attributes") }}</h3><pre class="json">{{ obj.attributes | tojson(indent=2) }}</pre>{% endif %}
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("nav.runbooks") }}</h2>
+      {% if can("runbooks.write") %}<a class="btn btn-sm" href="{{ url_for('ui.runbooks_new', resource_id=obj.id, project_id=obj.project_id or '') }}">{{ t("entity.runbooks.new") }}</a>{% endif %}</div>
+    {% if runbooks %}
+    <ul class="list">{% for rb in runbooks %}<li><a href="{{ url_for('ui.runbooks_detail', obj_id=rb.id) }}">{{ rb.title }}</a></li>{% endfor %}</ul>
+    {% else %}{{ m.empty(t("entity.runbooks.empty")) }}{% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block extra %}
+{% if obj.notes %}
+<section class="panel stack">
+  <div class="panel-head"><h2>{{ t("field.notes") }}</h2></div>
+  <div class="panel-body prose">{{ obj.notes }}</div>
+</section>
+{% endif %}
+{% endblock %}

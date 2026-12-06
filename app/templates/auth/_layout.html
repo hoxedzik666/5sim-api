@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="auth-tools">
+  <a class="btn btn-ghost btn-sm" href="{{ url_for('auth.set_lang', code='en' if lang() == 'pl' else 'pl') }}" lang="{{ 'en' if lang() == 'pl' else 'pl' }}">{{ "English" if lang() == "pl" else "Polski" }}</a>
+</div>
+<main class="auth" id="main">
+  <div class="auth-card">
+    <div class="brand brand-compact"><span class="brand-mark" aria-hidden="true">OH</span><span class="brand-name">{{ t("app.name") }}</span></div>
+    {% block card %}{% endblock %}
+  </div>
+</main>
+{% endblock %}

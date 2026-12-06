@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("nav.costs") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("nav.costs"), t("costs.lead")) %}
+  <a class="btn" href="{{ url_for('ui.usage_export', **args) }}">{{ t("action.export_csv") }}</a>
+  <a class="btn" href="{{ url_for('ui.usage_export', format='json', **args) }}">{{ t("action.export_json") }}</a>
+  {% if can("usage.write") %}<a class="btn btn-primary" href="{{ url_for('ui.usage_new') }}">{{ t("entity.usage.new") }}</a>{% endif %}
+{% endcall %}
+<form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}">
+  <div class="field"><label for="c-from">{{ t("filter.from") }}</label><input class="input" type="date" id="c-from" name="from" value="{{ args.get('from', '') }}"></div>
+  <div class="field"><label for="c-to">{{ t("filter.to") }}</label><input class="input" type="date" id="c-to" name="to" value="{{ args.get('to', '') }}"></div>
+  <div class="field"><label for="c-project">{{ t("field.project") }}</label>
+    <select class="input" id="c-project" name="project_id"><option value="">{{ t("filter.all") }}</option>
+      {% for id, name in projects %}<option value="{{ id }}"{% if args.get("project_id") == id | string %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
+  <div class="field"><label for="c-int">{{ t("field.integration") }}</label>
+    <select class="input" id="c-int" name="integration_id"><option value="">{{ t("filter.all") }}</option>
+      {% for id, name in integrations %}<option value="{{ id }}"{% if args.get("integration_id") == id | string %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
+  <button type="submit" class="btn">{{ t("action.filter") }}</button>
+</form>
+
+{% if budgets %}
+<section class="panel">
+  <div class="panel-head"><h2>{{ t("nav.budgets") }}</h2><a class="btn btn-sm" href="{{ url_for('ui.budgets_list') }}">{{ t("action.view_all") }}</a></div>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">{{ t("field.name") }}</th><th scope="col">{{ t("field.scope") }}</th><th scope="col">{{ t("costs.month_spend") }}</th><th scope="col" class="num">{{ t("field.limit_amount") }}</th></tr></thead>
+    <tbody>
+    {% for b, spend in budgets %}
+      {% set pct = (spend * 100 / b.limit_amount) | float if b.limit_amount else 0 %}
+      <tr>
+        <td><a href="{{ url_for('ui.budgets_detail', obj_id=b.id) }}">{{ b.name }}</a></td>
+        <td>{{ t("scope." ~ b.scope) }}</td>
+        <td><div class="bar bar-{{ pct_bucket(pct) }}{% if pct >= 100 %} is-danger{% elif pct >= b.alert_threshold_pct %} is-warning{% endif %}" role="img" aria-label="{{ '%.0f' | format(pct) }}%"><span></span></div>
+          <span class="subtle">{{ fmt_money(spend, b.currency) }} · {{ "%.0f" | format(pct) }}%</span></td>
+        <td class="num">{{ fmt_money(b.limit_amount, b.currency) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
+
+<div class="grid-2 stack">
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("costs.by_project") }}</h2></div>
+    {% if summary.by_project %}
+    <table class="data"><thead><tr><th scope="col">{{ t("field.project") }}</th><th scope="col" class="num">{{ t("field.cost") }}</th></tr></thead>
+      <tbody>{% for row in summary.by_project %}<tr><td>{{ row.project or t("costs.unassigned") }}</td><td class="num">{{ fmt_money(row.cost, row.currency) }}</td></tr>{% endfor %}</tbody></table>
+    {% else %}{{ m.empty(t("empty.usage"), t("empty.usage_text")) }}{% endif %}
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("costs.by_integration") }}</h2></div>
+    {% if summary.by_integration %}
+    <table class="data"><thead><tr><th scope="col">{{ t("field.integration") }}</th><th scope="col" class="num">{{ t("field.quantity") }}</th><th scope="col" class="num">{{ t("field.cost") }}</th></tr></thead>
+      <tbody>{% for row in summary.by_integration %}<tr><td>{{ row.integration or t("costs.unassigned") }}</td><td class="num">{{ row.quantity }}</td><td class="num">{{ fmt_money(row.cost, row.currency) }}</td></tr>{% endfor %}</tbody></table>
+    {% else %}{{ m.empty(t("empty.usage"), t("empty.usage_text")) }}{% endif %}
+  </section>
+</div>
+{% endblock %}

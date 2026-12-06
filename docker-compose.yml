@@ -1,22 +1,58 @@
-services:
-  web:
-    build: .
-    container_name: five_sim_api_web
-    ports:
-      - "5000:5000"
-    env_file:
-      - .env
-    depends_on:
-      - redis
-      - db
-    volumes:
-      - .:/app:cached
+# Production stack. Only the web port is published, on 127.0.0.1: put it behind a VPN or a TLS
+# reverse proxy (see .docs/instructions.md). Local development: add docker-compose.dev.yml.
+x-app: &app
+  build: .
+  image: operations-hub:latest
+  env_file: .env
+  environment:
+    POSTGRES_HOST: db
+    REDIS_HOST: redis
+    FLASK_ENV: ${FLASK_ENV:-production}
+  restart: unless-stopped
+  networks: [internal]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
 
-  redis:
-    image: redis:7-alpine
-    container_name: five_sim_api_redis
+services:
+  migrate:
+    <<: *app
+    command: ["flask", "db", "upgrade"]
+    restart: "no"
+
+  web:
+    <<: *app
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${WEB_PORT:-5000}:5000"
+    volumes:
+      - hub_backups:/app/backups
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    command: ["flask", "jobs", "worker"]
+    volumes:
+      - hub_backups:/app/backups
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  scheduler:
+    <<: *app
+    command: ["flask", "jobs", "scheduler"]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
   db:
     image: postgres:16-alpine
@@ -26,10 +62,35 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    ports:
-      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: five_sim_api_redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command: ["sh", "-c", "[ -n \"$$REDIS_PASSWORD\" ] || { echo 'REDIS_PASSWORD is required'; exit 1; }; exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
+    volumes:
+      - redis_data:/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+networks:
+  internal:
 
 volumes:
   postgres_data:
+  redis_data:
+  hub_backups:

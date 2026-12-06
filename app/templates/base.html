@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="{{ lang() }}" data-theme="{{ theme() }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>{% block title %}{{ t("app.name") }}{% endblock %} · {{ t("app.name") }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+  <link rel="icon" href="data:,">
+  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+</head>
+<body>
+{% block body %}
+<a class="skip-link" href="#main">{{ t("a11y.skip") }}</a>
+{% set alerts_open = open_alerts() if open_alerts is defined else 0 %}
+{% macro nav_items() %}
+  {% for group, items in NAV %}
+    {% set visible = items | selectattr(2, "in", permissions_for(current_user)) | list %}
+    {% if visible %}
+    <div class="nav-group">
+      <div class="nav-label">{{ t(group) }}</div>
+      <ul class="nav-list">
+        {% for endpoint, label, perm in visible %}
+        {% set active = request.endpoint == endpoint or (request.endpoint and endpoint.endswith("_list") and request.endpoint.startswith(endpoint[:-4])) %}
+        <li><a class="nav-link" href="{{ url_for(endpoint) }}"{% if active %} aria-current="page"{% endif %}>
+          <span>{{ t(label) }}</span>
+          {% if endpoint == "ui.alerts_list" and alerts_open %}<span class="nav-count" aria-label="{{ t('nav.open_alerts', n=alerts_open) }}">{{ alerts_open }}</span>{% endif %}
+        </a></li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  {% endfor %}
+{% endmacro %}
+<div class="shell">
+  <nav class="sidebar" aria-label="{{ t('nav.main') }}">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">OH</span><span class="brand-name">{{ t("app.name") }}</span></div>
+    {{ nav_items() }}
+  </nav>
+  <div class="main">
+    <details class="mobile-nav">
+      <summary>{{ t("nav.menu") }}</summary>
+      <nav class="sidebar-inner" aria-label="{{ t('nav.main') }}">{{ nav_items() }}</nav>
+    </details>
+    <header class="topbar">
+      <nav aria-label="{{ t('nav.preferences') }}" class="page-actions">
+        <a class="btn btn-ghost btn-sm" href="{{ url_for('auth.set_lang', code='en' if lang() == 'pl' else 'pl') }}" lang="{{ 'en' if lang() == 'pl' else 'pl' }}">{{ "English" if lang() == "pl" else "Polski" }}</a>
+        {% set next_theme = {"dark": "light", "light": "auto", "auto": "dark"}[theme()] %}
+        <a class="btn btn-ghost btn-sm" href="{{ url_for('auth.set_theme', mode=next_theme) }}" title="{{ t('theme.switch') }}">{{ t("theme." ~ theme()) }}</a>
+      </nav>
+      <a class="user" href="{{ url_for('auth.account') }}">{{ current_user.display_name or current_user.email }}</a>
+      <form method="post" action="{{ url_for('auth.logout') }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn btn-sm">{{ t("action.logout") }}</button>
+      </form>
+    </header>
+    <main id="main" class="content" tabindex="-1">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+        <div class="flash flash-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ t(message) }}</div>
+        {% endfor %}
+      {% endwith %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+{% endblock %}
+</body>
+</html>

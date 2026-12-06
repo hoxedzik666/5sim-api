@@ -1,0 +1,6 @@
+<div class="empty">
+  <p class="stat-value">{{ status }}</p>
+  <h1>{{ t_or("errorpage." ~ code, t("errorpage.generic")) }}</h1>
+  <p>{{ t_or("errorpage." ~ code ~ ".text", t("errorpage.generic_text")) }}</p>
+  <a class="btn btn-primary" href="{{ url_for('ui.overview') }}">{{ t("action.back_home") }}</a>
+</div>

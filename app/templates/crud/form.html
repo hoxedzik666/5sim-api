@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% set title = t("entity." ~ spec.name ~ ".edit") if obj else t("entity." ~ spec.name ~ ".new") %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+{% call m.page_head(title, None, t("entity." ~ spec.name ~ ".plural"), url_for('ui.' ~ spec.name ~ '_list')) %}{% endcall %}
+<div class="panel"><div class="panel-body">
+<form method="post" class="form" novalidate>
+  {{ m.csrf() }}
+  {{ m.form_error(errors) }}
+  {% for f in spec.form %}
+    {% set label = t("field." ~ f.name) %}
+    {% set help = t("help." ~ spec.name ~ "." ~ f.name) if f.help else None %}
+    {% set required = spec.schema[f.name].required if f.name in spec.schema else False %}
+    {% set value = values.get(f.name) if values else None %}
+    {% if f.widget == "select" %}
+      {{ m.select(f.name, label, f.options(), value, errors, help, f.translate_options, blank=not required, required=required) }}
+    {% elif f.widget == "checkbox" %}
+      {# New record: default on unless the user unchecked it in a submitted form (query-string prefills keep the default). #}
+      {{ m.checkbox(f.name, label, value if obj or request.method == "POST" else (values.get(f.name, True) if values else True)) }}
+    {% elif f.widget == "textarea" %}
+      {{ m.field(f.name, label, value, errors, "textarea", help, required) }}
+    {% elif f.widget == "tags" %}
+      {{ m.field(f.name, label, value | join(", ") if value is iterable and value is not string else value, errors, "text", help, required) }}
+    {% elif f.widget == "password" %}
+      {% if obj and obj.secret %}
+        {% set help = t("help.secret_keep", hint=obj.secret.hint) %}
+      {% endif %}
+      {{ m.field(f.name, label, "", errors, "password", help, required and not obj, "new-password") }}
+    {% elif f.widget == "datetime" %}
+      {{ m.field(f.name, label, iso(value)[:16] if value is not none and value is not string else value, errors, "datetime-local", help, required) }}
+    {% elif f.widget == "number" %}
+      {{ m.field(f.name, label, value, errors, "text", help, required, attrs='inputmode="decimal"') }}
+    {% else %}
+      {{ m.field(f.name, label, value, errors, "url" if f.widget == "url" else "text", help, required) }}
+    {% endif %}
+  {% endfor %}
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">{{ t("action.save") }}</button>
+    <a class="btn btn-ghost" href="{{ url_for('ui.' ~ spec.name ~ '_detail', obj_id=obj.id) if obj else url_for('ui.' ~ spec.name ~ '_list') }}">{{ t("action.cancel") }}</a>
+  </div>
+</form>
+</div></div>
+{% endblock %}

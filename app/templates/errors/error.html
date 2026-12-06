@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}{{ status }}{% endblock %}
+{% block body %}
+{% if current_user and current_user.is_authenticated %}{{ super() }}{% else %}
+<main class="auth" id="main">
+  <div class="auth-card">
+    {% include "errors/_body.html" %}
+  </div>
+</main>
+{% endif %}
+{% endblock %}
+{% block content %}
+<div class="panel"><div class="panel-body">{% include "errors/_body.html" %}</div></div>
+{% endblock %}

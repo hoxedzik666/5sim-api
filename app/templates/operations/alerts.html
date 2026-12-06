@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("nav.alerts") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("nav.alerts"), t("alerts.lead")) %}
+  {% if can("channels.write") %}<a class="btn" href="{{ url_for('ui.channels_list') }}">{{ t("nav.channels") }}</a>{% endif %}
+{% endcall %}
+<form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}">
+  <div class="field">
+    <label class="visually-hidden" for="flt-status">{{ t("field.status") }}</label>
+    <select class="input" id="flt-status" name="status" data-autosubmit>
+      {% for s in ("active", "open", "acknowledged", "resolved", "all") %}
+      <option value="{{ s }}"{% if args.get("status", "active") == s %} selected{% endif %}>{{ t("alerts.filter." ~ s) }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label class="visually-hidden" for="flt-sev">{{ t("field.severity") }}</label>
+    <select class="input" id="flt-sev" name="severity" data-autosubmit>
+      <option value="">{{ t("field.severity") }}: {{ t("filter.all") }}</option>
+      {% for s in ("info", "warning", "critical") %}<option value="{{ s }}"{% if args.get("severity") == s %} selected{% endif %}>{{ t("severity." ~ s) }}</option>{% endfor %}
+    </select>
+  </div>
+  <button type="submit" class="btn">{{ t("action.filter") }}</button>
+</form>
+<div class="panel">
+{% if items %}
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">{{ t("field.severity") }}</th><th scope="col">{{ t("field.title") }}</th><th scope="col">{{ t("field.status") }}</th>
+      <th scope="col">{{ t("field.opened_at") }}</th><th scope="col"><span class="visually-hidden">{{ t("field.actions") }}</span></th></tr></thead>
+    <tbody>
+    {% for a in items %}
+      <tr>
+        <td>{{ badge(a.severity, "severity") }}</td>
+        <td><strong>{{ a.title }}</strong><div class="subtle">{{ a.message }}</div>
+          {% if a.source_type == "monitor" %}<a class="subtle" href="{{ url_for('ui.monitors_detail', obj_id=a.source_id) }}">{{ t("alerts.view_monitor") }}</a>
+          {% elif a.source_type == "budget" %}<a class="subtle" href="{{ url_for('ui.budgets_detail', obj_id=a.source_id) }}">{{ t("alerts.view_budget") }}</a>{% endif %}</td>
+        <td>{{ badge(a.status) }}</td>
+        <td>{{ fmt_dt(a.opened_at) }}</td>
+        <td class="num nowrap">
+          {% if can("alerts.manage") %}
+            {% if a.status == "open" %}{{ m.post_button(url_for('ui.alert_action_page', alert_id=a.id, action='acknowledge'), t("action.acknowledge")) }}{% endif %}
+            {% if a.status != "resolved" %}{{ m.post_button(url_for('ui.alert_action_page', alert_id=a.id, action='resolve'), t("action.resolve")) }}{% endif %}
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {{ m.pagination(page, total) }}
+{% else %}
+  {{ m.empty(t("empty.alerts"), t("empty.alerts_text")) }}
+{% endif %}
+</div>
+{% endblock %}

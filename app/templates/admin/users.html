@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("nav.users") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("nav.users"), t("users.lead")) %}
+  <a class="btn btn-primary" href="{{ url_for('ui.user_new') }}">{{ t("users.new") }}</a>
+{% endcall %}
+<div class="panel">
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">{{ t("field.email") }}</th><th scope="col">{{ t("field.role") }}</th><th scope="col">{{ t("field.status") }}</th>
+      <th scope="col">{{ t("field.mfa") }}</th><th scope="col">{{ t("field.last_login_at") }}</th><th scope="col"><span class="visually-hidden">{{ t("field.actions") }}</span></th></tr></thead>
+    <tbody>
+    {% for u in users %}
+      <tr>
+        <td><strong>{{ u.email }}</strong>{% if u.display_name %}<div class="subtle">{{ u.display_name }}</div>{% endif %}
+          {% if u.must_change_password %}<div class="subtle">{{ t("users.must_change") }}</div>{% endif %}</td>
+        <td>{{ u.role_names | sort | map("format_role") | join(", ") }}</td>
+        <td>{{ badge("active" if u.is_active else "inactive", "userstatus") }}</td>
+        <td>{{ badge("true" if u.mfa_enabled else "false", "bool") }}</td>
+        <td>{{ fmt_dt(u.last_login_at) }}</td>
+        <td class="num nowrap">
+          <a class="btn btn-sm" href="{{ url_for('ui.user_edit', user_id=u.id) }}">{{ t("action.edit") }}</a>
+          {% if u.mfa_enabled %}{{ m.post_button(url_for('ui.user_reset', user_id=u.id, what='mfa'), t("users.reset_mfa"), "btn btn-sm", t("confirm.reset_mfa")) }}{% endif %}
+          {{ m.post_button(url_for('ui.user_reset', user_id=u.id, what='password'), t("users.reset_password"), "btn btn-sm", t("confirm.reset_password")) }}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+<p class="subtle stack">{{ t("users.roles_help") }}</p>
+{% endblock %}

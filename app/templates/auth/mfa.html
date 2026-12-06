@@ -1,0 +1,38 @@
+{% extends "auth/_layout.html" %}
+{% block title %}{{ t("auth.mfa.title") }}{% endblock %}
+{% block card %}
+{% if fatal %}
+  <h1>{{ t("auth.mfa.title") }}</h1>
+  <div class="flash flash-error" role="alert">{{ t(error) }}</div>
+  <p class="subtle">{{ t("auth.mfa.fatal_help") }}</p>
+{% else %}
+  <h1>{{ t("auth.mfa.setup_title") if setup else t("auth.mfa.title") }}</h1>
+  <p class="lead">{{ t("auth.mfa.setup_lead") if setup else t("auth.mfa.lead") }}</p>
+  {% if error %}<div class="flash flash-error" role="alert">{{ t(error) }}</div>{% endif %}
+  {% if setup %}
+  <ol class="steps">
+    <li>{{ t("auth.mfa.step1") }}</li>
+    <li>{{ t("auth.mfa.step2") }}</li>
+    <li>{{ t("auth.mfa.step3") }}</li>
+  </ol>
+  <div class="qr" role="img" aria-label="{{ t('auth.mfa.qr_label') }}">{{ qr_svg | safe }}</div>
+  <div class="field">
+    <div class="label">{{ t("auth.mfa.manual_key") }}</div>
+    <div class="secret-box" id="manual-key">{{ manual_key }}</div>
+  </div>
+  {% endif %}
+  <form method="post" action="{{ url_for('auth.mfa') }}" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="code">{{ t("auth.mfa.code") }}</label>
+      <input class="input code-input" id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}"
+             maxlength="6" autocomplete="one-time-code" required autofocus>
+    </div>
+    <button type="submit" class="btn btn-primary">{{ t("auth.mfa.submit_setup") if setup else t("auth.mfa.submit") }}</button>
+  </form>
+{% endif %}
+<form method="post" action="{{ url_for('auth.logout') }}" class="form-actions">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit" class="btn btn-ghost">{{ t("action.cancel") }}</button>
+</form>
+{% endblock %}

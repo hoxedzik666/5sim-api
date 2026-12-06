@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("entity." ~ spec.name ~ ".plural") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("entity." ~ spec.name ~ ".plural"), t_or("entity." ~ spec.name ~ ".lead", "")) %}
+  {% if spec.name == "usage" %}
+  <a class="btn" href="{{ url_for('ui.usage_export', **args) }}">{{ t("action.export_csv") }}</a>
+  {% endif %}
+  {% if can(spec.write_perm) %}
+  <a class="btn btn-primary" href="{{ url_for('ui.' ~ spec.name ~ '_new') }}">{{ t("entity." ~ spec.name ~ ".new") }}</a>
+  {% endif %}
+{% endcall %}
+
+{% if spec.filters %}
+<form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}">
+  {% for f in spec.filters %}
+  <div class="field">
+    <label class="visually-hidden" for="flt-{{ f.param }}">{{ t("filter." ~ f.param) }}</label>
+    {% if f.options %}
+    <select class="input" id="flt-{{ f.param }}" name="{{ f.param }}" data-autosubmit>
+      <option value="">{{ t("filter." ~ f.param) }}: {{ t("filter.all") }}</option>
+      {% for value, label in f.options() %}
+      <option value="{{ value }}"{% if args.get(f.param) == value | string %} selected{% endif %}>{{ t(label) if f.translate_options else label }}</option>
+      {% endfor %}
+    </select>
+    {% else %}
+    <input class="input" id="flt-{{ f.param }}" name="{{ f.param }}" value="{{ args.get(f.param, '') }}"
+           type="{{ 'date' if f.param in ('from', 'to') else 'search' }}" placeholder="{{ t('filter.' ~ f.param) }}">
+    {% endif %}
+  </div>
+  {% endfor %}
+  <button type="submit" class="btn">{{ t("action.filter") }}</button>
+  {% if args | reject("equalto", "page") | list %}<a class="btn btn-ghost" href="{{ url_for(request.endpoint) }}">{{ t("action.clear") }}</a>{% endif %}
+</form>
+{% endif %}
+
+<div class="panel">
+{% if items %}
+  <div class="table-wrap">
+  <table class="data">
+    <thead><tr>
+      {% for c in spec.columns %}<th scope="col"{% if c.kind in ("money",) %} class="num"{% endif %}>{{ t("field." ~ c.attr) }}</th>{% endfor %}
+    </tr></thead>
+    <tbody>
+    {% for obj in items %}
+      <tr>{% for c in spec.columns %}<td{% if c.kind in ("money",) %} class="num"{% endif %}>{{ cell(spec, obj, c) }}</td>{% endfor %}</tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {{ m.pagination(page, total, page_size) }}
+{% elif args | reject("equalto", "page") | list %}
+  {{ m.empty(t("empty.filtered"), t("empty.filtered_text"), url_for(request.endpoint), t("action.clear")) }}
+{% else %}
+  {{ m.empty(t("entity." ~ spec.name ~ ".empty"), t_or("entity." ~ spec.name ~ ".empty_text", ""),
+             url_for('ui.' ~ spec.name ~ '_new') if can(spec.write_perm) else None, t("entity." ~ spec.name ~ ".new")) }}
+{% endif %}
+</div>
+{% endblock %}

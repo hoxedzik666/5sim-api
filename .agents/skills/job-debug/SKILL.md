@@ -1,31 +1,51 @@
 ---
 name: job-debug
-description: Root-cause diagnosis of 5sim-api background job problems - jobs that hang or fail, SSE streams that stop, 5SIM order errors, Telethon login or sell errors, accounts not saved. Use when a buy, login, import, sell or delete-chats job misbehaves.
+description: Root-cause diagnosis of Operations Hub background job problems - jobs stuck in queued or running, failures and retries, schedules, monitors or alerts that do not fire, worker or scheduler not running, notifications not sent. Use when a job, schedule, monitor check, alert notification, bot sync or backup misbehaves.
 ---
 # Job debugging
 
-Find the root cause in code or configuration. Never test a fix by buying a 5SIM number or logging
-in to Telegram unless the owner asks for it.
+Find the root cause in code or configuration. Never enqueue, retry or cancel jobs, flush Redis or
+call external services (integrations, Telegram Bot API, SMTP) to test a fix unless the owner asks.
 
-## Job path (each layer can lose the result)
-1. Route starts the job: `/api/run`, `/api/accounts/manual-login`, `/api/accounts/import-session`,
-   `/api/delete-chats/<id>`, `/api/sell/push-code` -> `_new_job()`.
-2. Worker thread: `_run_job_thread`, `_run_manual_login_thread`, `_run_import_session_thread`,
-   `_run_delete_chats_thread`, the sell push-code flow.
-3. Events: `job.push(type, data)`; the browser reads them through `_sse_stream_job`
-   (`/api/stream/<id>`, `/api/sell/stream/<id>`). A thread that dies without `done` leaves the page
-   waiting.
-4. Operator input: `/api/input/<id>` (whitelisted types, 512 chars) -> `wait_input` timeout.
-5. 5SIM: `_buy_number_sync`, `_check_order_sync`, `_cancel_order_sync`, `_finish_order_sync`; an
-   error after buying must cancel the order.
-6. Persistence: `_save_session` (`sessions/`) and `_save_account_sync` (`tgacc`), read back by
-   `_load_session_string`.
-7. Cleanup: `_job_cleanup_worker` removes old jobs.
+## Job path (each layer can lose the job)
+1. Trigger: `/jobs/run`, integration, bot and backup actions, `/api/v1/jobs`, or the scheduler ->
+   `jobs.core.enqueue`/`create_job`. The `jobs` row in Postgres is the source of truth; a reused
+   `idempotency_key` returns the existing job instead of a new one.
+2. Queue: `push` puts only the job id on the RQ queue `hub-<dbname>` (`RQ_QUEUE` overrides), RQ id
+   `<queue>-<job id>-<attempt>`. Redis down -> the job becomes `failed` / `queue_unavailable` (503).
+3. Worker (`flask jobs worker`): `run_job` sets `running`, increments `attempts` and calls the
+   handler from `app/jobs/handlers.py` (`integration.test`, `bot.sync`, `monitor.check`,
+   `alert.notify`, `budget.evaluate`, `maintenance.prune`, `backup.create`). Errors are redacted
+   into `jobs.error`; retries go back to `queued` with backoff `BACKOFF_S` (delayed in RQ until the
+   worker's built-in scheduler releases them) up to `max_attempts`; `PermanentJobError` fails at once;
+   `timeout_s` stops slow work. Statuses: `queued|running|succeeded|failed|cancelled`.
+4. Scheduler (`flask jobs scheduler`, every 30 s): `tick` under `pg_try_advisory_xact_lock` creates
+   jobs for due `schedules` (`next_run_at`), enabled monitors past `interval_s` and `SYSTEM_JOBS`
+   (budgets hourly, prune daily). `flask jobs tick` runs one tick and creates jobs - only on purpose.
+5. Outbound: `app/services/outbound.py` (HTTP checks, Telegram Bot API, SMTP, `OUTBOUND_TIMEOUT_SEC`);
+   results land in `monitor_checks`, `alerts`, `usage_records`.
+6. View: `/jobs/<id>` and `/api/v1/jobs/<id>` (their cancel/retry actions change state - not for diagnosis).
 
-## Environment
-- Flask outside Docker needs `POSTGRES_HOST=localhost` and `REDIS_HOST=localhost` (`run_local.sh`).
-- `docker compose ps`, `docker compose logs --tail=200 db redis`, `curl -s -o /dev/null -w '%{http_code}' localhost:5000/login (expect 200; /health needs a login)`.
+## Evidence (read-only)
+- `docker compose ps`; `docker compose logs --tail=200 web worker scheduler db redis`, or the
+  `bash scripts/run_local.sh` output in development (web, worker and scheduler in one terminal).
+- `curl -s localhost:5000/readyz` (database and redis checks).
+- Jobs: `docker exec five_sim_api_db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT id, type, status, attempts, max_attempts, error, queued_at, started_at, finished_at FROM jobs ORDER BY id DESC LIMIT 20"'`
+  (do not dump `params` or `result` wholesale).
+- Queue: development `docker exec five_sim_api_redis redis-cli LLEN rq:queue:hub-<db>`; production
+  `docker exec five_sim_api_redis sh -c 'redis-cli -a "$REDIS_PASSWORD" --no-auth-warning LLEN rq:queue:hub-<db>'`.
+- Environment: Flask from the venv needs `POSTGRES_HOST=localhost` and `REDIS_HOST=localhost`
+  (`scripts/run_local.sh` sets them). Two installs sharing one Redis must use different databases
+  (or `RQ_QUEUE`), otherwise they consume each other's jobs ("job not found in this database").
+
+## Typical causes
+- `queued` forever: worker not running, web and worker on different databases/queues, Redis unreachable.
+- `running` forever: worker killed mid-job; check the worker log and `timeout_s`.
+- Schedule or monitor never runs: scheduler not running, `enabled` false, `next_run_at` empty or in
+  the future, idempotency key already used for this time bucket.
+- The same failure on every attempt: a permanent error that should raise `PermanentJobError`.
 
 ## Method
-Reproduce, read the exact code path, state the root cause with evidence, fix minimally, verify.
-Keep separate: number bought / code received / Telegram login done / account saved / order finished.
+Reproduce, read the exact code path, state the root cause with evidence, fix minimally, verify
+(`tests/test_jobs.py`). Keep separate: row created / pushed to RQ / picked by the worker / handler
+finished / outbound result / alert, check or usage written.

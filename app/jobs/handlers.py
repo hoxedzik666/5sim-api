@@ -1,0 +1,285 @@
+"""Job handlers. Each returns a small JSON-able dict (no secrets) or raises to trigger a retry."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from datetime import timedelta
+from decimal import Decimal
+from typing import Any
+
+from flask import current_app
+
+from app.common import audit
+from app.extensions import db
+from app.jobs.core import PermanentJobError, create_job, handler, now, push
+from app.models import (
+    Alert,
+    AppSetting,
+    Budget,
+    Integration,
+    Job,
+    Monitor,
+    MonitorCheck,
+    NotificationChannel,
+    UsageRecord,
+)
+from app.services import outbound
+
+SEVERITY_ORDER = {"info": 0, "warning": 1, "critical": 2}
+
+
+def _setting(key: str, default: Any) -> Any:
+    row = db.session.get(AppSetting, key)
+    return row.value if row is not None else default
+
+
+def _record_call_usage(integration: Integration, metric: str = "api_call") -> None:
+    unit = integration.cost_per_call or Decimal(0)
+    db.session.add(UsageRecord(integration_id=integration.id, project_id=integration.project_id, metric=metric,
+                               quantity=Decimal(1), unit_cost=unit, cost=unit, currency=integration.currency,
+                               source="job"))
+
+
+def open_alert(source_type: str, source_id: int | None, title: str, message: str, severity: str = "warning") -> Alert | None:
+    existing = db.session.scalar(db.select(Alert).where(
+        Alert.source_type == source_type, Alert.source_id == source_id, Alert.status != "resolved"))
+    if existing is not None:
+        return None
+    alert = Alert(source_type=source_type, source_id=source_id, title=title[:200], message=message[:1000],
+                  severity=severity, status="open")
+    db.session.add(alert)
+    db.session.flush()
+    audit.record("alert.opened", "alert", alert.id, {"source": source_type, "severity": severity}, actor_label="system")
+    return alert
+
+
+def resolve_alerts(source_type: str, source_id: int | None) -> int:
+    alerts = db.session.scalars(db.select(Alert).where(
+        Alert.source_type == source_type, Alert.source_id == source_id, Alert.status != "resolved")).all()
+    for alert in alerts:
+        alert.status = "resolved"
+        alert.resolved_at = now()
+        audit.record("alert.resolved", "alert", alert.id, {"auto": True}, actor_label="system")
+    return len(alerts)
+
+
+def notify_later(alert: Alert) -> None:
+    job, created = create_job("alert.notify", {"alert_id": alert.id}, idempotency_key=f"notify:{alert.id}:{alert.severity}")
+    db.session.commit()
+    if created:
+        push(job)
+
+
+@handler("integration.test", timeout=60, max_attempts=1, manual=True, permission="integrations.test")
+def integration_test(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    integration = db.session.get(Integration, int(params["integration_id"]))
+    if integration is None:
+        raise PermanentJobError("integration_not_found")
+    result = outbound.test_integration(integration)
+    integration.last_tested_at = now()
+    integration.last_test_ok = result.ok
+    integration.last_test_message = result.message
+    if integration.provider == "telegram_bot" and result.ok and result.data:
+        integration.attributes = {**(integration.attributes or {}),
+                                  "bot_username": result.data.get("username", ""),
+                                  "bot_id": result.data.get("id")}
+    _record_call_usage(integration)
+    audit.record("integration.tested", "integration", integration.id, {"ok": result.ok}, actor_label="system")
+    db.session.commit()
+    return result.as_dict()
+
+
+@handler("bot.sync", timeout=60, max_attempts=2, manual=True, permission="bots.write")
+def bot_sync(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    integration = db.session.get(Integration, int(params["integration_id"]))
+    if integration is None or integration.provider != "telegram_bot":
+        raise PermanentJobError("bot_not_found")
+    token = outbound.integration_secret(integration)
+    if not token:
+        raise PermanentJobError("missing_secret: add the bot token to this integration")
+    me = outbound.telegram_call(token, "getMe")
+    hook = outbound.telegram_call(token, "getWebhookInfo")
+    attrs = dict(integration.attributes or {})
+    if me.ok and me.data:
+        attrs.update(bot_username=me.data.get("username", ""), bot_id=me.data.get("id"),
+                     can_join_groups=me.data.get("can_join_groups"))
+    if hook.ok and hook.data is not None:
+        attrs.update(
+            webhook_set=bool(hook.data.get("url")),
+            webhook_host=(hook.data.get("url") or "").split("/")[2] if hook.data.get("url") else "",
+            pending_update_count=hook.data.get("pending_update_count", 0),
+            last_error_message=str(hook.data.get("last_error_message", ""))[:200],
+            last_error_date=hook.data.get("last_error_date"),
+        )
+    attrs["synced_at"] = now().isoformat()
+    integration.attributes = attrs
+    integration.last_tested_at = now()
+    integration.last_test_ok = me.ok
+    integration.last_test_message = me.message
+    _record_call_usage(integration)
+    _record_call_usage(integration)
+    db.session.commit()
+    return {"ok": me.ok and hook.ok, "message": me.message if not me.ok else hook.message}
+
+
+@handler("monitor.check", timeout=60, max_attempts=1)
+def monitor_check(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    monitor = db.session.get(Monitor, int(params["monitor_id"]))
+    if monitor is None or not monitor.enabled:
+        return {"skipped": True}
+    if monitor.kind == "integration" and monitor.integration is not None:
+        result = outbound.test_integration(monitor.integration)
+        _record_call_usage(monitor.integration, "health_check")
+    else:
+        result = outbound.http_check(monitor.target, expected_status=monitor.expected_status, timeout=monitor.timeout_s)
+    db.session.add(MonitorCheck(monitor_id=monitor.id, ok=result.ok, status_code=result.status_code,
+                                latency_ms=result.latency_ms, message=result.message))
+    monitor.last_checked_at = now()
+    alert = None
+    if result.ok:
+        monitor.consecutive_failures = 0
+        monitor.last_status = "up"
+        resolve_alerts("monitor", monitor.id)
+    else:
+        monitor.consecutive_failures += 1
+        monitor.last_status = "down"
+        if monitor.consecutive_failures >= monitor.failure_threshold:
+            alert = open_alert("monitor", monitor.id, f"{monitor.name} is down",
+                               f"{monitor.consecutive_failures} failed checks; last: {result.message}", "critical")
+    db.session.commit()
+    if alert is not None:
+        notify_later(alert)
+    return result.as_dict()
+
+
+@handler("alert.notify", timeout=60, max_attempts=3)
+def alert_notify(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    alert = db.session.get(Alert, int(params["alert_id"]))
+    if alert is None:
+        return {"skipped": True}
+    query = db.select(NotificationChannel).where(NotificationChannel.enabled.is_(True))
+    if params.get("channel_id"):
+        query = query.where(NotificationChannel.id == int(params["channel_id"]))
+    channels = db.session.scalars(query).all()
+    sent, failed = 0, 0
+    text = f"[{alert.severity.upper()}] {alert.title}\n{alert.message}"
+    for ch in channels:
+        if SEVERITY_ORDER.get(alert.severity, 1) < SEVERITY_ORDER.get(ch.min_severity, 1):
+            continue
+        try:
+            if ch.kind == "email":
+                outbound.send_email(ch.target, f"Operations Hub: {alert.title}", text)
+            elif ch.kind == "telegram_bot":
+                integration = db.session.get(Integration, ch.integration_id) if ch.integration_id else None
+                token = outbound.integration_secret(integration) if integration else None
+                if not token:
+                    raise RuntimeError("bot_token_missing")
+                res = outbound.telegram_call(token, "sendMessage", {"chat_id": ch.target, "text": text[:4000]})
+                if not res.ok:
+                    raise RuntimeError(res.message)
+            sent += 1
+        except Exception:
+            failed += 1
+    if failed and not sent:
+        raise RuntimeError(f"all {failed} channel(s) failed")
+    return {"sent": sent, "failed": failed}
+
+
+def budget_spend(budget: Budget, period_start=None) -> Decimal:
+    start = period_start or now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    query = db.select(db.func.coalesce(db.func.sum(UsageRecord.cost), 0)).where(
+        UsageRecord.occurred_at >= start, UsageRecord.currency == budget.currency)
+    if budget.scope == "project":
+        query = query.where(UsageRecord.project_id == budget.scope_id)
+    elif budget.scope == "integration":
+        query = query.where(UsageRecord.integration_id == budget.scope_id)
+    return Decimal(db.session.scalar(query) or 0)
+
+
+def _budget_critical_since(budget_id: int, since) -> bool:
+    return db.session.scalar(db.select(db.func.count(Alert.id)).where(
+        Alert.source_type == "budget", Alert.source_id == budget_id, Alert.severity == "critical",
+        Alert.opened_at >= since)) > 0
+
+
+def _escalate_budget_alert(budget_id: int, title: str, message: str) -> Alert | None:
+    """Raise the open warning to critical (and notify again), or open a new critical alert."""
+    existing = db.session.scalar(db.select(Alert).where(
+        Alert.source_type == "budget", Alert.source_id == budget_id, Alert.status != "resolved"))
+    if existing is None:
+        return open_alert("budget", budget_id, title, message, "critical")
+    if existing.severity == "critical":
+        return None
+    existing.severity, existing.title, existing.message = "critical", title[:200], message[:1000]
+    audit.record("alert.escalated", "alert", existing.id, {"severity": "critical"}, actor_label="system")
+    return existing
+
+
+@handler("budget.evaluate", timeout=120, max_attempts=2)
+def budget_evaluate(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    current = now()
+    period = current.strftime("%Y-%m")
+    period_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    alerts = []
+    for budget in db.session.scalars(db.select(Budget)).all():
+        if not budget.limit_amount:
+            continue
+        spend = budget_spend(budget, period_start)
+        if spend * 100 < budget.limit_amount * budget.alert_threshold_pct:
+            continue
+        pct = int(spend * 100 / budget.limit_amount)
+        severity = "critical" if pct >= 100 else "warning"
+        title = f"Budget {budget.name} at {pct}%"
+        message = f"Spent {spend} {budget.currency} of {budget.limit_amount} in {period}"
+        alert = None
+        if budget.last_alerted_period != period:
+            alert = open_alert("budget", budget.id, title, message, severity)
+            budget.last_alerted_period = period
+        elif severity == "critical" and not _budget_critical_since(budget.id, period_start):
+            # One warning per month, plus one escalation when the limit itself is exceeded.
+            alert = _escalate_budget_alert(budget.id, title, message)
+        if alert:
+            alerts.append(alert)
+    db.session.commit()
+    for alert in alerts:
+        notify_later(alert)
+    return {"alerts": len(alerts)}
+
+
+@handler("maintenance.prune", timeout=300, max_attempts=2)
+def maintenance_prune(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    checks_days = int(_setting("retention.monitor_checks_days", 30))
+    jobs_days = int(_setting("retention.jobs_days", 90))
+    current = now()
+    removed_checks = db.session.execute(
+        db.delete(MonitorCheck).where(MonitorCheck.checked_at < current - timedelta(days=checks_days))).rowcount  # type: ignore[attr-defined]
+    removed_jobs = db.session.execute(
+        db.delete(Job).where(Job.finished_at.is_not(None), Job.finished_at < current - timedelta(days=jobs_days),
+                             Job.id != job.id)).rowcount  # type: ignore[attr-defined]
+    audit.record("maintenance.pruned", "system", "", {"monitor_checks": removed_checks, "jobs": removed_jobs},
+                 actor_label="system")
+    db.session.commit()
+    return {"monitor_checks": removed_checks, "jobs": removed_jobs}
+
+
+@handler("backup.create", timeout=600, max_attempts=1, manual=True, permission="settings.manage")
+def backup_create(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    pg_dump = shutil.which("pg_dump")
+    if not pg_dump:
+        raise RuntimeError("pg_dump_not_available: use scripts/backup.sh on the host")
+    backup_dir = current_app.config["BACKUP_DIR"]
+    os.makedirs(backup_dir, mode=0o700, exist_ok=True)
+    url = db.engine.url
+    name = f"hub_{now().strftime('%Y%m%d_%H%M%S')}.dump"
+    path = os.path.join(backup_dir, name)
+    env = {**os.environ, "PGPASSWORD": url.password or ""}
+    cmd = [pg_dump, "-Fc", "-h", url.host or "localhost", "-p", str(url.port or 5432), "-U", url.username or "",
+           "-f", path, url.database or ""]
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=540, check=False)  # noqa: S603 (fixed argv, no shell)  # nosec B603
+    if proc.returncode != 0:
+        raise RuntimeError(f"pg_dump_failed: exit {proc.returncode}")
+    os.chmod(path, 0o600)
+    audit.record("backup.created", "backup", name, {"size": os.path.getsize(path)}, actor_label="system")
+    db.session.commit()
+    return {"file": name, "size": os.path.getsize(path)}

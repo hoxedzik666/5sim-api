@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% set title = t("users.edit") ~ ": " ~ user.email if user else t("users.new") %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+{% call m.page_head(title, None, t("nav.users"), url_for('ui.users_list')) %}{% endcall %}
+<div class="panel"><div class="panel-body">
+<form method="post" class="form" novalidate>
+  {{ m.csrf() }}
+  {{ m.form_error(errors) }}
+  {% if not user %}
+    {{ m.field("email", t("field.email"), values.get("email", ""), errors, "email", None, True, "off") }}
+  {% endif %}
+  {{ m.field("display_name", t("field.display_name"), values.get("display_name", ""), errors) }}
+  {{ m.select("role", t("field.role"), roles | map("tuple_role") | list, values.get("role", "viewer"), errors, t("users.roles_help"), blank=False, required=True) }}
+  {% if user %}{{ m.checkbox("is_active", t("field.is_active"), values.get("is_active") in (true, "1", "on", "true")) }}{% endif %}
+  {% if not user %}<p class="subtle">{{ t("users.temp_password_help") }}</p>{% endif %}
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">{{ t("action.save") }}</button>
+    <a class="btn btn-ghost" href="{{ url_for('ui.users_list') }}">{{ t("action.cancel") }}</a>
+  </div>
+</form>
+</div></div>
+{% endblock %}

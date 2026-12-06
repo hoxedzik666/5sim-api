@@ -1,0 +1,19 @@
+{% extends "auth/_layout.html" %}
+{% block title %}{{ t("auth.login.title") }}{% endblock %}
+{% block card %}
+<h1>{{ t("auth.login.title") }}</h1>
+<p class="lead">{{ t("auth.login.lead") }}</p>
+{% if error %}<div class="flash flash-error" role="alert">{{ t(error) }}</div>{% endif %}
+<form method="post" action="{{ url_for('auth.login') }}" novalidate>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="field">
+    <label for="email">{{ t("field.email") }}</label>
+    <input class="input" id="email" name="email" type="email" value="{{ email }}" autocomplete="username" required autofocus>
+  </div>
+  <div class="field">
+    <label for="password">{{ t("field.password") }}</label>
+    <input class="input" id="password" name="password" type="password" autocomplete="current-password" required>
+  </div>
+  <button type="submit" class="btn btn-primary">{{ t("auth.login.submit") }}</button>
+</form>
+{% endblock %}

@@ -1,6 +1,0 @@
-Flask>=3.0,<4.0
-python-dotenv>=1.0
-fivesim>=0.2.3
-telethon>=1.44.0,<2.0
-redis>=4.9.0
-psycopg2-binary>=2.9

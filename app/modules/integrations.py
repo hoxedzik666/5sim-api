@@ -1,0 +1,234 @@
+from flask import flash, jsonify, redirect, render_template, request, url_for
+from flask_login import current_user
+from sqlalchemy import or_
+
+from app.common import audit, crypto
+from app.common.auth import require
+from app.common.crud import Column, CrudSpec, Filter, FormField, ensure_exists, get_or_404, iso, money, register
+from app.common.errors import ApiError
+from app.common.validation import F, validate
+from app.extensions import db
+from app.jobs.core import enqueue, now
+from app.jobs.core import serialize as job_json
+from app.models import Integration, Job, Monitor, Project, SecretRef
+from app.modules import api, options, ui
+
+TELEGRAM_BASE = "https://api.telegram.org"
+
+
+def secret_json(ref: SecretRef | None) -> dict:
+    if ref is None:
+        return {"set": False}
+    return {"set": True, "hint": ref.hint, "version": ref.version, "rotated_at": iso(ref.rotated_at)}
+
+
+def integration_json(i: Integration) -> dict:
+    return {
+        "id": i.id, "name": i.name, "provider": i.provider, "base_url": i.base_url, "health_path": i.health_path,
+        "auth_type": i.auth_type, "auth_header": i.auth_header, "project_id": i.project_id, "status": i.status,
+        "rate_limit_per_min": i.rate_limit_per_min, "cost_per_call": money(i.cost_per_call),
+        "currency": i.currency, "notes": i.notes, "attributes": i.attributes or {},
+        "secret": secret_json(i.secret),
+        "last_test": {"at": iso(i.last_tested_at), "ok": i.last_test_ok, "message": i.last_test_message},
+        "created_at": iso(i.created_at), "updated_at": iso(i.updated_at),
+    }
+
+
+def _store_secret(integration: Integration, value: str) -> None:
+    ref = integration.secret
+    if ref is None:
+        ref = SecretRef(name=f"integration:{integration.name}"[:120], ciphertext=crypto.encrypt(value),
+                        hint=crypto.hint(value, reveal_tail=integration.auth_type != "basic"), version=1,
+                        created_by=current_user.id if current_user.is_authenticated else None)
+        db.session.add(ref)
+        db.session.flush()
+        integration.secret_ref_id = ref.id
+        integration.secret = ref
+    else:
+        ref.ciphertext = crypto.encrypt(value)
+        ref.hint = crypto.hint(value, reveal_tail=integration.auth_type != "basic")
+        ref.version += 1
+        ref.rotated_at = now()
+
+
+TARGET_FIELDS = ("provider", "base_url", "auth_type", "auth_header")
+
+
+def _before_save(obj: Integration, data: dict, is_new: bool) -> None:
+    ensure_exists(Project, data.get("project_id"), "project_id")
+    provider = data.get("provider", obj.provider)
+    if provider == "telegram_bot":
+        data["auth_type"] = "telegram_bot"
+        data["base_url"] = TELEGRAM_BASE
+    errors = {}
+    if provider == "generic_rest":
+        if data.get("auth_type") == "telegram_bot":
+            errors["auth_type"] = "invalid_choice"
+        if not (data.get("base_url") or obj.base_url):
+            errors["base_url"] = "required"
+        if data.get("auth_type") == "header" and not (data.get("auth_header") or obj.auth_header):
+            errors["auth_header"] = "required"
+    secret = data.pop("secret", None)
+    needs_secret = data.get("auth_type", obj.auth_type) not in (None, "none")
+    if is_new and needs_secret and not secret:
+        errors["secret"] = "required"
+    if not is_new and obj.secret_ref_id is not None and not secret:
+        # Never send a stored secret to a new destination: changing where or how it is sent
+        # requires entering the secret again (prevents exfiltration by editing base_url).
+        for key in TARGET_FIELDS:
+            if key in data and (data[key] or None) != (getattr(obj, key) or None):
+                errors["secret"] = "required_on_target_change"
+                break
+    if errors:
+        raise ApiError("validation_error", "Validation failed", 422, fields=errors)
+    obj._pending_secret = secret  # type: ignore[attr-defined]
+
+
+def _after_save(obj: Integration, data: dict, is_new: bool) -> None:
+    secret = getattr(obj, "_pending_secret", None)
+    if secret:
+        _store_secret(obj, secret)
+        if not is_new:
+            audit.record("integration.secret_rotated", "integration", obj.id, {"version": obj.secret.version if obj.secret else 1})
+
+
+def _filters(query, args):
+    if args.get("q"):
+        term = f"%{args['q'][:80]}%"
+        query = query.where(or_(Integration.name.ilike(term), Integration.base_url.ilike(term)))
+    for key, col in (("provider", Integration.provider), ("status", Integration.status)):
+        if args.get(key):
+            query = query.where(col == args[key])
+    if args.get("project_id", "").isdigit():
+        query = query.where(Integration.project_id == int(args["project_id"]))
+    return query
+
+
+def _before_delete(obj: Integration) -> None:
+    if obj.secret is not None:
+        db.session.delete(obj.secret)
+
+
+def _detail(i: Integration) -> dict:
+    return {
+        "jobs": db.session.scalars(db.select(Job).where(Job.type.in_(["integration.test", "bot.sync"]),
+                                                        Job.params["integration_id"].astext == str(i.id))
+                                   .order_by(Job.id.desc()).limit(10)).all(),
+        "monitors": db.session.scalars(db.select(Monitor).where(Monitor.integration_id == i.id)).all(),
+    }
+
+
+integrations_spec = CrudSpec(
+    name="integrations", model=Integration, write_perm="integrations.write",
+    schema={
+        "name": F("str", required=True, max_len=120),
+        "provider": F("str", required=True, choices=options.PROVIDERS),
+        "base_url": F("url", default=""),
+        "health_path": F("path", default=""),
+        "auth_type": F("str", choices=options.AUTH_TYPES, default="none"),
+        "auth_header": F("header", default=""),
+        "secret": F("str", max_len=4000),
+        "project_id": F("id"),
+        "status": F("str", choices=options.STATUSES, default="active"),
+        "rate_limit_per_min": F("int", min_value=1, max_value=100000),
+        "cost_per_call": F("decimal", min_value=0, max_value=1000),
+        "currency": F("currency", default="USD"),
+        "notes": F("text", max_len=4000, default=""),
+    },
+    form=[FormField("name"), FormField("provider", "select", options.enum(options.PROVIDERS, "provider"), translate_options=True),
+          FormField("base_url", "url", help=True), FormField("health_path", help=True),
+          FormField("auth_type", "select", options.enum(options.AUTH_TYPES, "auth"), translate_options=True),
+          FormField("auth_header", help=True), FormField("secret", "password", help=True),
+          FormField("project_id", "select", options.projects),
+          FormField("status", "select", options.enum(options.STATUSES, "status"), translate_options=True),
+          FormField("rate_limit_per_min", "number"), FormField("cost_per_call", "number", help=True),
+          FormField("currency"), FormField("notes", "textarea")],
+    columns=[Column("name", "link"), Column("provider", "enum:provider"), Column("project", "ref"),
+             Column("status", "status"), Column("last_test_ok", "test"), Column("last_tested_at", "datetime")],
+    filters=[Filter("q"), Filter("provider", options.enum(options.PROVIDERS, "provider"), True),
+             Filter("status", options.enum(options.STATUSES, "status"), True), Filter("project_id", options.projects)],
+    apply_filters=_filters, order_by=Integration.name, serialize=integration_json,
+    before_save=_before_save, after_save=_after_save, before_delete=_before_delete,
+    detail_template="integrations/detail.html", detail_context=_detail,
+)
+register(ui, api, integrations_spec)
+
+
+def _queue_test(integration: Integration, job_type: str = "integration.test"):
+    job, _ = enqueue(job_type, {"integration_id": integration.id}, owner_id=current_user.id)
+    audit.record(f"{job_type}.requested", "integration", integration.id, {"job_id": job.id})
+    db.session.commit()
+    return job
+
+
+@ui.route("/integrations/<int:obj_id>/test", methods=["POST"])
+@require("integrations.test")
+def integration_test_page(obj_id: int):
+    job = _queue_test(get_or_404(integrations_spec, obj_id))
+    flash("flash.job_queued", "success")
+    return redirect(url_for("ui.job_detail", job_id=job.id))
+
+
+@api.route("/integrations/<int:obj_id>/test", methods=["POST"])
+@require("integrations.test")
+def integration_test_api(obj_id: int):
+    job = _queue_test(get_or_404(integrations_spec, obj_id))
+    return jsonify(job_json(job)), 202
+
+
+def _rotate(integration: Integration, payload: dict) -> None:
+    data = validate(payload, {"secret": F("str", required=True, max_len=4000)})
+    _store_secret(integration, data["secret"])
+    audit.record("integration.secret_rotated", "integration", integration.id,
+                 {"version": integration.secret.version if integration.secret else 1})
+    db.session.commit()
+
+
+@ui.route("/integrations/<int:obj_id>/rotate", methods=["GET", "POST"])
+@require("integrations.write")
+def integration_rotate_page(obj_id: int):
+    integration = get_or_404(integrations_spec, obj_id)
+    errors = {}
+    if request.method == "POST":
+        try:
+            _rotate(integration, request.form)
+            flash("flash.secret_rotated", "success")
+            return redirect(url_for("ui.integrations_detail", obj_id=obj_id))
+        except ApiError as exc:
+            errors = exc.fields
+    return render_template("integrations/rotate.html", obj=integration, errors=errors), (422 if errors else 200)
+
+
+@api.route("/integrations/<int:obj_id>/rotate-secret", methods=["POST"])
+@require("integrations.write")
+def integration_rotate_api(obj_id: int):
+    integration = get_or_404(integrations_spec, obj_id)
+    _rotate(integration, request.get_json(silent=True) or {})
+    return jsonify(integration_json(integration))
+
+
+# ── Telegram Bots (official Bot API only) ────────────────────────────────────
+@ui.route("/bots/")
+@require("view")
+def bots():
+    rows = db.session.scalars(db.select(Integration).where(Integration.provider == "telegram_bot")
+                              .order_by(Integration.name)).all()
+    return render_template("integrations/bots.html", bots=rows)
+
+
+@ui.route("/bots/<int:obj_id>/sync", methods=["POST"])
+@require("bots.write")
+def bot_sync_page(obj_id: int):
+    integration = get_or_404(integrations_spec, obj_id)
+    if integration.provider != "telegram_bot":
+        raise ApiError("not_a_bot", "Integration is not a Telegram bot", 422)
+    job = _queue_test(integration, "bot.sync")
+    flash("flash.job_queued", "success")
+    return redirect(url_for("ui.job_detail", job_id=job.id))
+
+
+@api.route("/bots")
+@require("view")
+def bots_api():
+    rows = db.session.scalars(db.select(Integration).where(Integration.provider == "telegram_bot")).all()
+    return jsonify({"items": [integration_json(i) for i in rows], "total": len(rows)})

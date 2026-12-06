@@ -1,0 +1,49 @@
+{% extends "crud/detail.html" %}
+{% import "_macros.html" as m %}
+{% block detail %}
+<div class="stats" role="list">
+  <div class="stat" role="listitem"><div class="stat-label">{{ t("field.last_status") }}</div><div class="stat-value">{{ badge(obj.last_status) }}</div>
+    <div class="stat-note">{{ fmt_dt(obj.last_checked_at) }}</div></div>
+  <div class="stat{% if uptime_pct is not none and uptime_pct < 99 %} is-alert{% endif %}" role="listitem"><div class="stat-label">{{ t("monitors.uptime") }}</div>
+    <div class="stat-value">{{ uptime_pct if uptime_pct is not none else "—" }}{% if uptime_pct is not none %}%{% endif %}</div><div class="stat-note">{{ t("monitors.last_n", n=checks | length) }}</div></div>
+  <div class="stat" role="listitem"><div class="stat-label">{{ t("monitors.avg_latency") }}</div><div class="stat-value">{{ avg_latency if avg_latency is not none else "—" }}{% if avg_latency is not none %} ms{% endif %}</div></div>
+  <div class="stat{% if obj.consecutive_failures %} is-alert{% endif %}" role="listitem"><div class="stat-label">{{ t("field.consecutive_failures") }}</div><div class="stat-value">{{ obj.consecutive_failures }}</div>
+    <div class="stat-note">{{ t("monitors.threshold", n=obj.failure_threshold) }}</div></div>
+</div>
+<div class="grid-3">
+  <section class="panel">
+    <div class="panel-head"><h2>{{ t("monitors.checks") }}</h2></div>
+    {% if checks %}
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th scope="col">{{ t("field.checked_at") }}</th><th scope="col">{{ t("field.result") }}</th><th scope="col" class="num">{{ t("field.status_code") }}</th>
+        <th scope="col" class="num">{{ t("field.latency_ms") }}</th><th scope="col">{{ t("field.message") }}</th></tr></thead>
+      <tbody>{% for c in checks %}<tr>
+        <td>{{ fmt_dt(c.checked_at, true) }}</td><td>{{ badge("ok" if c.ok else "failed", "test") }}</td>
+        <td class="num">{{ c.status_code or "—" }}</td><td class="num">{{ c.latency_ms if c.latency_ms is not none else "—" }}</td>
+        <td class="subtle">{{ c.message }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}{{ m.empty(t("monitors.no_checks"), t("monitors.no_checks_text")) }}{% endif %}
+  </section>
+  <div>
+    <section class="panel">
+      <div class="panel-head"><h2>{{ t("section.config") }}</h2>{{ badge("true" if obj.enabled else "false", "bool") }}</div>
+      <div class="panel-body">
+        {{ m.kv([
+          (t("field.kind"), t("monitorkind." ~ obj.kind)),
+          (t("field.target"), obj.target if obj.kind == "http" else None),
+          (t("field.integration_id"), obj.integration.name if obj.integration else None),
+          (t("field.interval_s"), fmt_interval(obj.interval_s)),
+          (t("field.timeout_s"), obj.timeout_s ~ " s"),
+          (t("field.expected_status"), obj.expected_status if obj.kind == "http" else None),
+        ]) }}
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>{{ t("nav.alerts") }}</h2></div>
+      {% if alerts %}
+      <ul class="list">{% for a in alerts %}<li><span>{{ badge(a.status) }}</span>{{ fmt_dt(a.opened_at) }}</li>{% endfor %}</ul>
+      {% else %}{{ m.empty(t("empty.alerts")) }}{% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}

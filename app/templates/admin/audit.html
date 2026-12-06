@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("nav.audit") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("nav.audit"), t("audit.lead")) %}
+  {% if can("audit.export") %}
+  <a class="btn" href="{{ url_for('ui.audit_export', **args) }}">{{ t("action.export_csv") }}</a>
+  <a class="btn" href="{{ url_for('ui.audit_export', format='json', **args) }}">{{ t("action.export_json") }}</a>
+  {% endif %}
+{% endcall %}
+<form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}">
+  <div class="field"><label class="visually-hidden" for="a-action">{{ t("field.action") }}</label>
+    <input class="input" type="search" id="a-action" name="action" value="{{ args.get('action', '') }}" placeholder="{{ t('audit.action_placeholder') }}"></div>
+  <div class="field"><label class="visually-hidden" for="a-actor">{{ t("field.actor") }}</label>
+    <input class="input" type="search" id="a-actor" name="actor" value="{{ args.get('actor', '') }}" placeholder="{{ t('field.actor') }}"></div>
+  <div class="field"><label class="visually-hidden" for="a-target">{{ t("field.target_type") }}</label>
+    <input class="input" type="search" id="a-target" name="target_type" value="{{ args.get('target_type', '') }}" placeholder="{{ t('field.target_type') }}"></div>
+  <div class="field"><label for="a-from">{{ t("filter.from") }}</label><input class="input" type="date" id="a-from" name="from" value="{{ args.get('from', '') }}"></div>
+  <div class="field"><label for="a-to">{{ t("filter.to") }}</label><input class="input" type="date" id="a-to" name="to" value="{{ args.get('to', '') }}"></div>
+  <button type="submit" class="btn">{{ t("action.filter") }}</button>
+</form>
+<div class="panel">
+{% if items %}
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">{{ t("field.created_at") }}</th><th scope="col">{{ t("field.actor") }}</th><th scope="col">{{ t("field.action") }}</th>
+      <th scope="col">{{ t("field.target") }}</th><th scope="col">{{ t("field.ip") }}</th><th scope="col">{{ t("field.details") }}</th></tr></thead>
+    <tbody>
+    {% for e in items %}
+      <tr>
+        <td>{{ fmt_dt(e.created_at, true) }}</td>
+        <td>{{ e.actor_label }}</td>
+        <td><code>{{ e.action }}</code></td>
+        <td>{% if e.target_type %}{{ e.target_type }}{% if e.target_id %} #{{ e.target_id }}{% endif %}{% else %}<span class="subtle">—</span>{% endif %}</td>
+        <td class="subtle">{{ e.ip or "—" }}</td>
+        <td>{% if e.details %}<code class="subtle">{{ e.details | tojson }}</code>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {{ m.pagination(page, total) }}
+{% else %}
+  {{ m.empty(t("empty.activity")) }}
+{% endif %}
+</div>
+{% endblock %}
