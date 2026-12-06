@@ -674,3 +674,112 @@
     });
   });
 })();
+
+// 5SIM catalog: fetch-based country selection on /settings/integrations/fivesim/catalog
+(function () {
+  "use strict";
+
+  var container = document.querySelector("[data-fivesim-catalog]");
+  if (!container) return;
+
+  var list = document.getElementById("catalog-country-list");
+  var panel = document.getElementById("catalog-operators-panel");
+  var panelBody = document.getElementById("catalog-operators-body");
+  var heading = document.getElementById("catalog-operators-heading");
+  var searchInput = document.querySelector("[data-catalog-search]");
+  var csrfMeta = document.querySelector("meta[name=csrf-token]");
+
+  var urlTemplate = container.getAttribute("data-operators-url") || "";
+  var strLoading = container.getAttribute("data-str-loading") || "Loading…";
+  var strError = container.getAttribute("data-str-error") || "Failed to load operators.";
+  var strOperatorsFor = container.getAttribute("data-str-operators-for") || "Operators · {country}";
+  var strNoOperators = container.getAttribute("data-str-no-operators") || "No operators available.";
+  var strColOperator = container.getAttribute("data-str-col-operator") || "Operator";
+  var strColProduct = container.getAttribute("data-str-col-product") || "Product";
+  var strColQty = container.getAttribute("data-str-col-qty") || "Available";
+  var strColPrice = container.getAttribute("data-str-col-price") || "Price";
+
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  if (searchInput && list) {
+    searchInput.addEventListener("input", function () {
+      var q = searchInput.value.trim().toLowerCase();
+      list.querySelectorAll(".catalog-country").forEach(function (li) {
+        var name = li.querySelector(".catalog-country-name");
+        li.hidden = !!(q && name && !name.textContent.toLowerCase().includes(q));
+      });
+    });
+  }
+
+  if (!panel || !panelBody || !heading || !urlTemplate) return;
+
+  function setLoading() {
+    panel.setAttribute("aria-busy", "true");
+    panelBody.innerHTML = "<div class=\"panel-body\"><p class=\"catalog-loading\"><i class=\"bi bi-arrow-repeat\" aria-hidden=\"true\"></i> " + esc(strLoading) + "</p></div>";
+  }
+
+  function renderEmpty(msg) {
+    panelBody.innerHTML = "<div class=\"panel-body\"><div class=\"empty\"><h3>" + esc(msg) + "</h3></div></div>";
+  }
+
+  function renderOperators(ops, countryName) {
+    heading.textContent = strOperatorsFor.replace("{country}", countryName);
+    if (!ops.length) { renderEmpty(strNoOperators); return; }
+    var rows = "";
+    ops.forEach(function (op) {
+      var prods = op.products || [];
+      prods.forEach(function (prod, i) {
+        rows += "<tr" + (i === 0 ? " class=\"op-first\"" : "") + ">";
+        if (i === 0) rows += "<td class=\"catalog-op-name\" rowspan=\"" + prods.length + "\">" + esc(op.slug) + "</td>";
+        rows += "<td>" + esc(prod.name) + "</td>";
+        rows += "<td class=\"num\">" + (prod.qty || 0) + "</td>";
+        rows += "<td class=\"num catalog-price\">" + (prod.price || 0).toFixed(2) + "</td>";
+        rows += "</tr>";
+      });
+    });
+    panelBody.innerHTML = "<div class=\"table-wrap\" tabindex=\"0\"><table class=\"data catalog-table\"><thead><tr>"
+      + "<th>" + esc(strColOperator) + "</th>"
+      + "<th>" + esc(strColProduct) + "</th>"
+      + "<th class=\"num\">" + esc(strColQty) + "</th>"
+      + "<th class=\"num\">" + esc(strColPrice) + "</th>"
+      + "</tr></thead><tbody>" + rows + "</tbody></table></div>";
+  }
+
+  document.addEventListener("click", function (e) {
+    var link = e.target.closest(".catalog-country-link");
+    if (!link) return;
+    e.preventDefault();
+    var li = link.closest("[data-catalog-country]");
+    if (!li) return;
+    var slug = li.getAttribute("data-catalog-country");
+    var countryName = (li.querySelector(".catalog-country-name") || {}).textContent || slug;
+
+    if (list) {
+      list.querySelectorAll(".catalog-country").forEach(function (el) {
+        var active = el === li;
+        el.classList.toggle("is-selected", active);
+        el.setAttribute("aria-selected", active ? "true" : "false");
+      });
+    }
+    window.history.pushState({}, "", link.href);
+    heading.textContent = strOperatorsFor.replace("{country}", countryName);
+    setLoading();
+
+    var url = urlTemplate.replace("__country__", encodeURIComponent(slug));
+    fetch(url, {
+      credentials: "same-origin",
+      headers: { "Accept": "application/json", "X-CSRFToken": csrfMeta ? csrfMeta.content : "" }
+    })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+      .then(function (data) {
+        renderOperators(data.operators || [], countryName);
+        panel.setAttribute("aria-busy", "false");
+      })
+      .catch(function () {
+        panelBody.innerHTML = "<div class=\"panel-body\"><p class=\"text-muted\">" + esc(strError) + "</p></div>";
+        panel.setAttribute("aria-busy", "false");
+      });
+  });
+}());

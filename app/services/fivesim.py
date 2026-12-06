@@ -1,10 +1,12 @@
 """5SIM API client for buying virtual phone numbers (Stage D)."""
 import logging
+from typing import Any
 
 import requests as _requests
 
 log = logging.getLogger(__name__)
 _BASE = "https://5sim.net/v1"
+_GUEST_HEADERS = {"Accept": "application/json"}
 
 
 class FiveSimClient:
@@ -33,6 +35,28 @@ class FiveSimClient:
             self._s.get(f"{_BASE}/user/cancel/{order_id}", timeout=10)
         except Exception:
             log.warning("cancel_order %s failed (non-fatal)", order_id)
+
+
+def guest_countries() -> dict[str, Any]:
+    """All countries available on 5SIM. No API key required.
+
+    Returns a dict keyed by the country slug used in other API calls, e.g.
+    ``{"russia": {"iso": "ru", "prefix": "+7", "text_en": "Russia", ...}, ...}``.
+    """
+    r = _requests.get(f"{_BASE}/guest/countries", headers=_GUEST_HEADERS, timeout=15)
+    r.raise_for_status()
+    return r.json()
+
+
+def guest_operators(country: str) -> dict[str, Any]:
+    """Operators and their product catalogue for *country*. No API key required.
+
+    Returns a dict keyed by operator slug.  Each value has a ``"products"`` dict keyed by
+    product name (e.g. ``"telegram"``) with ``"Category"``, ``"Qty"`` and ``"Price"`` fields.
+    """
+    r = _requests.get(f"{_BASE}/guest/operators/{country}", headers=_GUEST_HEADERS, timeout=15)
+    r.raise_for_status()
+    return r.json()
 
 
 def resolve_api_key() -> str:

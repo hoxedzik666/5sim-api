@@ -1,3 +1,6 @@
+import logging
+import re
+
 from flask import current_app, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
 from sqlalchemy import or_
@@ -378,3 +381,92 @@ projects_spec = CrudSpec(
     detail_template="integrations/project_detail.html", detail_context=_project_detail,
 )
 register(ui, api, projects_spec)
+
+
+# ── 5SIM catalog: countries and operators browser ────────────────────────────
+
+_catalog_log = logging.getLogger(__name__ + ".catalog")
+
+_COUNTRY_SLUG_RE = re.compile(r"^[a-z]{2,40}$")
+
+
+def _catalog_countries() -> tuple[list[dict], str | None]:
+    """Fetch and sort the 5SIM country list. Returns (countries, error_key)."""
+    from app.services import fivesim
+    try:
+        raw = fivesim.guest_countries()
+    except Exception as exc:
+        _catalog_log.warning("5sim guest/countries failed: %s", exc)
+        return [], "fivesim.catalog.error.countries"
+    countries = sorted(
+        [
+            {"slug": slug, "name": data.get("text_en") or slug.replace("_", " ").title(),
+             "prefix": data.get("prefix") or "", "iso": data.get("iso") or ""}
+            for slug, data in raw.items()
+            if isinstance(data, dict)
+        ],
+        key=lambda c: c["name"],
+    )
+    return countries, None
+
+
+def _catalog_operators(country: str) -> tuple[list[dict], str | None]:
+    """Fetch operators + products for *country*. Returns (operators, error_key)."""
+    from app.services import fivesim
+    try:
+        raw = fivesim.guest_operators(country)
+    except Exception as exc:
+        _catalog_log.warning("5sim guest/operators/%s failed: %s", country, exc)
+        return [], "fivesim.catalog.error.operators"
+    if not isinstance(raw, dict):
+        return [], "fivesim.catalog.error.operators"
+    operators = []
+    for op_slug, op_data in sorted(raw.items()):
+        if not isinstance(op_data, dict):
+            continue
+        products_raw = op_data.get("products") or {}
+        products = sorted(
+            [
+                {"name": p_name, "qty": int(p.get("Qty") or 0), "price": float(p.get("Price") or 0)}
+                for p_name, p in products_raw.items()
+                if isinstance(p, dict)
+            ],
+            key=lambda p: p["name"],
+        )
+        operators.append({"slug": op_slug, "products": products})
+    return operators, None
+
+
+@ui.route("/settings/integrations/fivesim/catalog")
+@require("integrations.write")
+def fivesim_catalog_page():
+    countries, countries_error = _catalog_countries()
+    country = request.args.get("country", "").strip().lower()
+    if country and not _COUNTRY_SLUG_RE.match(country):
+        country = ""
+    operators: list[dict] = []
+    operators_error: str | None = None
+    country_name = country
+    if country:
+        operators, operators_error = _catalog_operators(country)
+        for c in countries:
+            if c["slug"] == country:
+                country_name = c["name"]
+                break
+    return render_template(
+        "integrations/fivesim_catalog.html",
+        countries=countries, country=country, country_name=country_name,
+        operators=operators,
+        error=countries_error or operators_error,
+    )
+
+
+@api.route("/fivesim/operators/<country>")
+@require("integrations.write")
+def fivesim_operators_api(country: str):
+    if not _COUNTRY_SLUG_RE.match(country):
+        return jsonify({"error": "invalid_country"}), 400
+    operators, error = _catalog_operators(country)
+    if error:
+        return jsonify({"error": error}), 502
+    return jsonify({"operators": operators})

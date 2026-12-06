@@ -1,0 +1,123 @@
+{#- 5SIM country and operator catalog. Two-column split: country list on the left, operator
+    table on the right. Works without JS (URL-based selection) and with JS (fetch-based). -#}
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("fivesim.catalog.title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("fivesim.catalog.title"), t("fivesim.catalog.lead"),
+                   crumb=t("settings.integrations"), crumb_url=url_for("ui.integration_settings_page")) %}
+{% endcall %}
+
+{% if error %}
+<div class="flash flash-error" role="alert">
+  <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+  {{ t(error) }}
+</div>
+{% endif %}
+
+<div class="catalog-layout"
+     data-fivesim-catalog
+     data-operators-url="{{ url_for('api.fivesim_operators_api', country='__country__') }}"
+     data-str-loading="{{ t('fivesim.catalog.loading') }}"
+     data-str-error="{{ t('fivesim.catalog.error.operators') }}"
+     data-str-operators-for="{{ t('fivesim.catalog.operators_for') }}"
+     data-str-no-operators="{{ t('fivesim.catalog.no_operators') }}"
+     data-str-col-operator="{{ t('fivesim.catalog.col_operator') }}"
+     data-str-col-product="{{ t('fivesim.catalog.col_product') }}"
+     data-str-col-qty="{{ t('fivesim.catalog.col_qty') }}"
+     data-str-col-price="{{ t('fivesim.catalog.col_price') }}">
+
+  {# ── Left: countries ──────────────────────────────────────────────────────── #}
+  <section class="panel catalog-panel-countries" aria-labelledby="catalog-countries-heading">
+    <div class="panel-head">
+      <h2 id="catalog-countries-heading">{{ t("fivesim.catalog.countries") }}</h2>
+      <span class="catalog-count" aria-label="{{ t('fivesim.catalog.countries_count', n=countries | length) }}">
+        {{ countries | length }}
+      </span>
+    </div>
+    <div class="catalog-search-wrap">
+      <input class="input catalog-search" type="search"
+             placeholder="{{ t('fivesim.catalog.search') }}"
+             aria-label="{{ t('fivesim.catalog.search') }}"
+             autocomplete="off" data-catalog-search aria-controls="catalog-country-list">
+    </div>
+    {% if countries %}
+    <ul class="catalog-country-list" id="catalog-country-list" role="listbox"
+        aria-label="{{ t('fivesim.catalog.countries') }}">
+      {% for c in countries %}
+      <li class="catalog-country{% if c.slug == country %} is-selected{% endif %}"
+          role="option" aria-selected="{{ 'true' if c.slug == country else 'false' }}"
+          data-catalog-country="{{ c.slug }}">
+        <a href="{{ url_for('ui.fivesim_catalog_page', country=c.slug) }}"
+           class="catalog-country-link">
+          <span class="catalog-country-name">{{ c.name }}</span>
+          <span class="catalog-country-meta">
+            {% if c.iso %}<span class="catalog-iso">{{ c.iso | upper }}</span>{% endif %}
+            {% if c.prefix %}<span class="catalog-prefix">{{ c.prefix }}</span>{% endif %}
+          </span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="panel-body">{{ m.empty(t("fivesim.catalog.no_countries")) }}</div>
+    {% endif %}
+  </section>
+
+  {# ── Right: operators for selected country ───────────────────────────────── #}
+  <section class="panel catalog-panel-operators" aria-labelledby="catalog-operators-heading"
+           aria-live="polite" aria-busy="false" id="catalog-operators-panel">
+    <div class="panel-head">
+      <h2 id="catalog-operators-heading">
+        {% if country %}
+          {{ t("fivesim.catalog.operators_for", country=country_name) }}
+        {% else %}
+          {{ t("fivesim.catalog.operators_placeholder") }}
+        {% endif %}
+      </h2>
+      {% if country %}
+      <a class="btn btn-sm" href="{{ url_for('ui.fivesim_catalog_page') }}">{{ t("action.clear") }}</a>
+      {% endif %}
+    </div>
+
+    <div id="catalog-operators-body">
+      {% if not country %}
+      <div class="panel-body">
+        {{ m.empty(t("fivesim.catalog.select_country"), icon="bi-cursor") }}
+      </div>
+      {% elif not operators %}
+      <div class="panel-body">
+        {{ m.empty(t("fivesim.catalog.no_operators"), icon="bi-sim-slash") }}
+      </div>
+      {% else %}
+      <div class="table-wrap" tabindex="0">
+        <table class="data catalog-table">
+          <thead>
+            <tr>
+              <th scope="col">{{ t("fivesim.catalog.col_operator") }}</th>
+              <th scope="col">{{ t("fivesim.catalog.col_product") }}</th>
+              <th scope="col" class="num">{{ t("fivesim.catalog.col_qty") }}</th>
+              <th scope="col" class="num">{{ t("fivesim.catalog.col_price") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for op in operators %}
+            {% for prod in op.products %}
+            <tr{% if loop.first %} class="op-first"{% endif %}>
+              {% if loop.first %}
+              <td class="catalog-op-name" rowspan="{{ op.products | length }}">{{ op.slug }}</td>
+              {% endif %}
+              <td>{{ prod.name }}</td>
+              <td class="num">{{ prod.qty }}</td>
+              <td class="num catalog-price">{{ "%.2f" | format(prod.price) }}</td>
+            </tr>
+            {% endfor %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+{% endblock %}

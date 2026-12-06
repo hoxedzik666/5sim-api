@@ -982,5 +982,22 @@
   "setup.check.bootstrap_password.ok": "No start-up password.",
   "setup.check.bootstrap_password.set": "PANEL_PASSWORD is set. Remove it from .env: the wizard needs no default password.",
   "setup.check.debug.ok": "Off.",
-  "setup.check.debug.enabled": "On. Turn FLASK_DEBUG off outside local work."
+  "setup.check.debug.enabled": "On. Turn FLASK_DEBUG off outside local work.",
+  "fivesim.catalog.title": "5SIM Number Catalog",
+  "fivesim.catalog.lead": "Browse countries and operators available on 5sim.net.",
+  "fivesim.catalog.countries": "Countries",
+  "fivesim.catalog.countries_count": "{n} countries",
+  "fivesim.catalog.search": "Search countries…",
+  "fivesim.catalog.no_countries": "Could not load the country list.",
+  "fivesim.catalog.select_country": "Select a country to see its operators.",
+  "fivesim.catalog.operators_placeholder": "Operators",
+  "fivesim.catalog.operators_for": "Operators · {country}",
+  "fivesim.catalog.no_operators": "No operators available for this country.",
+  "fivesim.catalog.loading": "Loading…",
+  "fivesim.catalog.col_operator": "Operator",
+  "fivesim.catalog.col_product": "Product",
+  "fivesim.catalog.col_qty": "Available",
+  "fivesim.catalog.col_price": "Price (RUB)",
+  "fivesim.catalog.error.countries": "Failed to load the country list from 5sim.net.",
+  "fivesim.catalog.error.operators": "Failed to load operators from 5sim.net."
 }

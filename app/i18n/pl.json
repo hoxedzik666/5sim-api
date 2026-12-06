@@ -982,5 +982,22 @@
   "setup.check.bootstrap_password.ok": "Brak hasła startowego.",
   "setup.check.bootstrap_password.set": "PANEL_PASSWORD jest ustawione. Usuń je z .env: kreator nie potrzebuje hasła domyślnego.",
   "setup.check.debug.ok": "Wyłączony.",
-  "setup.check.debug.enabled": "Włączony. Wyłącz FLASK_DEBUG poza pracą lokalną."
+  "setup.check.debug.enabled": "Włączony. Wyłącz FLASK_DEBUG poza pracą lokalną.",
+  "fivesim.catalog.title": "Katalog numerów 5SIM",
+  "fivesim.catalog.lead": "Przeglądaj dostępne kraje i operatorów na 5sim.net.",
+  "fivesim.catalog.countries": "Kraje",
+  "fivesim.catalog.countries_count": "{n} krajów",
+  "fivesim.catalog.search": "Szukaj kraju…",
+  "fivesim.catalog.no_countries": "Nie pobrano listy krajów.",
+  "fivesim.catalog.select_country": "Wybierz kraj z listy, aby zobaczyć operatorów.",
+  "fivesim.catalog.operators_placeholder": "Operatorzy",
+  "fivesim.catalog.operators_for": "Operatorzy · {country}",
+  "fivesim.catalog.no_operators": "Brak operatorów dla tego kraju.",
+  "fivesim.catalog.loading": "Ładowanie…",
+  "fivesim.catalog.col_operator": "Operator",
+  "fivesim.catalog.col_product": "Produkt",
+  "fivesim.catalog.col_qty": "Dostępne",
+  "fivesim.catalog.col_price": "Cena (RUB)",
+  "fivesim.catalog.error.countries": "Nie udało się pobrać listy krajów z 5sim.net.",
+  "fivesim.catalog.error.operators": "Nie udało się pobrać operatorów z 5sim.net."
 }
