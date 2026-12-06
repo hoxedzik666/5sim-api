@@ -64,7 +64,7 @@ switch by `data-theme` on `<html>`: `dark` (default), `light`, `auto` (follows t
 | Key–value | `kv(rows)` → `.kv` | detail pages |
 | Flash | `.flash` + `-success` / `-error` / `-info` | messages are i18n keys |
 | Empty state | `empty(title, text, action)` → `.empty` | every list has one |
-| Secret display | `.secret-box` (panel, one-time link and reveal), `.copy-row` (input + copy button) | `user-select: all`, monospace |
+| Secret display | `.secret-field` (panel, one-time link and reveal), `.copy-row` (input + copy button), `.onetime-*` (one-time view wrappers), `.timeline` (delivery steps), `.progress-note` | `user-select: all`, monospace |
 | Buyer page | `.public-page`, `.public-card`, `.public-kicker`, `.public-copy`, `.public-secret` | standalone, no panel shell or links |
 | Auth | `.auth`, `.auth-card`, `.auth-tools`, `.qr`, `.code-input`, `.steps` | login, TOTP setup |
 | Utilities | `.muted`, `.subtle`, `.visually-hidden`, `.preserve-lines`, `.prose`, `.grid-2`, `.grid-3`, `.spinner` | |
@@ -94,8 +94,8 @@ Mapping in `app/common/ui_helpers.py` (`badge_class`):
 
 `landing` (title, instructions, **Claim**), `content` (key download, passphrase, files link, action
 results, views left), `claimed` ("already claimed" + date), `unavailable` (missing, expired, revoked,
-rate limited, busy). Fixed light theme, one centred card, full-width primary button, no external
-fonts or scripts, PL/EN from the same catalogue.
+rate limited, busy). Theme follows the OS (`data-theme="auto"`), one centred card, full-width
+primary button, no external fonts or scripts, PL/EN from the same catalogue.
 
 ## 4. Audit findings and gaps
 
@@ -104,9 +104,9 @@ fonts or scripts, PL/EN from the same catalogue.
 | G1 | 24 hardcoded sizes in `app.css` (e.g. `.auth-card` 26rem, `.qr` 13rem, `.copy-row` 54rem, `.public-card h1` clamp, breakpoints 960px / 520px) | add `--layout-*` component tokens (auth card, QR, content width) and document breakpoints as constants (CSS variables do not work in media queries) |
 | G2 | The light semantic block is duplicated inside `@media (prefers-color-scheme: light) [data-theme="auto"]` | keep one source: generate both from `design-tokens.json` with `generate-tokens.cjs`, or accept and note "edit both" |
 | G3 | Buyer content page shows the passphrase as plain text | plan §2: hidden by default with **Show** and **Copy** buttons (`app.js`, no inline script) |
-| G4 | `public/content.html` still has a phone / login-code section from plan stage D | remove (stage D is out of scope) |
-| G5 | Buyer pages are always light (`data-theme="light"`) | use `auto` so the OS theme applies; both themes already meet contrast |
-| G6 | No action-progress polling on the buyer page (`/d/<token>/status` exists) | small `app.js` poller while `actions.pending > 0`, then reload once |
+| G4 | `public/content.html` phone/login-code section | **Fixed** — removed (Stage D Telegram delivery handled separately via tg_handoff job and polling) |
+| G5 | Buyer pages were always light (`data-theme="light"`) | **Fixed** — changed to `data-theme="auto"` |
+| G6 | No action-progress polling on the buyer page | **Fixed** — `app.js` polls `/d/<token>/status` every 3 s (×1.5 backoff, ≤30 s, cap 40 polls) |
 | G7 | `--font-sans` names Inter, which is not bundled | intended: falls back to the system font; keep it that way (no external font requests on buyer pages) |
 
 ## 5. Rules for new UI

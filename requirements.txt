@@ -1,4 +1,4 @@
-# Operations Hub runtime dependencies (tested versions in comments).
+# Delivery Hub runtime dependencies (tested versions in comments).
 Flask>=3.1,<4                 # 3.1.3
 Flask-SQLAlchemy>=3.1,<4      # 3.1.1
 SQLAlchemy>=2.0.30,<3         # 2.1.10
@@ -14,3 +14,4 @@ pyotp>=2.9,<3                 # 2.12.4
 qrcode>=7.4,<9                # 8.2 (SVG output, no Pillow needed)
 cryptography>=44              # 51.0.1 (Fernet)
 requests>=2.32,<3             # 2.34.2
+telethon>=1.36,<2             # Telegram account delivery (Stage D)

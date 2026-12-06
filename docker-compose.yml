@@ -45,6 +45,17 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  worker-telegram:
+    <<: *app
+    command: ["flask", "jobs", "worker", "--queue", "telegram"]
+    volumes:
+      - hub_backups:/app/backups
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   scheduler:
     <<: *app
     command: ["flask", "jobs", "scheduler"]
