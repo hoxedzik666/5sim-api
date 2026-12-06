@@ -910,3 +910,61 @@ pre.json { background: var(--color-surface-sunken); border-radius: var(--radius-
 @media (pointer: coarse) {
   .bell > summary { min-height: var(--touch-target); min-width: var(--touch-target); justify-content: center; }
 }
+
+/* ── Overview (dashboard/overview.html): 7-day KPIs, 14-day trend, deliveries in progress, 5SIM balance ──
+   The trend chart is the one distinctive piece; the rest reuses .stats, .panel, .list and .badge. */
+.kpi-strip { margin-bottom: 0; }
+.kpi-delta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); margin: var(--space-1) 0 0; font-size: var(--text-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.kpi-change { font-weight: var(--weight-semibold); }
+.kpi-delta.is-good .bi, .kpi-delta.is-good .kpi-change { color: var(--color-success); }
+.kpi-delta.is-bad .bi, .kpi-delta.is-bad .kpi-change { color: var(--color-danger); }
+.kpi-prev { color: var(--color-text-subtle); }
+@media (max-width: 960px) and (min-width: 521px) { .kpi-strip .stat:nth-last-child(2):nth-child(odd) { border-bottom: 0; } }
+
+.panel-head h2 .badge { margin-left: var(--space-1); vertical-align: middle; }
+.panel-foot { margin: 0; padding: var(--space-3) var(--card-padding); border-top: 1px solid var(--color-border); font-size: var(--text-sm); }
+
+.trend-legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; padding: 0; list-style: none; font-size: var(--text-sm); color: var(--color-text-muted); }
+.trend-legend li { display: inline-flex; align-items: center; gap: var(--space-2); }
+.trend-legend strong { color: var(--color-text); font-weight: var(--weight-semibold); }
+.trend-swatch { flex: none; width: 0.875rem; height: 0.875rem; border-radius: 2px; }
+.trend-swatch.is-created { background: var(--chart-created-fill); border: 1px solid var(--chart-created-stroke); }
+.trend-swatch.is-delivered { width: 0.375rem; background: var(--chart-delivered-fill); }
+.trend-plot { position: relative; padding-top: var(--space-4); }
+.trend-max { position: absolute; top: 0; left: 0; font-size: var(--text-xs); line-height: 1; color: var(--color-text-subtle); }
+.trend-chart { display: block; width: 100%; height: var(--chart-height); overflow: visible; }
+.trend-grid { stroke: var(--chart-grid); stroke-width: 1; stroke-dasharray: 3 4; }
+.trend-base { stroke: var(--chart-baseline); stroke-width: 1; }
+.trend-hit { fill: transparent; }
+.trend-day:hover .trend-hit { fill: var(--chart-hover); }
+.trend-bar.is-created { fill: var(--chart-created-fill); stroke: var(--chart-created-stroke); stroke-width: 1; }
+.trend-bar.is-delivered { fill: var(--chart-delivered-fill); }
+.trend-axis {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin: var(--space-2) 0 0; padding: 0; list-style: none;
+  font-size: var(--text-xs); color: var(--color-text-subtle); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.trend-axis .is-today { color: var(--color-text); font-weight: var(--weight-semibold); }
+.trend-data { margin-top: var(--space-4); }
+.trend-data > summary { display: inline-flex; align-items: center; gap: var(--space-2); cursor: pointer; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--color-primary); border-radius: var(--radius-sm); }
+.trend-data[open] > summary { margin-bottom: var(--space-3); }
+
+.list li.is-stuck { background: var(--color-warning-soft); box-shadow: inset 3px 0 0 var(--color-warning); }
+
+.balance-card.is-error { border-color: var(--color-danger-border); }
+.balance-card .inline-hint { margin: 0 0 var(--space-4); }
+.balance-label { margin: 0; font-size: var(--text-xs); color: var(--color-text-muted); }
+.balance-value { margin: 0; font-size: var(--text-2xl); font-weight: var(--weight-semibold); line-height: var(--leading-tight); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.balance-meta { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--color-text-muted); }
+.balance-actions { margin-top: var(--space-4); }
+
+@media (max-width: 520px) {
+  .trend .panel-body { padding: var(--space-4); }
+  /* Every other day label, counted from today so today's label always shows. */
+  .trend-axis li:nth-last-child(2n) { visibility: hidden; }
+}
+@media (forced-colors: active) {
+  .trend-bar.is-created, .trend-swatch.is-created { fill: Canvas; stroke: CanvasText; background: Canvas; border-color: CanvasText; }
+  .trend-bar.is-delivered { fill: CanvasText; }
+  .trend-swatch.is-delivered { background: CanvasText; forced-color-adjust: none; }
+  .trend-grid, .trend-base { stroke: GrayText; }
+}

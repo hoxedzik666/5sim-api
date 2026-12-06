@@ -287,4 +287,14 @@
   --progress-done-bg: var(--color-success-soft);
   --progress-done-accent: var(--color-success);
   --progress-spinner-size: 1.125rem;
+
+  /* Overview trend chart: "created" is an outlined soft bar, "delivered" a solid bar inside it,
+     so the two series differ by fill and width, not by hue alone. */
+  --chart-height: 10rem;
+  --chart-created-fill: var(--color-primary-soft);
+  --chart-created-stroke: var(--color-primary);
+  --chart-delivered-fill: var(--color-primary);
+  --chart-grid: var(--color-border);
+  --chart-baseline: var(--color-border-strong);
+  --chart-hover: var(--color-neutral-soft);
 }

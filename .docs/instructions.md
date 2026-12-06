@@ -187,7 +187,15 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
 ## 5. Modules
 
 - **Overview** — stock per product (available / reserved / delivered), recent links, deliveries in
-  progress, failed actions and failed jobs.
+  progress, failed actions and failed jobs. On top: links created and delivered, claim rate
+  (delivered / created) and failed delivery actions for the last 7 days next to the 7 days before,
+  and a 14-day chart of links created and delivered per day (UTC calendar days). **In progress**
+  lists the oldest 8 links a buyer has claimed but not yet received (*claimed* / *handoff*) with the
+  total count; a link waiting longer than the handoff timeout (Settings,
+  `telegram.handoff_timeout_min`) is marked as stuck. **5SIM balance** appears when an active
+  `fivesim` integration exists: it shows the balance stored by that integration's last **Test**
+  (the page itself never calls 5SIM); use **Test** to refresh it. `GET /api/v1/overview` also
+  returns `kpis` and `trend` (days as ISO dates).
 - **Products** — name, type, text and instructions for the buyer, default validity (hours) and view
   limit, active switch. **Delete**: a product with no links and no stock is deleted at once
   (operator or admin). A product that still has links or stock can be deleted only by an **admin**,

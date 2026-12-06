@@ -1,5 +1,40 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
+
+{#- Change against the previous 7 days. Direction is carried by the arrow and the sign, the
+    better/worse judgement by colour plus visually hidden text. A previous value of 0 shows the
+    absolute change only (no fake percentage). `rate=True` compares two 0–1 fractions in points. -#}
+{% macro kpi_delta(cur, prev, higher_is_better=True, rate=False) %}
+{% if rate and (cur is none or prev is none) %}
+<p class="kpi-delta"><span>{{ t("dashboard.kpi_no_compare") }}</span></p>
+{% else %}
+{% set diff = (cur - prev) if not rate else ((cur * 100) | round | int) - ((prev * 100) | round | int) %}
+{% set tone = "is-flat" if diff == 0 else ("is-good" if (diff > 0) == higher_is_better else "is-bad") %}
+{% set sign = "+" if diff > 0 else "−" %}
+{% if diff == 0 %}
+  {% set change = t("dashboard.kpi_no_change") %}
+{% elif rate %}
+  {% set change = t("dashboard.kpi_pp", n=sign ~ (diff | abs)) %}
+{% elif prev == 0 %}
+  {% set change = sign ~ (diff | abs) %}
+{% else %}
+  {% set pct = ((diff | abs) * 100 / prev) | round | int %}
+  {% set change = sign ~ (pct if pct else "<1") ~ "%" %}
+{% endif %}
+<p class="kpi-delta {{ tone }}">
+  <i class="bi {{ 'bi-dash' if diff == 0 else ('bi-arrow-up-right' if diff > 0 else 'bi-arrow-down-right') }}" aria-hidden="true"></i>
+  <span class="kpi-change">{{ change }}</span>{% if diff != 0 %}<span class="visually-hidden"> ({{ t("dashboard.kpi_better") if tone == "is-good" else t("dashboard.kpi_worse") }})</span>{% endif %}
+  <span class="kpi-prev">{{ t("dashboard.kpi_prev", n=(((prev * 100) | round | int) ~ "%") if rate else prev) }}</span>
+</p>
+{% endif %}
+{% endmacro %}
+
+{% macro ago(minutes) %}
+{%- if minutes < 60 -%}{{ t("dashboard.minutes_ago", n=minutes) }}
+{%- elif minutes < 1440 -%}{{ t("dashboard.hours_ago", n=minutes // 60) }}
+{%- else -%}{{ t("dashboard.days_ago", n=minutes // 1440) }}{%- endif -%}
+{% endmacro %}
+
 {% block title %}{{ t("overview.title") }}{% endblock %}
 {% block content %}
 {% call m.page_head(t("overview.title"), t("overview.lead")) %}
@@ -15,10 +50,26 @@
 {% set bundle_rows = products | selectattr("stock") | list %}
 {% set empty_rows = bundle_rows | selectattr("stock.available", "equalto", 0) | list %}
 {% set failed_count = failed_actions | length %}
+{% set stuck_count = in_progress | selectattr("stuck") | list | length %}
+{% set fivesim_failed = fivesim is not none and fivesim.ok is false %}
 
-{#- What needs attention: out-of-stock products first, failed actions next; otherwise one calm "all clear". -#}
+{#- 1. What needs attention: stuck deliveries, failed actions, empty stock, the 5SIM check; otherwise one calm "all clear". -#}
 <section class="attention" aria-labelledby="attention-heading">
   <h2 class="section-label" id="attention-heading">{{ t("dashboard.attention") }}</h2>
+  {% if stuck_count %}
+  <p class="inline-hint is-warn">
+    <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+    <span class="hint-body">{{ t("dashboard.attention_stuck", n=stuck_count) }}</span>
+    <a class="btn btn-sm" href="#in-progress-heading">{{ t("dashboard.review_stuck") }}</a>
+  </p>
+  {% endif %}
+  {% if failed_count %}
+  <p class="inline-hint is-error" role="status">
+    <i class="bi bi-exclamation-octagon" aria-hidden="true"></i>
+    <span class="hint-body">{{ t("dashboard.attention_failed", n=failed_count ~ ("+" if failed_count >= 8 else "")) }}</span>
+    <a class="btn btn-sm" href="{{ url_for('ui.jobs_list', type='delivery.action', status='failed') }}">{{ t("dashboard.review_failed") }}</a>
+  </p>
+  {% endif %}
   {% for row in empty_rows[:4] %}
   <p class="inline-hint is-warn">
     <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
@@ -30,17 +81,159 @@
   <p class="inline-hint is-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><span class="hint-body">{{ t("dashboard.products_out_of_stock", n=empty_rows | length) }}</span>
     <a class="btn btn-sm" href="{{ url_for('ui.stock_list', status='available') }}">{{ t("action.view_all") }}</a></p>
   {% endif %}
-  {% if failed_count %}
-  <p class="inline-hint is-error" role="status">
-    <i class="bi bi-exclamation-octagon" aria-hidden="true"></i>
-    <span class="hint-body">{{ t("dashboard.attention_failed", n=failed_count ~ ("+" if failed_count >= 8 else "")) }}</span>
-    <a class="btn btn-sm" href="{{ url_for('ui.jobs_list', type='delivery.action', status='failed') }}">{{ t("dashboard.review_failed") }}</a>
+  {% if fivesim_failed %}
+  <p class="inline-hint is-error">
+    <i class="bi bi-wallet2" aria-hidden="true"></i>
+    <span class="hint-body">{{ t("dashboard.attention_fivesim") }}</span>
+    <a class="btn btn-sm" href="#fivesim-heading">{{ t("dashboard.fivesim_view") }}</a>
   </p>
   {% endif %}
-  {% if not empty_rows and not failed_count %}
+  {% if not empty_rows and not failed_count and not stuck_count and not fivesim_failed %}
   <p class="inline-hint is-success"><i class="bi bi-check-circle" aria-hidden="true"></i><span class="hint-body"><strong>{{ t("overview.all_clear") }}</strong> {{ t("dashboard.all_clear_text") }}</span></p>
   {% endif %}
 </section>
+
+{#- 2. How selling is going: four counters for the last 7 days, then the 14-day chart. -#}
+<section aria-labelledby="kpi-heading">
+  <h2 class="section-label" id="kpi-heading">{{ t("dashboard.kpi_title") }}</h2>
+  <div class="stats kpi-strip">
+    <div class="stat">
+      <div class="stat-label">{{ t("dashboard.kpi_created") }}</div>
+      <div class="stat-value">{{ kpis.created }}</div>
+      {{ kpi_delta(kpis.created, kpis.prev.created) }}
+    </div>
+    <div class="stat">
+      <div class="stat-label">{{ t("dashboard.kpi_delivered") }}</div>
+      <div class="stat-value">{{ kpis.delivered }}</div>
+      {{ kpi_delta(kpis.delivered, kpis.prev.delivered) }}
+    </div>
+    <div class="stat">
+      <div class="stat-label">{{ t("dashboard.kpi_claim_rate") }}</div>
+      <div class="stat-value">{% if kpis.claim_rate is none %}<span aria-hidden="true">—</span><span class="visually-hidden">{{ t("dashboard.kpi_no_links") }}</span>{% else %}{{ (kpis.claim_rate * 100) | round | int }}%{% endif %}</div>
+      {{ kpi_delta(kpis.claim_rate, kpis.prev.claim_rate, rate=True) }}
+    </div>
+    <div class="stat">
+      <div class="stat-label">{{ t("dashboard.kpi_failed") }}</div>
+      <div class="stat-value">{% if kpis.failed_actions %}<a href="{{ url_for('ui.jobs_list', type='delivery.action', status='failed') }}">{{ kpis.failed_actions }}</a>{% else %}0{% endif %}</div>
+      {{ kpi_delta(kpis.failed_actions, kpis.prev.failed_actions, higher_is_better=False) }}
+    </div>
+  </div>
+</section>
+
+{% set trend_created = trend | sum(attribute="created") %}
+{% set trend_delivered = trend | sum(attribute="delivered") %}
+{% set day_fmt = t("dashboard.date_short") %}
+<section class="panel trend" aria-labelledby="trend-heading">
+  <div class="panel-head">
+    <h2 id="trend-heading">{{ t("dashboard.trend_title") }}</h2>
+    {% if trend_created or trend_delivered %}
+    <ul class="trend-legend">
+      <li><span class="trend-swatch is-created" aria-hidden="true"></span>{{ t("dashboard.trend_created") }} <strong class="mono-num">{{ trend_created }}</strong></li>
+      <li><span class="trend-swatch is-delivered" aria-hidden="true"></span>{{ t("dashboard.trend_delivered") }} <strong class="mono-num">{{ trend_delivered }}</strong></li>
+    </ul>
+    {% endif %}
+  </div>
+  {% if trend_created or trend_delivered %}
+  {% set summary = t("dashboard.trend_summary", start=trend[0].day.strftime(day_fmt), end=trend[-1].day.strftime(day_fmt), created=trend_created, delivered=trend_delivered) %}
+  {#- Bars only, stretched to the panel width (preserveAspectRatio="none"); every label is HTML so it
+      never scales. Each day is a 10-unit column: the wide outlined bar is "created", the narrow solid
+      bar inside it "delivered". Heights are in a 0–100 box with 4 units of headroom above the maximum. -#}
+  <div class="panel-body">
+    <div class="trend-plot">
+      <span class="trend-max mono-num" aria-hidden="true">{{ trend_max }}</span>
+      <svg class="trend-chart" viewBox="0 0 {{ trend | length * 10 }} 100" preserveAspectRatio="none"
+           role="img" aria-labelledby="trend-svg-title" focusable="false">
+        <title id="trend-svg-title">{{ summary }}</title>
+        <line class="trend-grid" x1="0" x2="{{ trend | length * 10 }}" y1="4" y2="4" vector-effect="non-scaling-stroke"/>
+        <line class="trend-grid" x1="0" x2="{{ trend | length * 10 }}" y1="52" y2="52" vector-effect="non-scaling-stroke"/>
+        {% for d in trend %}
+        {% set hc = ([d.created * 96 / trend_max, 1.5] | max) if d.created else 0 %}
+        {% set hd = ([d.delivered * 96 / trend_max, 1.5] | max) if d.delivered else 0 %}
+        <g class="trend-day{% if loop.last %} is-today{% endif %}">
+          <title>{{ t("dashboard.trend_day", day=d.day.strftime(day_fmt), created=d.created, delivered=d.delivered) }}</title>
+          <rect class="trend-hit" x="{{ loop.index0 * 10 }}" y="0" width="10" height="100"/>
+          {% if hc %}<rect class="trend-bar is-created" x="{{ loop.index0 * 10 + 1.5 }}" y="{{ (100 - hc) | round(2) }}" width="7" height="{{ hc | round(2) }}" vector-effect="non-scaling-stroke"/>{% endif %}
+          {% if hd %}<rect class="trend-bar is-delivered" x="{{ loop.index0 * 10 + 3.5 }}" y="{{ (100 - hd) | round(2) }}" width="3" height="{{ hd | round(2) }}"/>{% endif %}
+        </g>
+        {% endfor %}
+        <line class="trend-base" x1="0" x2="{{ trend | length * 10 }}" y1="100" y2="100" vector-effect="non-scaling-stroke"/>
+      </svg>
+    </div>
+    <ol class="trend-axis" aria-hidden="true">
+      {% for d in trend %}<li{% if loop.last %} class="is-today"{% endif %}>{{ d.day.strftime(day_fmt) }}</li>{% endfor %}
+    </ol>
+    <details class="trend-data">
+      <summary>{{ t("dashboard.trend_show_data") }}</summary>
+      {% call m.table_wrap(t("dashboard.trend_table")) %}
+      <table class="data">
+        <caption class="visually-hidden">{{ summary }}</caption>
+        <thead><tr><th scope="col">{{ t("dashboard.trend_col_day") }}</th><th scope="col" class="num">{{ t("dashboard.trend_created") }}</th><th scope="col" class="num">{{ t("dashboard.trend_delivered") }}</th></tr></thead>
+        <tbody>
+          {% for d in trend | reverse %}
+          <tr><th scope="row" class="nowrap"><time datetime="{{ d.day.isoformat() }}">{{ d.day.isoformat() }}</time></th><td class="num">{{ d.created }}</td><td class="num">{{ d.delivered }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endcall %}
+    </details>
+  </div>
+  {% else %}
+  {{ m.empty(t("dashboard.trend_empty"), t("dashboard.trend_empty_text"), url_for('ui.links_new') if can_create_link else None, t("links.create"), icon="bi-bar-chart") }}
+  {% endif %}
+</section>
+
+{#- 3. What is in flight: claimed links waiting for delivery (+ the 5SIM balance when configured), then stock. -#}
+<div class="{{ 'grid-3' if fivesim is not none else '' }} stack in-flight">
+  <section class="panel" aria-labelledby="in-progress-heading">
+    <div class="panel-head">
+      <h2 id="in-progress-heading">{{ t("dashboard.in_progress") }}{% if in_progress_count %} <span class="badge badge-info">{{ in_progress_count }}</span>{% endif %}</h2>
+      {% if in_progress_count %}<a class="btn btn-sm" href="{{ url_for('ui.links_list', status='claimed') }}">{{ t("action.view_all") }}</a>{% endif %}
+    </div>
+    {% if in_progress %}
+    <ul class="list">
+      {% for row in in_progress %}
+      {% set link = row.link %}
+      <li{% if row.stuck %} class="is-stuck"{% endif %}>
+        <span><a href="{{ url_for('ui.link_detail', link_id=link.id) }}">{{ link.product.name }}</a>{% if link.note %} <span class="subtle">· {{ link.note }}</span>{% endif %}</span>
+        <span class="list-meta">
+          {% if row.stuck %}<span class="badge badge-warning">{{ t("dashboard.stuck") }}</span>{% endif %}{{ badge(link.status, "linkstatus") }}
+          {% if link.claimed_at %}<time class="nowrap mono-num" datetime="{{ link.claimed_at.isoformat() }}">{{ ago(row.minutes) }}</time>{% endif %}
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if in_progress_count > in_progress | length %}
+    <p class="panel-foot"><a href="{{ url_for('ui.links_list', status='claimed') }}">{{ t("dashboard.in_progress_more", n=in_progress_count - in_progress | length) }}</a></p>
+    {% endif %}
+    {% else %}
+    {{ m.empty(t("dashboard.in_progress_empty"), t("dashboard.in_progress_empty_text"), icon="bi-hourglass") }}
+    {% endif %}
+  </section>
+
+  {% if fivesim is not none %}
+  <section class="panel balance-card{% if fivesim_failed %} is-error{% endif %}" aria-labelledby="fivesim-heading">
+    <div class="panel-head">
+      <h2 id="fivesim-heading">{{ t("dashboard.fivesim_title") }}</h2>
+      <a class="btn btn-sm btn-ghost" href="{{ url_for('ui.integrations_detail', obj_id=fivesim.integration.id) }}">{{ t("dashboard.fivesim_open") }}</a>
+    </div>
+    <div class="panel-body">
+      {% if fivesim_failed %}
+      <p class="inline-hint is-error"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i><span class="hint-body">{{ t("dashboard.fivesim_error") }}</span></p>
+      {% endif %}
+      {% if fivesim.balance is not none %}
+      {% if fivesim_failed %}<p class="balance-label">{{ t("dashboard.fivesim_last_known") }}</p>{% endif %}
+      <p class="balance-value mono-num">{{ fmt_money(fivesim.balance, fivesim.integration.currency) }}</p>
+      {% elif not fivesim_failed %}
+      <p class="balance-value" aria-hidden="true">—</p>
+      {% endif %}
+      <p class="balance-meta">{% if fivesim.checked_at %}{{ t("dashboard.fivesim_checked", when=fmt_dt(fivesim.checked_at)) }}{% else %}{{ t("dashboard.fivesim_never") }}{% endif %}</p>
+      {% if can("integrations.test") %}
+      <div class="balance-actions">{{ m.post_button(url_for('ui.integration_test_page', obj_id=fivesim.integration.id), t("dashboard.fivesim_refresh")) }}</div>
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
+</div>
 
 <section aria-labelledby="stock-heading">
   <h2 class="section-label" id="stock-heading">{{ t("dashboard.stock_title") }}</h2>
@@ -79,6 +272,7 @@
   {% endif %}
 </section>
 
+{#- 4. History: recent links, action errors, audit activity. -#}
 <div class="grid-2 stack">
   <section class="panel" aria-labelledby="recent-links-heading">
     <div class="panel-head">
