@@ -363,6 +363,44 @@ def test_public_pages_send_privacy_headers(app, admin, monkeypatch):
     _assert_public_headers(limited)
 
 
+def test_public_layout_does_not_override_referrer_policy_with_no_referrer(app, admin):
+    # The <meta name="referrer"> tag wins over the header; "no-referrer" there made Firefox send
+    # "Origin: null" on the claim POST and every real claim ended in 403 (2026-12-06).
+    product = make_product(app)
+    add_stock(app, product)
+    _, token = new_link(admin, product)
+    html = buyer(app).get(f"/d/{token}").get_data(as_text=True)
+    assert 'name="referrer" content="same-origin"' in html
+    assert "no-referrer" not in html
+
+
+def test_claim_post_from_a_real_browser_passes_the_same_origin_check(app, admin, monkeypatch):
+    product = make_product(app)
+    add_stock(app, product, count=2)
+    _, token = new_link(admin, product)
+    _, token2 = new_link(admin, product)
+    monkeypatch.setattr(app, "testing", False)  # testing mode skips the missing-Origin branch
+    client = buyer(app)
+    page = client.get(f"/d/{token}").get_data(as_text=True)
+    csrf = page.split('name="csrf_token" value="')[1].split('"')[0]
+    # Origin: null (opaque) without Fetch Metadata is still rejected...
+    resp = client.post(f"/d/{token}/claim", data={"csrf_token": csrf}, headers={"Origin": "null"})
+    assert resp.status_code == 403
+    # ...a cross-site POST too, even with a valid CSRF token...
+    resp = client.post(f"/d/{token}/claim", data={"csrf_token": csrf},
+                       headers={"Origin": "null", "Sec-Fetch-Site": "cross-site"})
+    assert resp.status_code == 403
+    # ...while the browser's own same-origin POST works, with or without an Origin header.
+    resp = client.post(f"/d/{token}/claim", data={"csrf_token": csrf},
+                       headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"})
+    assert resp.status_code == 303 and has_claim_cookie(resp)
+    other = buyer(app)
+    page = other.get(f"/d/{token2}").get_data(as_text=True)
+    csrf = page.split('name="csrf_token" value="')[1].split('"')[0]
+    resp = other.post(f"/d/{token2}/claim", data={"csrf_token": csrf}, headers={"Origin": "http://localhost"})
+    assert resp.status_code == 303 and has_claim_cookie(resp)
+
+
 def test_rate_limit_per_link_returns_429(app, admin, monkeypatch):
     product = make_product(app)
     add_stock(app, product)

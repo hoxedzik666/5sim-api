@@ -56,6 +56,9 @@ class CrudSpec:
     before_save: Callable[[Any, dict[str, Any], bool], None] | None = None
     after_save: Callable[[Any, dict[str, Any], bool], None] | None = None
     before_delete: Callable[[Any], None] | None = None
+    # Replaces the default delete (hook + audit `<type>.deleted` + db delete). It must record its
+    # own audit event and leave the commit to the engine.
+    delete_fn: Callable[[Any], None] | None = None
     detail_template: str | None = None
     detail_context: Callable[[Any], dict[str, Any]] | None = None
     sets_created_by: bool = True
@@ -162,6 +165,10 @@ def update(spec: CrudSpec, obj: Any, payload: dict[str, Any], partial: bool = Fa
 
 
 def delete(spec: CrudSpec, obj: Any) -> None:
+    if spec.delete_fn:
+        spec.delete_fn(obj)
+        _commit_or_conflict()
+        return
     if spec.before_delete:
         spec.before_delete(obj)
     audit.record(f"{spec.audit_type}.deleted", spec.audit_type, obj.id, {"name": getattr(obj, "name", getattr(obj, "title", ""))})
@@ -246,7 +253,17 @@ def register(page_bp: Blueprint, api_bp: Blueprint, spec: CrudSpec) -> None:
     def delete_page(obj_id: int):
         if not spec.allow_delete:
             raise ApiError("not_allowed", "Delete is not allowed", 405)
-        delete(spec, get_or_404(spec, obj_id))
+        obj = get_or_404(spec, obj_id)
+        try:
+            delete(spec, obj)
+        except ApiError as exc:
+            # A refused delete (in use, needs confirmation, not allowed for this role) goes back
+            # to the record with a message instead of a bare error page.
+            if exc.status not in (403, 409):
+                raise
+            db.session.rollback()
+            flash(f"flash.{exc.code}", "error")
+            return redirect(url_for(f"{page_bp.name}.{n}_detail", obj_id=obj_id))
         flash("flash.deleted", "success")
         return redirect(url_for(f"{page_bp.name}.{n}_list"))
 

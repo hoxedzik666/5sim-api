@@ -23,7 +23,8 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin hub \
- && mkdir -p /app/backups && chown hub:hub /app/backups && chmod 700 /app/backups
+ && mkdir -p /app/backups /app/sessions && chown hub:hub /app/backups /app/sessions \
+ && chmod 700 /app/backups /app/sessions
 COPY --chown=hub:hub app ./app
 COPY --chown=hub:hub migrations ./migrations
 COPY --chown=hub:hub wsgi.py gunicorn.conf.py ./
@@ -31,7 +32,7 @@ COPY --chown=hub:hub wsgi.py gunicorn.conf.py ./
 USER hub
 # Gunicorn trusts X-Forwarded-Proto only from these addresses. The app itself honours X-Forwarded-*
 # only when TRUSTED_PROXIES > 0 (werkzeug ProxyFix). Set this to your proxy's address if it is not local.
-ENV FLASK_APP=wsgi BACKUP_DIR=/app/backups FORWARDED_ALLOW_IPS=127.0.0.1
+ENV FLASK_APP=wsgi BACKUP_DIR=/app/backups SESSIONS_DIR=/app/sessions FORWARDED_ALLOW_IPS=127.0.0.1
 EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"

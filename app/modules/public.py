@@ -8,17 +8,21 @@ the internet; the proxy should expose `/d/` and `/static/` only.
 """
 from __future__ import annotations
 
+import contextlib
+import logging
 import re
 from typing import Any
 
 from flask import Blueprint, Response, abort, current_app, jsonify, make_response, redirect, render_template, request, url_for
 
 from app.common import audit, ratelimit
+from app.common.errors import ApiError
 from app.extensions import db
 from app.jobs.core import now
-from app.models import DeliveryLink
+from app.models import DeliveryLink, Job
 from app.services import delivery
 
+log = logging.getLogger(__name__)
 bp = Blueprint("public", __name__, url_prefix="/d")
 COOKIE = "hub_claim"
 _TOKEN = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
@@ -65,6 +69,36 @@ def _not_found(_exc):
     return _unavailable("missing", 404)
 
 
+@bp.context_processor
+def _public_context() -> dict[str, Any]:
+    """Owner-configured support contact (Settings: `public.support_contact`), shown on buyer pages."""
+    try:
+        contact = str(delivery.setting("public.support_contact", "") or "")
+    except Exception:  # a buyer page must render even when the settings table is unreachable
+        db.session.rollback()
+        contact = ""
+    return {"support_contact": contact}
+
+
+def _wants_html() -> bool:
+    """A plain form post from the page (no-JS fallback) rather than a fetch() from app.js."""
+    return request.accept_mimetypes.best_match(["application/json", "text/html"]) == "text/html"
+
+
+def _back_to_landing(token: str):
+    return redirect(url_for("public.landing", token=token), code=303)
+
+
+def _no_store(response: Response) -> Response:
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _json_error(code: str, message: str, status: int):
+    """JSON error for fetch() callers (the app-wide handler renders HTML outside /api/)."""
+    return _no_store(jsonify(ApiError(code, message, status).to_dict())), status
+
+
 @bp.route("/<token>")
 def landing(token: str):
     link = _link(token)
@@ -77,6 +111,14 @@ def landing(token: str):
         return render_template("public/landing.html", link=link, product=product, token=token)
     if link.status in ("expired", "revoked", "failed"):
         return _unavailable(link.status, 410)
+    if product.kind == "telegram_account" and link.status in delivery.TG_VIEW_STATUSES:
+        # A Telegram account is handed over on this page (code relay or session file): it is
+        # polled while the buyer logs in, so it does not count views.
+        tg = delivery.telegram_view(link, _claim_cookie())
+        if tg is None:
+            return render_template("public/claimed.html", link=link, product=product)
+        return render_template("public/telegram.html", link=link, product=product, token=token, tg=tg,
+                               timeout_min=delivery.handoff_timeout_min())
     content = delivery.open_view(link, _claim_cookie())
     if content is None:
         return render_template("public/claimed.html", link=link, product=product)
@@ -103,94 +145,132 @@ def status(token: str):
     if not delivery.holds_claim(link, _claim_cookie()):
         abort(401)
     if link.product.kind == "telegram_account":
-        from app.extensions import get_redis
-        r = get_redis()
-        status_raw = r.get(f"tg:status:{link.id}")
-        tg_status = status_raw.decode() if status_raw else "waiting"
-        tg_code = None
-        if tg_status == "code_shown":
-            code_raw = r.get(f"tg:code:{link.id}")
-            tg_code = code_raw.decode() if code_raw else None
-        response = jsonify({"status": tg_status, "code": tg_code})
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        tg = delivery.telegram_view(link, _claim_cookie())
+        if tg is None:
+            abort(401)
+        return _no_store(jsonify({"status": tg["status"], "code": tg["code"], "delivered": tg["delivered"]}))
     return jsonify({"status": link.status, "actions": delivery.action_progress(link),
                     "results": len(delivery.link_results(link))})
 
 
-@bp.route("/<token>/start-handoff", methods=["POST"])
-def start_handoff(token: str):
-    """Enqueue tg_handoff for a claimed telegram_account link (buyer triggers code-relay mode)."""
+def _tg_link(token: str) -> DeliveryLink:
+    """A claimed Telegram-account link of the cookie holder (401 / 404 / 410 otherwise)."""
     link = _link(token)
     if not delivery.holds_claim(link, _claim_cookie()):
         abort(401)
     if link.product.kind != "telegram_account":
         abort(404)
-    if link.stock_item_id is None:
-        abort(409)
+    if link.expires_at <= now():
+        abort(410)
+    return link
+
+
+def _handoff_job(link: DeliveryLink) -> Job | None:
+    """The link's handoff job while it is still queued or running."""
+    if not (link.tg_job_id or "").isdigit():
+        return None
+    job = db.session.get(Job, int(link.tg_job_id or 0))
+    return job if job is not None and job.type == "tg_handoff" and job.status in ("queued", "running") else None
+
+
+@bp.route("/<token>/start-handoff", methods=["POST"])
+def start_handoff(token: str):
+    """Start the code relay (tg_handoff job) for a claimed Telegram account.
+
+    A double click, or a second tab, gets the job that is already queued or running. After a
+    timeout the buyer can start again: each attempt has its own idempotency key.
+    Form post (no JS) → 303 back to the page; fetch() → JSON {ok, job_id, status}.
+    """
     from app.extensions import get_redis
-    from app.jobs.core import enqueue as _enqueue
-    r = get_redis()
-    tg_job, created = _enqueue("tg_handoff", {"link_id": link.id, "item_id": link.stock_item_id})
-    if created:
-        from app.extensions import db as _db
-        from app.models import DeliveryLink as _DL
-        _db.session.execute(
-            _db.update(_DL).where(_DL.id == link.id).values(tg_job_id=str(tg_job.id))
-        )
-        r.setex(f"tg:status:{link.id}", 1200, "listening")
-        _db.session.commit()
-    response = jsonify({"ok": True, "job_id": tg_job.id})
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    from app.jobs.core import create_job, push
+
+    link = _tg_link(token)
+    if link.status not in ("claimed", "handoff") or link.stock_item_id is None:
+        if _wants_html():
+            return _back_to_landing(token)
+        return _json_error("not_claimable", "This account was already handed over", 409)
+    item = link.stock_item
+    if item is None or not item.payload_enc:
+        abort(410)
+    job = _handoff_job(link)
+    if job is None:
+        attempt = int(db.session.scalar(db.select(db.func.count(Job.id)).where(
+            Job.type == "tg_handoff", Job.idempotency_key.like(f"tg_handoff:{link.id}:%"))) or 0) + 1
+        job, created = create_job("tg_handoff", {"link_id": link.id, "item_id": link.stock_item_id},
+                                  idempotency_key=f"tg_handoff:{link.id}:{attempt}")
+        if created:
+            # Written before the push: with a synchronous queue the job finishes inside push().
+            db.session.execute(db.update(DeliveryLink).where(DeliveryLink.id == link.id)
+                               .values(tg_job_id=str(job.id)).execution_options(synchronize_session=False))
+            audit.record("link.handoff_started", "delivery_link", link.id, {"attempt": attempt}, actor_label="buyer")
+            db.session.flush()
+            get_redis().setex(f"tg:status:{link.id}", (delivery.handoff_timeout_min() + 5) * 60, "listening")
+            db.session.commit()
+            push(job)
+        else:
+            db.session.commit()
+    if _wants_html():
+        return _back_to_landing(token)
+    db.session.refresh(link)
+    tg = delivery.telegram_view(link, _claim_cookie())
+    return _no_store(jsonify({"ok": True, "job_id": job.id, "status": tg["status"] if tg else "waiting"}))
+
+
+#: The owner's Telegram app credentials: never part of the buyer's file.
+_OWNER_ONLY_FIELDS = ("api_id", "api_hash")
 
 
 @bp.route("/<token>/session", methods=["POST"])
 def session_download(token: str):
-    """Synchronously prepare and return the session JSON for a claimed telegram_account link."""
-    link = _link(token)
-    if not delivery.holds_claim(link, _claim_cookie()):
-        abort(401)
-    if link.product.kind != "telegram_account":
-        abort(404)
-    item = link.stock_item
-    if item is None or not item.payload_enc:
-        abort(410)  # already purged
+    """Hand over the account as a session file (alternative to the code relay).
+
+    Only while the link is `claimed` and no relay job is running. Other sessions of the account are
+    revoked, the stored session is purged and the link becomes `delivered`.
+    """
     import json as _json
 
     from app.common import crypto
-    from app.extensions import db as _db
     from app.extensions import get_redis
-    from app.models import DeliveryLink as _DL
-    from app.models import StockItem as _SI
+    from app.models import StockItem
     from app.services.telegram import prepare_session_for_download
 
+    link = _tg_link(token)
+    item = link.stock_item
+    if link.status != "claimed" or _handoff_job(link) is not None:
+        if _wants_html():
+            return _back_to_landing(token)
+        return _json_error("not_available", "The session file is not available for this link now", 409)
+    if item is None or not item.payload_enc:
+        abort(410)  # already purged
+
     full = _json.loads(crypto.decrypt(item.payload_enc))
-    phone = full.get("phone", "")
-    session_string = full.get("session_string", "")
-    del full  # clear references
+    phone = str(full.get("phone", ""))
+    session_string = str(full.get("session_string", ""))
+    del full
+    try:
+        result = prepare_session_for_download(session_string, phone, current_app.config)
+    except Exception as exc:  # session no longer valid, Telegram unreachable: keep the item
+        log.warning("session download failed for link %s: %s", link.id, type(exc).__name__)
+        db.session.rollback()
+        return _unavailable("busy", 503)
+    finally:
+        del session_string
+    result = {k: v for k, v in result.items() if k not in _OWNER_ONLY_FIELDS}
 
-    result = prepare_session_for_download(session_string, phone, current_app.config)
-    del session_string  # clear from local scope
-
-    # Purge the session from DB and mark delivered
-    _db.session.execute(
-        _db.update(_SI).where(_SI.id == item.id).values(payload_enc="", status="delivered")
-        .execution_options(synchronize_session=False)
-    )
-    _db.session.execute(
-        _db.update(_DL).where(_DL.id == link.id, _DL.status == "claimed")
-        .values(status="delivered").execution_options(synchronize_session=False)
-    )
-    r = get_redis()
-    r.setex(f"tg:status:{link.id}", 60, "delivered")
+    current = now()
+    db.session.execute(db.update(StockItem).where(StockItem.id == item.id)
+                       .values(payload_enc="", status="delivered", delivered_at=current, purge_after=current)
+                       .execution_options(synchronize_session=False))
+    db.session.execute(db.update(DeliveryLink).where(DeliveryLink.id == link.id, DeliveryLink.status == "claimed")
+                       .values(status="delivered", delivered_at=current).execution_options(synchronize_session=False))
     audit.record("link.delivered", "delivery_link", link.id, {"product_id": link.product_id,
                                                                "via": "session_download"}, actor_label="buyer")
-    _db.session.commit()
+    db.session.commit()
+    with contextlib.suppress(Exception):
+        get_redis().setex(f"tg:status:{link.id}", 3600, "delivered")
 
-    import json as _json2
     name = f"session_{phone[-4:]}.json" if phone else "session.json"
-    return Response(_json2.dumps(result), mimetype="application/json",
+    return Response(_json.dumps(result), mimetype="application/json",
                     headers={"Content-Disposition": f'attachment; filename="{name}"',
                              "Cache-Control": "no-store"})
 

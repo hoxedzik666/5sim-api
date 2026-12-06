@@ -51,6 +51,11 @@ def _setting(key: str, default: Any) -> Any:
     return row.value if row is not None else default
 
 
+def setting(key: str, default: Any) -> Any:
+    """One owner setting (Settings page, `app_settings`), or `default` when it was never saved."""
+    return _setting(key, default)
+
+
 def _invalid(field: str, code: str) -> ApiError:
     return ApiError("validation_error", "Validation failed", 422, fields={field: code})
 
@@ -170,14 +175,23 @@ def session_backup_name(item: StockItem) -> str:
     return str((item.meta or {}).get("session_file") or "")
 
 
-def store_session_backup(item: StockItem, phone: str, session_string: str) -> str | None:
+def backup_files_enabled() -> bool:
+    """Setting `sessions.backup_files` (default on): write encrypted backup session files."""
+    return bool(_setting("sessions.backup_files", True))
+
+
+def store_session_backup(item: StockItem, phone: str, session_string: str, *, force: bool = False) -> str | None:
     """Write an encrypted backup session file and record its *filename* in `item.meta`.
 
     Best effort: the account is already saved in `payload_enc`, so a read-only mount or a full
     disk must not lose it. Failures are logged by exception type only — never with the session.
+    Skipped when the setting `sessions.backup_files` is off, unless `force` (an explicit operator
+    action on one item).
     """
     from app.services import tg_sessions
 
+    if not force and not backup_files_enabled():
+        return None
     try:
         filename = tg_sessions.write_session_file(current_app.config, phone, session_string)
         item.meta = {**(item.meta or {}), "session_file": filename}
@@ -217,6 +231,85 @@ def stock_status_counts(product_id: int | None = None) -> dict[str, int]:
     counts = dict.fromkeys(("available", "reserved", "delivered", "disabled", "failed"), 0)
     counts.update({status: int(n) for status, n in rows})
     return {"all": sum(counts.values()), **counts}
+
+
+def write_item_session_backup(item: StockItem) -> str | None:
+    """Explicit operator action: write the backup file for an existing Telegram item.
+
+    Only for a `telegram_account` item that still has its payload and no backup file yet; the
+    session is decrypted in memory only and written encrypted. Ignores `sessions.backup_files`.
+    Returns the filename, or None when the file could not be written.
+    """
+    if (item.product.kind != "telegram_account" or not item.payload_enc
+            or session_backup_name(item)):
+        raise ApiError("backup_not_possible", "This item has no session to back up or already has a backup", 409)
+    payload = json.loads(crypto.decrypt(item.payload_enc))
+    session_string = str(payload.get("session_string") or "")
+    phone = str(payload.get("phone") or "")
+    del payload
+    if not session_string:
+        raise ApiError("backup_not_possible", "This item has no session to back up", 409)
+    name = store_session_backup(item, phone, session_string, force=True)
+    del session_string
+    audit.record("stock.session_backup_written", "stock_item", item.id, {"ok": name is not None})
+    db.session.commit()
+    return name
+
+
+# ── Products ─────────────────────────────────────────────────────────────────
+HANDOFF_LINK_STATUSES = ("claimed", "handoff")
+
+
+def product_delete_impact(product: Product) -> dict[str, int]:
+    """What deleting a product would remove (counts only)."""
+    rows = db.session.execute(db.select(DeliveryLink.status, db.func.count(DeliveryLink.id))
+                              .where(DeliveryLink.product_id == product.id).group_by(DeliveryLink.status)).all()
+    links = {status: int(n) for status, n in rows}
+    stock = stock_counts(product.id)
+    return {
+        "links": sum(links.values()),
+        "active_links": links.get("active", 0),
+        "claimed_links": sum(links.get(s, 0) for s in HANDOFF_LINK_STATUSES),
+        "stock": sum(stock.values()),
+        "stock_available": stock["available"],
+        "stock_reserved": stock["reserved"],
+        "stock_delivered": stock["delivered"],
+    }
+
+
+def delete_product(product: Product) -> dict[str, int]:
+    """Delete a product with all its links and stock items, in one transaction.
+
+    Refused (409 `product_handoff_in_progress`) while a buyer holds a claimed link: that delivery
+    is still running. Active links are revoked first (token wiped, item released), then every
+    link and stock item of the product is deleted — encrypted payloads go with them. Product
+    actions cascade in the database. Encrypted backup session files on disk are kept.
+    Permission and confirmation checks belong to the caller.
+    """
+    links = db.session.scalars(db.select(DeliveryLink).where(DeliveryLink.product_id == product.id)
+                               .with_for_update()).all()
+    if any(link.status in HANDOFF_LINK_STATUSES for link in links):
+        db.session.rollback()
+        raise ApiError("product_handoff_in_progress", "A buyer is still receiving an item of this product", 409)
+    stock = stock_counts(product.id)
+    revoked = 0
+    for link in links:
+        if link.status in RELEASABLE and _transition(link.id, RELEASABLE, status="revoked", token_enc=""):
+            _release_item(link)
+            audit.record("link.revoked", "delivery_link", link.id, {"reason": "product_deleted"})
+            revoked += 1
+    for link in links:
+        db.session.expunge(link)
+    db.session.execute(db.delete(DeliveryLink).where(DeliveryLink.product_id == product.id)
+                       .execution_options(synchronize_session=False))
+    db.session.execute(db.delete(StockItem).where(StockItem.product_id == product.id)
+                       .execution_options(synchronize_session=False))
+    counts = {"links": len(links), "active_links_revoked": revoked, "stock": sum(stock.values()),
+              "stock_available": stock["available"], "stock_reserved": stock["reserved"],
+              "stock_delivered": stock["delivered"]}
+    audit.record("product.deleted", "product", product.id, counts)
+    db.session.delete(product)
+    return counts
 
 
 # ── Links ────────────────────────────────────────────────────────────────────
@@ -352,6 +445,58 @@ def open_view(link: DeliveryLink, claim_token: str | None) -> dict[str, Any] | N
     db.session.commit()
     db.session.refresh(link)
     return buyer_content(link)
+
+
+TG_VIEW_STATUSES = ("claimed", "handoff", "delivered")
+TG_STATES = ("waiting", "listening", "code_shown", "delivered", "timeout")
+
+
+def handoff_timeout_min() -> int:
+    """Setting `telegram.handoff_timeout_min` (3..15, default 10): the buyer's window per attempt."""
+    try:
+        value = int(_setting("telegram.handoff_timeout_min", 10))
+    except (TypeError, ValueError):
+        value = 10
+    return min(max(value, 3), 15)
+
+
+def _redis_text(raw: Any) -> str:
+    if raw is None:
+        return ""
+    return raw.decode() if isinstance(raw, bytes) else str(raw)
+
+
+def telegram_view(link: DeliveryLink, claim_token: str | None) -> dict[str, Any] | None:
+    """What the buyer page of a claimed Telegram account shows, or None (no claim / expired).
+
+    Never includes the session string. Does not consume `max_views`: the page is polled while the
+    buyer logs in. `code` is set only while the relay shows it (status `code_shown`).
+    """
+    if (link.product.kind != "telegram_account" or link.status not in TG_VIEW_STATUSES
+            or not holds_claim(link, claim_token) or link.expires_at <= now()):
+        return None
+    status, code = "waiting", None
+    try:
+        r = get_redis()
+        status = _redis_text(r.get(f"tg:status:{link.id}")) or "waiting"
+        if status == "code_shown":
+            code = _redis_text(r.get(f"tg:code:{link.id}")) or None
+    except Exception:  # Redis down: the page still renders (the rate limiter fails closed first)
+        log.warning("telegram view: status unavailable for link %s", link.id)
+    delivered = link.status == "delivered"
+    if delivered:
+        status, code = "delivered", None
+    elif status not in TG_STATES:
+        status = "waiting"
+    item = link.stock_item
+    purged = item is None or not item.payload_enc
+    phone, password_2fa = "", ""
+    if not purged and item is not None:
+        full = json.loads(crypto.decrypt(item.payload_enc))
+        phone, password_2fa = str(full.get("phone") or ""), str(full.get("password_2fa") or "")
+        del full  # holds the session string: drop it at once
+    return {"phone": phone, "password_2fa": password_2fa, "status": status, "code": code,
+            "delivered": delivered, "purged": purged}
 
 
 def can_download(link: DeliveryLink, claim_token: str | None) -> bool:

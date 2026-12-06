@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -18,7 +19,7 @@ import pytest
 from app.common import crypto
 from app.extensions import db
 from app.jobs.core import PermanentJobError
-from app.models import DeliveryLink, Job, Product, StockItem
+from app.models import AuditEvent, DeliveryLink, Job, Product, StockItem
 from app.services import delivery
 from app.services import tg_login_state as tg_state
 from tests.conftest import csrf_token
@@ -259,7 +260,7 @@ def test_handoff_login_detected(app, admin):
         db.session.commit()
 
     # Mock run_handoff_flow: call on_code callback, then return True (login detected)
-    def _fake_flow(session_string, cfg, on_code):
+    def _fake_flow(session_string, cfg, on_code, **windows):
         on_code("54321")
         return True
 
@@ -279,19 +280,26 @@ def test_handoff_login_detected(app, admin):
 
     with app.app_context():
         link = db.session.get(DeliveryLink, link_id)
-        assert link.status == "delivered"
-        # Code was written to Redis by on_code callback
+        assert link.status == "delivered" and link.delivered_at is not None
+        item = db.session.get(StockItem, item_id)
+        assert item.status == "delivered" and item.payload_enc == ""  # session purged on success
         r = app.extensions["hub_redis"]
-        assert r.get(f"tg:code:{link_id}") == b"54321"
+        assert r.get(f"tg:status:{link_id}") == b"delivered"
+        # The relayed code lives only while the relay runs
+        assert r.get(f"tg:code:{link_id}") is None
 
 
 # ── 4. tg_handoff — timeout ───────────────────────────────────────────────────
 
 def test_handoff_timeout(app, admin):
-    """run_handoff_flow returns False (timeout) → link stays claimed, status timeout."""
+    """run_handoff_flow returns False (timeout) → link stays claimed, item stays reserved with its
+    session (the buyer can try again), status timeout."""
     product_id = make_tg_product(app)
     item_id = add_tg_stock_item(app, product_id)
     link_id, _ = new_link(admin, product_id)
+    with app.app_context():
+        db.session.execute(db.update(DeliveryLink).where(DeliveryLink.id == link_id).values(status="claimed"))
+        db.session.commit()
 
     with patch("app.services.telegram.run_handoff_flow", return_value=False), \
          app.test_request_context():
@@ -309,7 +317,10 @@ def test_handoff_timeout(app, admin):
 
     with app.app_context():
         link = db.session.get(DeliveryLink, link_id)
-        assert link.status != "delivered"
+        assert link.status == "claimed"
+        item = db.session.get(StockItem, item_id)
+        assert item.status == "reserved" and item.payload_enc != ""
+        assert json.loads(crypto.decrypt(item.payload_enc))["session_string"] == SESSION_STRING
         r = app.extensions["hub_redis"]
         status = r.get(f"tg:status:{link_id}")
         assert status == b"timeout"
@@ -1108,3 +1119,284 @@ def test_a_tampered_encrypted_session_file_is_rejected(app, sessions_dir):
     with app.test_request_context(), pytest.raises(ApiError) as exc_info:
         tg_sessions.read_session_file(tg_sessions.resolve("tampered.json", app.config))
     assert exc_info.value.code == "unreadable"
+
+
+# ── Buyer page for a claimed Telegram account (code relay / session file) ────
+
+HTML = {"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
+
+
+def set_setting(app, key: str, value) -> None:
+    from app.models import AppSetting
+
+    with app.app_context():
+        row = db.session.get(AppSetting, key)
+        if row is None:
+            db.session.add(AppSetting(key=key, value=value))
+        else:
+            row.value = value
+        db.session.commit()
+
+
+def claimed_tg(app, admin) -> tuple[int, int, str, object]:
+    """A Telegram product with one account, one link, claimed by a buyer: (link, item, token, buyer)."""
+    product_id = make_tg_product(app)
+    item_id = add_tg_stock_item(app, product_id)
+    link_id, token = new_link(admin, product_id)
+    b = buyer_client(app)
+    assert b.post(f"/d/{token}/claim").status_code == 303
+    return link_id, item_id, token, b
+
+
+def handoff_jobs(app) -> list[Job]:
+    with app.app_context():
+        jobs = db.session.scalars(db.select(Job).where(Job.type == "tg_handoff").order_by(Job.id)).all()
+        for job in jobs:
+            db.session.expunge(job)
+        return list(jobs)
+
+
+def test_claimed_link_shows_the_telegram_page_without_the_session(app, admin, rendered):
+    link_id, _, token, b = claimed_tg(app, admin)
+    html = b.get(f"/d/{token}").get_data(as_text=True)
+    assert rendered[-1] == "public/telegram.html"
+    assert PHONE in html and "2fa-pass" in html
+    assert SESSION_STRING not in html
+    # The phone is shown as text inside the secret field, never in a data-* attribute.
+    assert not re.search(r'data-[\w-]+="[^"]*' + re.escape(PHONE[1:]), html)
+    assert f'data-tg-poll="/d/{token}/status"' in html and 'data-tg-status="waiting"' in html
+    assert f'action="/d/{token}/start-handoff"' in html and f'action="/d/{token}/session"' in html
+    # Polling the page does not use up views.
+    b.get(f"/d/{token}")
+    with app.app_context():
+        assert db.session.get(DeliveryLink, link_id).views == 0
+
+
+def test_telegram_page_needs_the_claim_cookie(app, admin, rendered):
+    _, _, token, _ = claimed_tg(app, admin)
+    html = buyer_client(app).get(f"/d/{token}").get_data(as_text=True)
+    assert rendered[-1] == "public/claimed.html"
+    assert PHONE not in html
+
+
+def test_start_handoff_twice_queues_one_job(app, admin, monkeypatch):
+    from app.jobs import core
+
+    monkeypatch.setattr(core, "push", lambda job, delay_s=None: None)  # keep the job queued
+    link_id, _, token, b = claimed_tg(app, admin)
+    first = b.post(f"/d/{token}/start-handoff")
+    second = b.post(f"/d/{token}/start-handoff")
+    assert first.status_code == second.status_code == 200
+    assert first.get_json()["job_id"] == second.get_json()["job_id"]
+    assert first.get_json()["status"] == "listening"
+    [job] = handoff_jobs(app)
+    assert job.idempotency_key == f"tg_handoff:{link_id}:1"
+    with app.app_context():
+        assert db.session.get(DeliveryLink, link_id).tg_job_id == str(job.id)
+        started = db.session.scalars(db.select(AuditEvent).where(AuditEvent.action == "link.handoff_started")).all()
+        assert len(started) == 1
+    # The no-JS form post comes back to the page.
+    resp = b.post(f"/d/{token}/start-handoff", headers=HTML)
+    assert resp.status_code == 303 and resp.headers["Location"].endswith(f"/d/{token}")
+    assert len(handoff_jobs(app)) == 1
+
+
+def test_start_handoff_needs_the_claim_cookie(app, admin):
+    _, _, token, _ = claimed_tg(app, admin)
+    assert buyer_client(app).post(f"/d/{token}/start-handoff").status_code == 401
+    assert handoff_jobs(app) == []
+
+
+def test_handoff_timeout_lets_the_buyer_try_again(app, admin, rendered):
+    link_id, item_id, token, b = claimed_tg(app, admin)
+    with patch("app.services.telegram.run_handoff_flow", return_value=False):
+        assert b.post(f"/d/{token}/start-handoff").status_code == 200  # synchronous queue: runs now
+    with app.app_context():
+        item = db.session.get(StockItem, item_id)
+        assert item.status == "reserved" and item.payload_enc
+        assert db.session.get(DeliveryLink, link_id).status == "claimed"
+    html = b.get(f"/d/{token}").get_data(as_text=True)
+    assert 'data-tg-status="timeout"' in html and f'action="/d/{token}/start-handoff"' in html
+    with patch("app.services.telegram.run_handoff_flow", return_value=False):
+        b.post(f"/d/{token}/start-handoff")
+    keys = [j.idempotency_key for j in handoff_jobs(app)]
+    assert keys == [f"tg_handoff:{link_id}:1", f"tg_handoff:{link_id}:2"]
+
+
+def test_handoff_success_purges_the_session_and_shows_delivered(app, admin, rendered):
+    link_id, item_id, token, b = claimed_tg(app, admin)
+    seen: dict = {}
+
+    def _flow(session_string, cfg, on_code, **windows):
+        seen.update(windows, session=session_string)
+        on_code("24680")
+        return True
+
+    with patch("app.services.telegram.run_handoff_flow", side_effect=_flow):
+        b.post(f"/d/{token}/start-handoff")
+    assert seen["session"] == SESSION_STRING
+    with app.app_context():
+        item = db.session.get(StockItem, item_id)
+        assert item.status == "delivered" and item.payload_enc == ""
+        link = db.session.get(DeliveryLink, link_id)
+        assert link.status == "delivered" and link.delivered_at is not None
+    html = b.get(f"/d/{token}").get_data(as_text=True)
+    assert rendered[-1] == "public/telegram.html"
+    assert 'data-tg-status="delivered"' in html
+    assert PHONE not in html and SESSION_STRING not in html
+    assert f'action="/d/{token}/start-handoff"' not in html and f'action="/d/{token}/session"' not in html
+    assert b.post(f"/d/{token}/start-handoff").status_code == 409
+
+
+def test_handoff_timeout_setting_sets_the_relay_window(app, admin):
+    set_setting(app, "telegram.handoff_timeout_min", 4)
+    _, _, token, b = claimed_tg(app, admin)
+    seen: dict = {}
+
+    def _flow(session_string, cfg, on_code, **windows):
+        seen.update(windows)
+        return False
+
+    with patch("app.services.telegram.run_handoff_flow", side_effect=_flow):
+        b.post(f"/d/{token}/start-handoff")
+    assert seen["code_wait_s"] + seen["auth_poll_s"] == 240
+    assert seen["code_wait_s"] <= 300
+
+
+def test_status_endpoint_shows_the_relayed_code(app, admin):
+    link_id, _, token, b = claimed_tg(app, admin)
+    r = app.extensions["hub_redis"]
+    r.setex(f"tg:status:{link_id}", 600, "code_shown")
+    r.setex(f"tg:code:{link_id}", 600, "13579")
+    body = b.get(f"/d/{token}/status").get_json()
+    assert body == {"status": "code_shown", "code": "13579", "delivered": False}
+    html = b.get(f"/d/{token}").get_data(as_text=True)
+    assert "13579" in html and 'data-tg-status="code_shown"' in html
+
+
+def test_session_download_drops_the_owner_api_credentials(app, admin):
+    link_id, _, token, b = claimed_tg(app, admin)
+    fake = {"phone": PHONE, "session": SESSION_STRING, "username": "u", "first_name": "F", "user_id": 1,
+            "api_id": 1234567, "api_hash": "owner-api-hash"}
+    with patch("app.services.telegram.prepare_session_for_download", return_value=fake):
+        resp = b.post(f"/d/{token}/session")
+    assert resp.status_code == 200
+    body = json.loads(resp.get_data(as_text=True))
+    assert "api_hash" not in body and "api_id" not in body and body["session"] == SESSION_STRING
+    # Only once: the link is delivered now.
+    with patch("app.services.telegram.prepare_session_for_download", return_value=fake):
+        again = b.post(f"/d/{token}/session")
+        assert again.status_code == 409
+        assert b.post(f"/d/{token}/session", headers=HTML).status_code == 303
+
+
+def test_session_download_is_refused_while_the_relay_runs(app, admin, monkeypatch):
+    from app.jobs import core
+
+    monkeypatch.setattr(core, "push", lambda job, delay_s=None: None)
+    _, item_id, token, b = claimed_tg(app, admin)
+    b.post(f"/d/{token}/start-handoff")
+    with patch("app.services.telegram.prepare_session_for_download") as prepare:
+        assert b.post(f"/d/{token}/session").status_code == 409
+        prepare.assert_not_called()
+    with app.app_context():
+        assert db.session.get(StockItem, item_id).payload_enc
+
+
+def test_session_download_failure_keeps_the_account(app, admin):
+    link_id, item_id, token, b = claimed_tg(app, admin)
+    with patch("app.services.telegram.prepare_session_for_download", side_effect=RuntimeError("x")):
+        assert b.post(f"/d/{token}/session").status_code == 503
+    with app.app_context():
+        assert db.session.get(StockItem, item_id).payload_enc
+        assert db.session.get(DeliveryLink, link_id).status == "claimed"
+
+
+def test_support_contact_setting_is_shown_to_buyers(app, admin):
+    set_setting(app, "public.support_contact", "@shop_support")
+    _, _, token, b = claimed_tg(app, admin)
+    assert "@shop_support" in b.get(f"/d/{token}").get_data(as_text=True)
+
+
+# ── Session backup files for existing items ─────────────────────────────────
+
+def test_session_backup_for_an_existing_item(app, admin, sessions_dir):
+    product_id = make_tg_product(app)
+    item_id = add_tg_stock_item(app, product_id)
+    set_setting(app, "sessions.backup_files", False)  # ignored: this is an explicit operator action
+    resp = admin.post(f"/stock/{item_id}/session-backup")
+    assert resp.status_code == 302 and resp.headers["Location"].endswith(f"/stock/{item_id}")
+    [path] = _backup_files(sessions_dir)
+    content = path.read_text()
+    assert SESSION_STRING not in content and PHONE not in content
+    with app.app_context():
+        item = db.session.get(StockItem, item_id)
+        assert item.meta["session_file"] == path.name
+        [event] = db.session.scalars(db.select(AuditEvent)
+                                     .where(AuditEvent.action == "stock.session_backup_written")).all()
+        assert event.details == {"ok": True} and event.target_id == str(item_id)
+    # A second backup is refused; the API says why.
+    again = admin.post(f"/api/v1/stock/{item_id}/session-backup")
+    assert again.status_code == 409 and again.get_json()["error"]["code"] == "backup_not_possible"
+    assert admin.post(f"/stock/{item_id}/session-backup").status_code == 302
+    assert len(_backup_files(sessions_dir)) == 1
+
+
+def test_session_backup_is_refused_for_a_purged_item_and_needs_permission(app, admin, viewer, sessions_dir):
+    product_id = make_tg_product(app)
+    item_id = add_tg_stock_item(app, product_id)
+    assert viewer.post(f"/api/v1/stock/{item_id}/session-backup").status_code == 403
+    with app.app_context():
+        db.session.execute(db.update(StockItem).where(StockItem.id == item_id).values(payload_enc=""))
+        db.session.commit()
+    resp = admin.post(f"/api/v1/stock/{item_id}/session-backup")
+    assert resp.status_code == 409
+    assert _backup_files(sessions_dir) == []
+
+
+def test_session_backup_api_reports_an_unwritable_folder(app, admin, tmp_path):
+    product_id = make_tg_product(app)
+    item_id = add_tg_stock_item(app, product_id)
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    before = app.config["SESSIONS_DIR"]
+    app.config["SESSIONS_DIR"] = str(blocker / "sessions")
+    try:
+        resp = admin.post(f"/api/v1/stock/{item_id}/session-backup")
+    finally:
+        app.config["SESSIONS_DIR"] = before
+    assert resp.status_code == 503 and resp.get_json()["error"]["code"] == "backup_failed"
+    assert SESSION_STRING not in resp.get_data(as_text=True)
+
+
+def _import_pasted(app, product_id: int, label: str) -> None:
+    from app.jobs.core import create_job
+    from app.jobs.handlers import tg_import_session
+    from app.services import tg_sessions
+
+    with patch("app.services.telegram.validate_session", return_value=True), app.test_request_context():
+        job, _ = create_job("tg_import_session", {})
+        db.session.commit()
+        tg_sessions.stash_import(app.extensions["hub_redis"], job.id,
+                                 {"session_string": SESSION_STRING, "password_2fa": ""})
+        tg_import_session({"product_id": product_id, "phone": PHONE, "label": label, "created_by": None}, job)
+
+
+def test_import_of_a_pasted_session_writes_a_backup_file(app, sessions_dir):
+    product_id = make_tg_product(app)
+    _import_pasted(app, product_id, "pasted")
+    [path] = _backup_files(sessions_dir)
+    assert SESSION_STRING not in path.read_text()
+    with app.app_context():
+        item = db.session.scalar(db.select(StockItem).where(StockItem.label == "pasted"))
+        assert item.meta["session_file"] == path.name
+
+
+def test_backup_files_setting_off_skips_the_automatic_backup(app, sessions_dir):
+    set_setting(app, "sessions.backup_files", False)
+    product_id = make_tg_product(app)
+    _import_pasted(app, product_id, "pasted-no-backup")
+    assert _backup_files(sessions_dir) == []
+    with app.app_context():
+        item = db.session.scalar(db.select(StockItem).where(StockItem.label == "pasted-no-backup"))
+        assert "session_file" not in (item.meta or {})

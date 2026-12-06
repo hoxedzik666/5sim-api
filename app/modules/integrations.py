@@ -14,6 +14,7 @@ from app.models import Integration, Job, Monitor, Product, ProductAction, Projec
 from app.modules import api, options, ui
 
 TELEGRAM_BASE = "https://api.telegram.org"
+DIAGNOSTIC_JOB_TYPES = ("integration.test", "integration.send_test", "bot.sync")
 
 
 def secret_json(ref: SecretRef | None) -> dict:
@@ -111,7 +112,7 @@ def _before_delete(obj: Integration) -> None:
 
 def _detail(i: Integration) -> dict:
     return {
-        "jobs": db.session.scalars(db.select(Job).where(Job.type.in_(["integration.test", "bot.sync"]),
+        "jobs": db.session.scalars(db.select(Job).where(Job.type.in_(DIAGNOSTIC_JOB_TYPES),
                                                         Job.params["integration_id"].astext == str(i.id))
                                    .order_by(Job.id.desc()).limit(10)).all(),
         "monitors": db.session.scalars(db.select(Monitor).where(Monitor.integration_id == i.id)).all(),
@@ -176,6 +177,55 @@ def integration_test_api(obj_id: int):
     return jsonify(job_json(job)), 202
 
 
+SEND_TEST_SCHEMA = {"chat_id": F("str", max_len=64, default=""), "path": F("path", default="")}
+
+
+def _queue_send_test(integration: Integration, payload: dict) -> Job:
+    """Queue `integration.send_test`: a real Telegram message, or a signed `test.ping` webhook."""
+    data = validate({k: payload.get(k) for k in SEND_TEST_SCHEMA if payload.get(k) is not None}, SEND_TEST_SCHEMA)
+    params: dict = {"integration_id": integration.id}
+    if integration.provider == "telegram_bot":
+        chat_id = data.get("chat_id") or str((integration.attributes or {}).get("default_chat_id") or "").strip()
+        if not chat_id:
+            raise ApiError("validation_error", "Validation failed", 422, fields={"chat_id": "required"})
+        params["chat_id"] = chat_id
+    elif integration.provider == "generic_rest":
+        params["path"] = data.get("path") or ""
+    else:
+        raise ApiError("not_supported", "This integration cannot send a test message", 409)
+    job, _ = enqueue("integration.send_test", params, owner_id=current_user.id)
+    audit.record("integration.send_test.requested", "integration", integration.id, {"job_id": job.id})
+    db.session.commit()
+    return job
+
+
+@ui.route("/integrations/<int:obj_id>/send-test", methods=["POST"])
+@require("integrations.test")
+def integration_send_test_page(obj_id: int):
+    integration = get_or_404(integrations_spec, obj_id)
+    try:
+        job = _queue_send_test(integration, request.form.to_dict())
+    except ApiError as exc:
+        if exc.status not in (409, 422):
+            raise
+        db.session.rollback()
+        if exc.status == 409:
+            flash(f"flash.{exc.code}", "error")
+        else:
+            flash("flash.send_test_chat_required" if "chat_id" in exc.fields else "flash.validation_failed", "error")
+        return redirect(url_for("ui.integrations_detail", obj_id=obj_id))
+    flash("flash.job_queued", "success")
+    return redirect(url_for("ui.job_detail", job_id=job.id))
+
+
+@api.route("/integrations/<int:obj_id>/send-test", methods=["POST"])
+@require("integrations.test")
+def integration_send_test_api(obj_id: int):
+    body = request.get_json(silent=True)
+    job = _queue_send_test(get_or_404(integrations_spec, obj_id), body if isinstance(body, dict) else {})
+    return jsonify(job_json(job)), 202
+
+
 def _rotate(integration: Integration, payload: dict) -> None:
     data = validate(payload, {"secret": F("str", required=True, max_len=4000)})
     _store_secret(integration, data["secret"])
@@ -237,7 +287,6 @@ def bots_api():
 # ── One configuration surface: /settings/integrations ────────────────────────
 # Composition only. Providers, connections, actions, tools and diagnostics all keep their own
 # routes and CRUD specs; this page gathers them so the operator has one place to look.
-DIAGNOSTIC_JOB_TYPES = ("integration.test", "bot.sync")
 
 #: Environment-backed settings. A masked key is reported as set / not set only: its value is a
 #: credential or a server path and never reaches the browser.

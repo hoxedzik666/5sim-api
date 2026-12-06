@@ -1,0 +1,93 @@
+{#- Buyer page of a claimed Telegram account (ADR-011).
+    Works without JavaScript: "Get code" and "Download session file" are plain POST forms that
+    come back here, and "Refresh" reloads the page. app.js may enhance it through the data-tg-*
+    hooks (poll `data-tg-poll`, toggle the [data-tg-state] blocks, fill [data-tg-code]).
+    Never in this page: the session string; never in a data-* attribute: the phone number. -#}
+{% extends "public/_layout.html" %}
+{% import "_macros.html" as m %}
+{% set title = product.buyer_title or product.name %}
+{% set st = tg.status %}
+{% set relay_running = st in ("listening", "code_shown") %}
+{% set can_start = not tg.delivered and not tg.purged and not relay_running %}
+{% block title %}{{ title }}{% endblock %}
+{% block card_class %} public-card-wide{% endblock %}
+{% block content %}
+<p class="public-kicker">{{ t("public.tg.kicker") }}</p>
+<h1>{{ title }}</h1>
+
+{% if product.buyer_instructions %}
+<div class="public-copy preserve-lines">{{ product.buyer_instructions }}</div>
+{% endif %}
+
+<section class="public-section" aria-labelledby="tg-status-heading"
+         data-tg-poll="{{ url_for('public.status', token=token) }}" data-tg-status="{{ st }}">
+  <h2 id="tg-status-heading">{{ t("public.tg.status_title") }}</h2>
+  <div role="status" aria-live="polite">
+    <p class="inline-hint is-info" data-tg-state="waiting"{% if st != "waiting" %} hidden{% endif %}>{{ t("public.tg.state.waiting") }}</p>
+    <p class="inline-hint is-info" data-tg-state="listening"{% if st != "listening" %} hidden{% endif %}>{{ t("public.tg.state.listening") }}</p>
+    <div class="inline-hint is-success" data-tg-state="code_shown"{% if st != "code_shown" %} hidden{% endif %}>
+      <div class="hint-body">
+        <p>{{ t("public.tg.state.code_shown") }}</p>
+        <p class="public-result">
+          <span class="visually-hidden">{{ t("public.tg.code_label") }}: </span>
+          <output class="public-result-text" id="tg-code" data-tg-code>{{ tg.code or "" }}</output>
+        </p>
+      </div>
+      {{ m.copy_button("#tg-code", "btn btn-sm") }}
+    </div>
+    <p class="inline-hint is-success" data-tg-state="delivered"{% if st != "delivered" %} hidden{% endif %}>{{ t("public.tg.state.delivered") }}</p>
+    <p class="inline-hint is-warn" data-tg-state="timeout"{% if st != "timeout" %} hidden{% endif %}>{{ t("public.tg.state.timeout") }}</p>
+  </div>
+</section>
+
+{% if tg.purged and not tg.delivered %}
+<p class="inline-hint is-warn" role="status">{{ t("public.tg.purged") }}</p>
+{% endif %}
+
+{% if not tg.delivered and not tg.purged %}
+<section class="public-section" aria-labelledby="tg-account-heading">
+  <h2 id="tg-account-heading">{{ t("public.tg.account_title") }}</h2>
+  {{ m.secret_field("tg-phone", t("public.tg.phone"), tg.phone) }}
+  {% if tg.password_2fa %}
+  {{ m.secret_field("tg-2fa", t("public.tg.password_2fa"), tg.password_2fa, help=t("public.tg.password_2fa_help")) }}
+  {% endif %}
+</section>
+
+<section class="public-section" aria-labelledby="tg-steps-heading">
+  <h2 id="tg-steps-heading">{{ t("public.tg.steps_title") }}</h2>
+  <ol class="console-log">
+    <li class="log-line{% if st in ('waiting', 'timeout') %} is-step{% endif %}"><span class="log-ts" aria-hidden="true">1</span><span class="log-msg">{{ t("public.tg.step_start") }}</span></li>
+    <li class="log-line{% if st == 'listening' %} is-step{% endif %}"><span class="log-ts" aria-hidden="true">2</span><span class="log-msg">{{ t("public.tg.step_login") }}</span></li>
+    <li class="log-line{% if st == 'code_shown' %} is-step{% endif %}"><span class="log-ts" aria-hidden="true">3</span><span class="log-msg">{{ t("public.tg.step_code") }}</span></li>
+  </ol>
+  <p class="public-note">{{ t("public.tg.timeout_note", n=timeout_min) }}</p>
+
+  <div class="public-actions">
+    {% if can_start %}
+    <form method="post" action="{{ url_for('public.start_handoff', token=token) }}" data-tg-start>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-primary btn-large" type="submit">{{ t("public.tg.get_code") if st != "timeout" else t("public.tg.get_code_again") }}</button>
+    </form>
+    {% endif %}
+    <a class="btn btn-large" href="{{ url_for('public.landing', token=token) }}" data-tg-refresh>{{ t("public.tg.refresh") }}</a>
+  </div>
+</section>
+
+{% if can_start %}
+<section class="public-section" aria-labelledby="tg-file-heading">
+  <h2 id="tg-file-heading">{{ t("public.tg.file_title") }}</h2>
+  <p class="public-note" id="tg-file-note">{{ t("public.tg.file_note") }}</p>
+  <form method="post" action="{{ url_for('public.session_download', token=token) }}" data-tg-download>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn" type="submit" aria-describedby="tg-file-note">{{ t("public.tg.download_session") }}</button>
+  </form>
+</section>
+{% endif %}
+{% endif %}
+
+{% if support_contact %}
+<p class="public-note">{{ t("public.tg.support") }} <span class="mono">{{ support_contact }}</span></p>
+{% endif %}
+
+<p class="public-meta">{{ t("public.valid_until") }} {{ fmt_dt(link.expires_at) }}</p>
+{% endblock %}

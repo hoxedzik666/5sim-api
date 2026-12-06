@@ -41,15 +41,48 @@ def _product_save(obj: Product, data: dict, is_new: bool) -> None:
         raise ApiError("validation_error", "Validation failed", 422, fields={"kind": "immutable"})
 
 
+#: Deleting a product that still has links or stock destroys stock secrets and buyer links:
+#: admin only (the narrowest existing admin-level permission), on top of `products.write`.
+PRODUCT_FORCE_DELETE_PERM = "settings.manage"
+
+
+def _delete_confirmation() -> str:
+    """The `confirm` field of the delete request (form field, JSON body or query string)."""
+    value = None
+    if request.is_json:
+        body = request.get_json(silent=True)
+        value = body.get("confirm") if isinstance(body, dict) else None
+    else:
+        value = request.form.get("confirm")
+    if value is None:
+        value = request.args.get("confirm")
+    return str(value or "").strip()
+
+
 def _product_delete(obj: Product) -> None:
-    used = db.session.scalar(db.select(db.func.count(DeliveryLink.id)).where(DeliveryLink.product_id == obj.id)) or 0
-    stock = db.session.scalar(db.select(db.func.count(StockItem.id)).where(StockItem.product_id == obj.id)) or 0
-    if used or stock:
-        raise ApiError("in_use", "Deactivate the product instead: it has stock or links", 409)
+    """Delete path of both /products/<id>/delete and DELETE /api/v1/products/<id>.
+
+    No links and no stock: a plain delete (`products.write`). Otherwise the user also needs
+    PRODUCT_FORCE_DELETE_PERM and must type the product name into `confirm`. A claimed link (a
+    buyer still receiving the item) always blocks the delete.
+    """
+    impact = delivery.product_delete_impact(obj)
+    if impact["claimed_links"]:
+        raise ApiError("product_handoff_in_progress", "A buyer is still receiving an item of this product", 409)
+    if impact["links"] or impact["stock"]:
+        if not can(PRODUCT_FORCE_DELETE_PERM):
+            raise ApiError("delete_requires_admin", "Only an admin can delete a product with links or stock", 403)
+        if _delete_confirmation() != obj.name:
+            raise ApiError("delete_confirmation_required", "Type the product name to confirm", 409,
+                           fields={"confirm": "mismatch"})
+    delivery.delete_product(obj)
 
 
 def _product_detail(p: Product) -> dict:
+    impact = delivery.product_delete_impact(p)
     return {
+        "delete_impact": {**impact, "requires_confirm": bool(impact["links"] or impact["stock"]),
+                          "can_force": can(PRODUCT_FORCE_DELETE_PERM)},
         "stock": delivery.stock_counts(p.id),
         "actions": db.session.scalars(db.select(ProductAction).where(ProductAction.product_id == p.id)
                                       .order_by(ProductAction.position, ProductAction.id)).all(),
@@ -81,7 +114,7 @@ products_spec = CrudSpec(
              Column("is_active", "bool"), Column("updated_at", "datetime")],
     filters=[Filter("kind", options.enum(options.PRODUCT_KINDS, "productkind"), True)],
     apply_filters=lambda q, a: q.where(Product.kind == a["kind"]) if a.get("kind") else q,
-    order_by=Product.name, serialize=product_json, before_save=_product_save, before_delete=_product_delete,
+    order_by=Product.name, serialize=product_json, before_save=_product_save, delete_fn=_product_delete,
     detail_template="delivery/product_detail.html", detail_context=_product_detail,
 )
 register(ui, api, products_spec)
@@ -300,6 +333,35 @@ def stock_status(item_id: int):
     db.session.commit()
     flash("flash.saved", "success")
     return redirect(url_for("ui.stock_detail", item_id=item_id))
+
+
+@ui.route("/stock/<int:item_id>/session-backup", methods=["POST"])
+@require("stock.write")
+def stock_session_backup(item_id: int):
+    """Write the encrypted backup session file for an existing Telegram item (explicit action)."""
+    try:
+        name = delivery.write_item_session_backup(_stock_or_404(item_id))
+    except ApiError as exc:
+        if exc.status != 409:
+            raise
+        db.session.rollback()
+        flash(f"flash.{exc.code}", "error")
+        return redirect(url_for("ui.stock_detail", item_id=item_id))
+    if name:
+        flash("flash.session_backup_written", "success")
+    else:
+        flash("flash.session_backup_failed", "error")
+    return redirect(url_for("ui.stock_detail", item_id=item_id))
+
+
+@api.route("/stock/<int:item_id>/session-backup", methods=["POST"])
+@require("stock.write")
+def stock_session_backup_api(item_id: int):
+    item = _stock_or_404(item_id)
+    name = delivery.write_item_session_backup(item)
+    if not name:
+        raise ApiError("backup_failed", "The backup file could not be written (check SESSIONS_DIR)", 503)
+    return jsonify(stock_json(item))
 
 
 @api.route("/stock")
@@ -522,7 +584,10 @@ def telegram_hub():
 @ui.route("/telegram/generator", methods=["GET", "POST"])
 @require("stock.write")
 def telegram_generator():
-    values: dict[str, Any] = {}
+    # Owner defaults from Settings (fivesim.default_country / fivesim.default_operator).
+    defaults = {"country": str(delivery.setting("fivesim.default_country", "") or ""),
+                "operator": str(delivery.setting("fivesim.default_operator", "any") or "any")}
+    values: dict[str, Any] = {k: v for k, v in defaults.items() if v}
     errors: dict[str, str] = {}
     if request.method == "POST":
         values = {k: request.form.get(k, "") for k in ("product_id", "country", "operator")}
@@ -557,7 +622,7 @@ def telegram_generator():
             errors = exc.fields or {"_form": exc.code}
         except Exception as exc:
             errors = {"_form": str(exc)[:200]}
-    return render_template("delivery/telegram_generator.html", values=values, errors=errors,
+    return render_template("delivery/telegram_generator.html", values=values, errors=errors, defaults=defaults,
                            products=_tg_products()), (422 if errors else 200)
 
 

@@ -25,7 +25,14 @@ def register_security(app: Flask) -> None:
     def _same_origin():
         if request.method not in _UNSAFE:
             return
-        source = request.headers.get("Origin") or request.headers.get("Referer")
+        origin = request.headers.get("Origin")
+        if origin == "null":  # opaque origin (privacy settings, no-referrer page): not evidence either way
+            origin = None
+        source = origin or request.headers.get("Referer")
+        if not source and request.headers.get("Sec-Fetch-Site") == "same-origin":
+            # Fetch Metadata is set by the browser itself and cannot be forged by a page. It covers
+            # browsers or extensions that strip Origin/Referer on same-origin form posts.
+            return
         if not source:
             if current_app.testing:
                 return

@@ -6,7 +6,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <meta name="referrer" content="no-referrer">
+  {#- same-origin, never no-referrer: a no-referrer page makes the browser send "Origin: null" on
+      its own POSTs (claim, start-handoff, session), which the same-origin check rejects with 403. -#}
+  <meta name="referrer" content="same-origin">
   <meta http-equiv="Cache-Control" content="no-store">
   <title>{% block title %}{{ t("public.delivery") }}{% endblock %} · {{ t("public.brand") }}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">

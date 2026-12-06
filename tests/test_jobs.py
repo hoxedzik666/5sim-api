@@ -89,6 +89,16 @@ def test_manual_run_validates_type_and_target(app, operator, integration, monkey
                                                "idempotency_key": "x"}).status_code == 409
 
 
+@pytest.mark.parametrize("job_type", ["tg_generator", "tg_manual_login", "tg_import_session", "tg_cleanup"])
+def test_telegram_jobs_cannot_be_started_without_their_form(app, admin, job_type):
+    # They need product/phone/session parameters that only their own pages supply; started from
+    # the generic "run job" form they failed with KeyError: 'product_id' (jobs 185/193/200).
+    assert admin.post("/api/v1/jobs", json={"type": job_type}).status_code == 403
+    page = admin.client.get("/jobs/").get_data(as_text=True)
+    run_form = page.split('id="run-type"')[1].split("</select>")[0]
+    assert "integration.test" in run_form and f'value="{job_type}"' not in run_form
+
+
 def test_monitor_opens_alert_after_threshold_and_resolves(app, monkeypatch):
     from app.services import outbound
 

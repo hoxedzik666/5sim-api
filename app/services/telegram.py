@@ -198,7 +198,8 @@ def prepare_session_for_download(session_string: str, phone: str, cfg: dict) -> 
 
 
 def run_handoff_flow(session_string: str, cfg: dict,
-                     on_code: Callable[[str], None]) -> bool:
+                     on_code: Callable[[str], None], *,
+                     code_wait_s: int | None = None, auth_poll_s: int | None = None) -> bool:
     """Connect the stored session, listen for a login OTP from 777000 sent by the buyer
     triggering a login from their own device, detect the new authorisation and clean up.
 
@@ -207,9 +208,14 @@ def run_handoff_flow(session_string: str, cfg: dict,
         cfg: Flask app config dict (TELEGRAM_API_ID, TELEGRAM_API_HASH).
         on_code: Callback invoked as soon as the OTP is intercepted; the caller writes
                  the code to Redis and sets tg:status = code_shown.
+        code_wait_s: How long to wait for the login code (default 300 s).
+        auth_poll_s: How long to wait, after the code, for the buyer's new authorisation
+                     (default 600 s). The caller keeps the sum inside its job timeout.
 
     Returns:
         True if a new authorisation was detected (login succeeded), False on timeout.
+        Only a success logs this session out; after a timeout the stored session stays valid,
+        so the buyer can try again.
     """
     from telethon import TelegramClient, events
     from telethon.sessions import StringSession
@@ -217,13 +223,14 @@ def run_handoff_flow(session_string: str, cfg: dict,
     from telethon.tl.functions.messages import DeleteHistoryRequest
 
     api_id, api_hash = _creds(cfg)
-    code_wait_s = 300
-    auth_poll_s = 600
+    code_wait = 300 if code_wait_s is None else max(int(code_wait_s), 1)
+    auth_poll = 600 if auth_poll_s is None else max(int(auth_poll_s), 1)
     auth_interval_s = 6
 
     async def _run() -> bool:
         client = TelegramClient(StringSession(session_string), api_id, api_hash)
         await client.connect()
+        login_detected = False
         try:
             me = await client.get_me()
             if me is None:
@@ -268,7 +275,7 @@ def run_handoff_flow(session_string: str, cfg: dict,
 
             # Wait up to code_wait_s for the code
             waited = 0
-            while waited < code_wait_s and not code_found:
+            while waited < code_wait and not code_found:
                 await asyncio.sleep(1)
                 waited += 1
 
@@ -277,10 +284,9 @@ def run_handoff_flow(session_string: str, cfg: dict,
 
             on_code(code_found[0])  # callback: writes to Redis, sets code_shown
 
-            # Poll authorizations for up to auth_poll_s to detect the buyer's new session
-            login_detected = False
+            # Poll authorizations for up to auth_poll seconds to detect the buyer's new session
             polls = 0
-            while polls * auth_interval_s < auth_poll_s:
+            while polls * auth_interval_s < auth_poll:
                 await asyncio.sleep(auth_interval_s)
                 polls += 1
                 try:
@@ -292,11 +298,13 @@ def run_handoff_flow(session_string: str, cfg: dict,
                     pass
 
         finally:
-            # Clean up: delete 777000 history (best-effort), log out this session
+            # Clean up: delete the 777000 history (best effort). Log this session out only after
+            # a successful handoff; on a timeout it must stay valid for the buyer's next attempt.
             with contextlib.suppress(Exception):
                 await client(DeleteHistoryRequest(peer=777000, max_id=0))
-            with contextlib.suppress(Exception):
-                await client.log_out()
+            if login_detected:
+                with contextlib.suppress(Exception):
+                    await client.log_out()
             await client.disconnect()
 
         return login_detected

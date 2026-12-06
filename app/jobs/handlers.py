@@ -94,6 +94,53 @@ def integration_test(params: dict[str, Any], job: Job) -> dict[str, Any]:
     return result.as_dict()
 
 
+TEST_MESSAGE = "Delivery Hub: test message {stamp}"
+
+
+@handler("integration.send_test", timeout=60, max_attempts=1, manual=False, permission="integrations.test")
+def integration_send_test(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    """Send one real test message: a Telegram bot message, or a signed `test.ping` webhook.
+
+    The result carries {ok, status_code, message}; never the token, the secret or the URL.
+    """
+    import requests
+
+    integration = db.session.get(Integration, int(params["integration_id"]))
+    if integration is None:
+        raise PermanentJobError("integration_not_found")
+    secret = outbound.integration_secret(integration)
+    if not secret:
+        raise PermanentJobError("missing_secret: add the token or signing secret to this integration")
+    stamp = now().isoformat(timespec="seconds")
+    if integration.provider == "telegram_bot":
+        chat_id = str(params.get("chat_id") or (integration.attributes or {}).get("default_chat_id") or "").strip()
+        if not chat_id:
+            raise PermanentJobError("chat_id_required")
+        sent = outbound.telegram_call(secret, "sendMessage",
+                                      {"chat_id": chat_id, "text": TEST_MESSAGE.format(stamp=stamp)})
+        ok, status_code, message = sent.ok, sent.status_code, sent.message
+    elif integration.provider == "generic_rest":
+        if not integration.base_url:
+            raise PermanentJobError("invalid_integration: a webhook needs a URL")
+        url = integration.base_url.rstrip("/") + str(params.get("path") or "")
+        body = json.dumps({"event": "test.ping", "integration_id": integration.id, "sent_at": stamp}).encode()
+        try:
+            resp = outbound.post_webhook(url, body, secret, delivery_id=f"test:{job.id}")
+        except outbound.BlockedDestination as exc:
+            raise PermanentJobError(str(exc)) from None
+        except requests.RequestException as exc:
+            ok, status_code, message = False, None, type(exc).__name__
+        else:
+            ok, status_code = 200 <= resp.status_code < 300, resp.status_code
+            message = f"HTTP {resp.status_code}"
+    else:
+        raise PermanentJobError("not_supported")
+    _record_call_usage(integration)
+    audit.record("integration.test_sent", "integration", integration.id, {"ok": ok}, actor_label="system")
+    db.session.commit()
+    return {"ok": ok, "status_code": status_code, "message": message[:300]}
+
+
 @handler("bot.sync", timeout=60, max_attempts=2, manual=True, permission="bots.write")
 def bot_sync(params: dict[str, Any], job: Job) -> dict[str, Any]:
     integration = db.session.get(Integration, int(params["integration_id"]))
@@ -386,7 +433,7 @@ def stock_purge(params: dict[str, Any], job: Job) -> dict[str, Any]:
 # ── Telegram account delivery (ADR-011) ─────────────────────────────────────
 
 @handler("tg_generator", queue="telegram", timeout=1200, max_attempts=1,
-         manual=True, permission="stock.write")
+         manual=False, permission="stock.write")
 def tg_generator(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
     """Log in to a freshly bought 5SIM number. 5SIM plays the operator: its SMS carries the code."""
     import time
@@ -462,7 +509,7 @@ def tg_generator(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
 
 
 @handler("tg_manual_login", queue="telegram", timeout=1800, max_attempts=1,
-         manual=True, permission="stock.write")
+         manual=False, permission="stock.write")
 def tg_manual_login(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
     """Interactive login: this job requests the code itself and waits for the operator to type it.
 
@@ -523,7 +570,7 @@ def tg_manual_login(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
 
 
 @handler("tg_import_session", queue="telegram", timeout=60, max_attempts=1,
-         manual=True, permission="stock.write")
+         manual=False, permission="stock.write")
 def tg_import_session(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
     """Add an account from a session file (`session_path`) or a pasted session string.
 
@@ -565,64 +612,90 @@ def tg_import_session(params: dict[str, Any], job: Job) -> dict[str, Any] | None
     if not tgsvc.validate_session(session_string, current_app.config):
         raise PermanentJobError("invalid_session")
 
-    delivery.add_tg_stock(product, label, phone, session_string, password_2fa, created_by)
+    item = delivery.add_tg_stock(product, label, phone, session_string, password_2fa, created_by)
     db.session.commit()
+    if not session_path:
+        # A pasted string exists nowhere else: write the encrypted backup file (setting-controlled,
+        # best effort). An imported file already is the backup.
+        delivery.store_session_backup(item, phone, session_string)
     return {"phone": phone[-4:]}
 
 
 @handler("tg_handoff", queue="telegram", timeout=960, max_attempts=1,
          manual=False, permission="links.write")
 def tg_handoff(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
+    """Code relay: relay Telegram's login code to the buyer's page while they log in on their device.
+
+    Success (a new authorisation appeared): the stored session is purged and the link and the item
+    become `delivered`. Timeout: nothing changes in the database — the item stays reserved with its
+    session, so the buyer can press "Get code" again (a new job, see `public.start_handoff`).
+    """
     from app.common import crypto
-    from app.extensions import db, get_redis
-    from app.models import DeliveryLink, StockItem
+    from app.extensions import get_redis
+    from app.models import StockItem
+    from app.services import delivery
     from app.services import telegram as tgsvc
 
-    link_id = params["link_id"]
-    item_id = params["item_id"]
+    link_id = int(params["link_id"])
+    item_id = int(params["item_id"])
 
-    r = get_redis()
-
+    link = db.session.get(DeliveryLink, link_id)
+    if link is None or link.status not in delivery.HANDOFF_LINK_STATUSES:
+        raise PermanentJobError("link_not_claimed")
     item = db.session.get(StockItem, item_id)
-    if not item or not item.payload_enc:
+    if item is None or not item.payload_enc or link.stock_item_id != item.id:
         raise PermanentJobError(f"stock item {item_id} not found or purged")
 
-    payload = json.loads(crypto.decrypt(item.payload_enc))
-    session_string = payload["session_string"]  # only in memory, never logged
+    # The whole attempt (code wait + login confirmation) stays well inside the 960 s job timeout.
+    window_s = delivery.handoff_timeout_min() * 60          # 180..900 s
+    code_wait_s = min(300, window_s // 2)
+    auth_poll_s = window_s - code_wait_s
+    status_key, code_key = f"tg:status:{link_id}", f"tg:code:{link_id}"
+    status_ttl = window_s + 300
 
-    r.setex(f"tg:status:{link_id}", 960, "listening")
+    payload = json.loads(crypto.decrypt(item.payload_enc))
+    session_string = str(payload["session_string"])  # only in memory, never logged
+    del payload
+    db.session.commit()  # no transaction stays open during the long wait
+
+    r = get_redis()
+    r.setex(status_key, status_ttl, "listening")
 
     def _on_code(code: str) -> None:
-        r.setex(f"tg:code:{link_id}", 600, code)
-        r.setex(f"tg:status:{link_id}", 960, "code_shown")
+        r.setex(code_key, auth_poll_s + 60, code)
+        r.setex(status_key, status_ttl, "code_shown")
 
-    # run_handoff_flow: listens for 777000 messages, detects new auth, cleans up
-    login_detected = tgsvc.run_handoff_flow(session_string, current_app.config, on_code=_on_code)
+    try:
+        login_detected = tgsvc.run_handoff_flow(session_string, current_app.config, on_code=_on_code,
+                                                code_wait_s=code_wait_s, auth_poll_s=auth_poll_s)
+    finally:
+        del session_string
+    r.delete(code_key)
 
-    del session_string  # clear from local scope
+    if not login_detected:
+        r.setex(status_key, 3600, "timeout")
+        audit.record("link.handoff_timeout", "delivery_link", link_id, {"job_id": job.id}, actor_label="system")
+        db.session.commit()
+        return {"delivered": False}
 
-    # Purge the session from the DB regardless of outcome
+    current = now()
     db.session.execute(
-        db.update(StockItem).where(StockItem.id == item_id).values(payload_enc="", status="delivered")
-        .execution_options(synchronize_session=False)
-    )
-
-    if login_detected:
-        r.setex(f"tg:status:{link_id}", 60, "delivered")
-        db.session.execute(
-            db.update(DeliveryLink)
-            .where(DeliveryLink.id == link_id, DeliveryLink.status.in_(["claimed", "handoff"]))
-            .values(status="delivered")
-        )
-    else:
-        r.setex(f"tg:status:{link_id}", 60, "timeout")
-
+        db.update(StockItem).where(StockItem.id == item_id)
+        .values(payload_enc="", status="delivered", delivered_at=current, purge_after=current)
+        .execution_options(synchronize_session=False))
+    db.session.execute(
+        db.update(DeliveryLink)
+        .where(DeliveryLink.id == link_id, DeliveryLink.status.in_(delivery.HANDOFF_LINK_STATUSES))
+        .values(status="delivered", delivered_at=current).execution_options(synchronize_session=False))
+    audit.record("link.delivered", "delivery_link", link_id, {"product_id": link.product_id, "via": "code_relay"},
+                 actor_label="system")
     db.session.commit()
-    return {"delivered": login_detected}
+    r.setex(status_key, 3600, "delivered")
+    return {"delivered": True}
 
 
 @handler("tg_cleanup", queue="telegram", timeout=60, max_attempts=2,
-         manual=True, permission="stock.write")
+         manual=False, permission="stock.write")
 def tg_cleanup(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
     from app.common import crypto
     from app.extensions import db

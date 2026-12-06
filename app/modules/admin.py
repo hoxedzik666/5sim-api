@@ -38,6 +38,15 @@ SETTINGS_SCHEMA = {
     "retention.jobs_days": F("int", min_value=1, max_value=3650, default=90),
     "retention.delivered_secret_days": F("int", min_value=1, max_value=365, default=14),
     "ui.default_currency": F("currency", default="USD"),
+    # Telegram accounts (ADR-011). Each key is read where it takes effect:
+    # sessions.backup_files → services.delivery.store_session_backup
+    # telegram.handoff_timeout_min → jobs.handlers.tg_handoff (buyer's code-relay window)
+    # fivesim.default_* → the 5SIM generator form; public.support_contact → buyer pages /d/*
+    "sessions.backup_files": F("bool", default=True),
+    "telegram.handoff_timeout_min": F("int", min_value=3, max_value=15, default=10),
+    "fivesim.default_country": F("str", max_len=40, default=""),
+    "fivesim.default_operator": F("str", max_len=40, default="any"),
+    "public.support_contact": F("str", max_len=200, default=""),
 }
 
 
@@ -306,22 +315,58 @@ def _backups() -> list[dict]:
     return files[:50]
 
 
+def settings_form_payload(form) -> dict:
+    """Current settings overlaid with the keys this form actually posted.
+
+    The settings page may split keys across several forms, so a key that is not in the post keeps
+    its stored value (it is not reset to the default). A checkbox is posted together with a hidden
+    `<input type="hidden" name="<key>" value="0">` placed before it: unticked → only "0" arrives,
+    ticked → "0" and "1" (the last value wins). A form with no field for a key leaves it alone.
+    """
+    payload = dict(get_settings())
+    for key in SETTINGS_SCHEMA:
+        posted = form.getlist(key)
+        if posted:
+            payload[key] = posted[-1]
+    return payload
+
+
+def platform_status() -> list[dict]:
+    """Readiness of the Telegram-account features: booleans only, never a value or a server path."""
+    from app.services import tg_sessions
+
+    cfg = current_app.config
+    try:
+        sessions_ok = os.access(tg_sessions.sessions_dir(cfg), os.W_OK)
+    except Exception:
+        sessions_ok = False
+    return [
+        {"key": "sessions_dir_writable", "ok": bool(sessions_ok)},
+        {"key": "encryption_key_set", "ok": bool(cfg.get("APP_ENCRYPTION_KEY"))},
+        {"key": "fivesim_key_set", "ok": bool(cfg.get("FIVESIM_API_KEY"))},
+        {"key": "telegram_api_set", "ok": bool(cfg.get("TELEGRAM_API_ID") and cfg.get("TELEGRAM_API_HASH"))},
+        {"key": "public_base_url_set", "ok": bool(cfg.get("PUBLIC_BASE_URL"))},
+    ]
+
+
 @ui.route("/settings/", methods=["GET", "POST"])
 @require("settings.manage")
 def settings_page():
     errors = {}
     values = get_settings()
     if request.method == "POST":
+        payload = settings_form_payload(request.form)
         try:
-            save_settings(request.form)
+            save_settings(payload)
             flash("flash.saved", "success")
             return redirect(url_for("ui.settings_page"))
         except ApiError as exc:
-            errors, values = exc.fields, request.form.to_dict()
+            db.session.rollback()
+            errors, values = exc.fields, payload
     jobs_recent = db.session.scalars(db.select(jobs.Job).where(jobs.Job.type == "backup.create")
                                      .order_by(jobs.Job.id.desc()).limit(5)).all()
     return render_template("admin/settings.html", values=values, errors=errors, backups=_backups(),
-                           backup_jobs=jobs_recent), (422 if errors else 200)
+                           backup_jobs=jobs_recent, platform=platform_status()), (422 if errors else 200)
 
 
 @ui.route("/settings/backup", methods=["POST"])
