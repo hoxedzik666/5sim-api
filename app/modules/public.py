@@ -264,7 +264,7 @@ def session_download(token: str):
     won = db.session.execute(db.update(DeliveryLink)
                              .where(DeliveryLink.id == link.id, DeliveryLink.status == "claimed")
                              .values(status="delivered", delivered_at=current)
-                             .execution_options(synchronize_session=False)).rowcount
+                             .execution_options(synchronize_session=False)).rowcount  # type: ignore[attr-defined]
     if not won:
         db.session.rollback()
         if _wants_html():
