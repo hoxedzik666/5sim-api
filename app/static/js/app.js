@@ -555,11 +555,13 @@
       var first = null;
       form.querySelectorAll("input, select, textarea").forEach(function (el) {
         if (skip(el)) return;
-        if (validate(el) && !first) first = el;
+        if (validate(el)) {
+          openAdvanced(el);   // never leave a failing field inside a collapsed block
+          if (!first) first = el;
+        }
       });
       if (first) {
         event.preventDefault();
-        openAdvanced(first);
         first.focus();
       }
     });
