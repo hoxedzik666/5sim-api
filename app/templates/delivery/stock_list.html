@@ -8,22 +8,27 @@
   {% endif %}
 {% endcall %}
 
+{% set current_status = status or "all" %}
+<nav class="status-tabs" aria-label="{{ t('field.status') }}">
+  {% for value in statuses %}
+  {% set is_on = current_status == value %}
+  <a class="status-tab{% if is_on %} is-active{% endif %}"
+     href="{{ url_for('ui.stock_list', status=(None if value == 'all' else value), product_id=args.get('product_id')) }}"
+     {% if is_on %}aria-current="page"{% endif %}>
+    <span>{% if value == "all" %}{{ t("filter.all") }}{% else %}{{ t("stock.status." ~ value) }}{% endif %}</span>
+    <span class="count">{{ counts.get(value, 0) }}</span>
+  </a>
+  {% endfor %}
+</nav>
+
 <form method="get" class="filters" role="search" aria-label="{{ t('list.filters') }}">
+  {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
   <div class="field">
     <label for="product_id">{{ t("field.product") }}</label>
     <select class="input" id="product_id" name="product_id" data-autosubmit>
       <option value="">{{ t("filter.all") }}</option>
       {% for value, label in products %}
       <option value="{{ value }}"{% if args.get('product_id') == value | string %} selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-  </div>
-  <div class="field">
-    <label for="status">{{ t("field.status") }}</label>
-    <select class="input" id="status" name="status" data-autosubmit>
-      <option value="">{{ t("filter.all") }}</option>
-      {% for value in ["available", "reserved", "delivered", "disabled", "failed"] %}
-      <option value="{{ value }}"{% if args.get('status') == value %} selected{% endif %}>{{ t("stock.status." ~ value) }}</option>
       {% endfor %}
     </select>
   </div>

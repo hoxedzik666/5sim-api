@@ -448,8 +448,10 @@ def tg_generator(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
         raise
 
     try:
-        delivery.add_tg_stock(product, f"5sim-{order_id}", phone, session_string, "", created_by)
+        item = delivery.add_tg_stock(product, f"5sim-{order_id}", phone, session_string, "", created_by)
         db.session.commit()
+        # Encrypted backup file next to the account; never fatal (the account is already stored).
+        delivery.store_session_backup(item, phone, session_string)
         client.finish_order(order_id)
     except Exception:
         client.cancel_order(order_id)
@@ -509,11 +511,13 @@ def tg_manual_login(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
         r.delete(state.input_key(job.id))
 
     try:
-        delivery.add_tg_stock(product, f"manual-{tail}", phone, session_string, password, created_by)
+        item = delivery.add_tg_stock(product, f"manual-{tail}", phone, session_string, password, created_by)
         db.session.commit()
     except Exception:
         state.set_stage(r, job.id, "failed", error="save_failed")
         raise
+    # Encrypted backup file next to the account; never fatal (the account is already stored).
+    delivery.store_session_backup(item, phone, session_string)
     state.set_stage(r, job.id, "done")
     return {"phone": tail}  # masked
 

@@ -241,13 +241,18 @@
       tgLogEl.textContent = "";
       entries.forEach(function (entry) {
         var li = document.createElement("li");
+        li.className = "log-line is-" + (entry.level || "info");
         var stamp = document.createElement("span");
-        stamp.className = "mono";
-        stamp.textContent = entry.ts + " ";
+        stamp.className = "log-ts";
+        stamp.textContent = entry.ts;
+        var msg = document.createElement("span");
+        msg.className = "log-msg";
+        msg.textContent = tgLabel(entry.msg);
         li.appendChild(stamp);
-        li.appendChild(document.createTextNode(tgLabel(entry.msg)));
+        li.appendChild(msg);
         tgLogEl.appendChild(li);
       });
+      tgLogEl.scrollTop = tgLogEl.scrollHeight;
     };
 
     var tgRender = function (data) {

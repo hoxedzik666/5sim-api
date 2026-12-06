@@ -32,12 +32,12 @@
     <form class="form" method="post" action="{{ url_for('api.job_input_api', job_id=job.id) }}"
           data-tg-form="code" data-no-disable hidden>
       {{ m.csrf() }}
+      <p class="inline-hint is-info" id="h-tg-code"><i class="bi bi-chat-dots" aria-hidden="true"></i> {{ t("help.telegram.input_code") }}</p>
       <div class="field">
         <label for="f-tg-code">{{ t("telegram.code_label") }}</label>
         <input class="input" id="f-tg-code" name="value" type="text" inputmode="numeric" maxlength="8"
                autocomplete="one-time-code" autocapitalize="off" spellcheck="false"
                aria-describedby="h-tg-code">
-        <div class="help" id="h-tg-code">{{ t("help.telegram.input_code") }}</div>
       </div>
       <div class="form-actions">
         <button class="btn btn-primary" type="submit" hidden data-requires-js>{{ t("telegram.send_input") }}</button>
@@ -47,11 +47,11 @@
     <form class="form" method="post" action="{{ url_for('api.job_input_api', job_id=job.id) }}"
           data-tg-form="password" data-no-disable hidden>
       {{ m.csrf() }}
+      <p class="inline-hint is-warn" id="h-tg-password"><i class="bi bi-shield-lock" aria-hidden="true"></i> {{ t("help.telegram.input_2fa") }}</p>
       <div class="field">
         <label for="f-tg-password">{{ t("telegram.2fa_label") }}</label>
         <input class="input" id="f-tg-password" name="value" type="password" maxlength="512"
                autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="h-tg-password">
-        <div class="help" id="h-tg-password">{{ t("help.telegram.input_2fa") }}</div>
       </div>
       <div class="form-actions">
         <button class="btn btn-primary" type="submit" hidden data-requires-js>{{ t("telegram.send_input") }}</button>
@@ -72,9 +72,9 @@
 <section class="panel stack">
   <div class="panel-head"><h2>{{ t("telegram.log_title") }}</h2></div>
   <div class="panel-body">
-    <ol class="list-plain" data-tg-log>
+    <ol class="console-log" data-tg-log>
       {% for entry in state.log %}
-      <li><span class="mono">{{ entry.ts }}</span> {{ t_or("telegram.event." ~ entry.msg, entry.msg) }}</li>
+      <li class="log-line is-{{ entry.level or 'info' }}"><span class="log-ts">{{ entry.ts }}</span><span class="log-msg">{{ t_or("telegram.event." ~ entry.msg, entry.msg) }}</span></li>
       {% endfor %}
     </ol>
   </div>

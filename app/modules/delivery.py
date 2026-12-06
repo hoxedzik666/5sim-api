@@ -1,7 +1,8 @@
 """Delivery Hub panel (ADR-009): products, product actions, stock and delivery links.
 
 Stock payloads never appear in lists, API responses, exports or audit details; an admin can reveal
-one item at a time (`stock.reveal`, audited). A link URL is shown once, right after it is created.
+one item at a time (`stock.reveal`, audited). A link URL is shown right after the link is created and
+can be re-displayed later by an admin without rotating the token (`links.reveal`, also audited).
 """
 from __future__ import annotations
 
@@ -160,12 +161,37 @@ def stock_json(s: StockItem) -> dict:
             "purged": s.status == "delivered" and not s.payload_enc, "created_at": iso(s.created_at)}
 
 
+def stock_detail_json(s: StockItem) -> dict:
+    """One item for the warehouse detail view.
+
+    Metadata only: no session string, no 2FA password, no PGP material and never more than the
+    last 4 digits of a phone number.
+    """
+    return {**stock_json(s),
+            "phone_masked": delivery.masked_phone(s),
+            "source": str((s.meta or {}).get("source") or ""),
+            "secret_present": bool(s.payload_enc),
+            "session_file": delivery.session_backup_name(s),
+            "has_session_file": bool(delivery.session_backup_name(s)),
+            "available_for_link": s.status == "available" and bool(s.payload_enc),
+            "history": [{"id": e.id, "created_at": iso(e.created_at), "actor": e.actor_label,
+                         "action": e.action, "details": e.details or {}}
+                        for e in delivery.stock_history(s.id)]}
+
+
+def _stock_status(args: dict[str, str]) -> str:
+    """The requested status filter: one of STOCK_STATUSES, or "all" (also the default)."""
+    value = args.get("status", "") or "all"
+    return value if value in options.STOCK_STATUSES else "all"
+
+
 def _stock_query(args: dict[str, str]):
     q = db.select(StockItem).order_by(StockItem.id.desc())
     if args.get("product_id", "").isdigit():
         q = q.where(StockItem.product_id == int(args["product_id"]))
-    if args.get("status") in options.STOCK_STATUSES:
-        q = q.where(StockItem.status == args["status"])
+    status = _stock_status(args)
+    if status != "all":
+        q = q.where(StockItem.status == status)
     return q
 
 
@@ -195,8 +221,11 @@ def _stock_or_404(item_id: int) -> StockItem:
 def stock_list():
     args = {k: v for k, v in request.args.items() if v}
     items, total, page = _page(_stock_query(args))
+    product_id = int(args["product_id"]) if args.get("product_id", "").isdigit() else None
     return render_template("delivery/stock_list.html", items=items, total=total, page=page, page_size=PAGE_SIZE,
-                           args=args, products=options.products("secret_bundle")())
+                           args=args, products=options.products("secret_bundle")(),
+                           status=_stock_status(args), statuses=("all", *options.STOCK_STATUSES),
+                           counts=delivery.stock_status_counts(product_id))
 
 
 @ui.route("/stock/new", methods=["GET", "POST"])
@@ -245,21 +274,23 @@ def stock_import():
     return redirect(url_for("ui.stock_list", product_id=product.id))
 
 
+def _stock_detail_page(item: StockItem, revealed: dict[str, str] | None = None):
+    link = db.session.get(DeliveryLink, item.reserved_link_id) if item.reserved_link_id else None
+    return render_template("delivery/stock_detail.html", item=item, link=link, revealed=revealed,
+                           info=stock_detail_json(item), history=delivery.stock_history(item.id))
+
+
 @ui.route("/stock/<int:item_id>")
 @require("view")
 def stock_detail(item_id: int):
-    item = _stock_or_404(item_id)
-    link = db.session.get(DeliveryLink, item.reserved_link_id) if item.reserved_link_id else None
-    return render_template("delivery/stock_detail.html", item=item, link=link, revealed=None)
+    return _stock_detail_page(_stock_or_404(item_id))
 
 
 @ui.route("/stock/<int:item_id>/reveal", methods=["POST"])
 @require("stock.reveal")
 def stock_reveal(item_id: int):
     item = _stock_or_404(item_id)
-    revealed = delivery.reveal_stock(item)
-    link = db.session.get(DeliveryLink, item.reserved_link_id) if item.reserved_link_id else None
-    return render_template("delivery/stock_detail.html", item=item, link=link, revealed=revealed)
+    return _stock_detail_page(item, delivery.reveal_stock(item))
 
 
 @ui.route("/stock/<int:item_id>/status", methods=["POST"])
@@ -293,7 +324,7 @@ def stock_create_api():
 @api.route("/stock/<int:item_id>")
 @require("view")
 def stock_get_api(item_id: int):
-    return jsonify(stock_json(_stock_or_404(item_id)))
+    return jsonify(stock_detail_json(_stock_or_404(item_id)))
 
 
 @api.route("/stock/<int:item_id>/status", methods=["POST"])
@@ -315,9 +346,13 @@ LINK_SCHEMA = {
 
 
 def link_json(link: DeliveryLink) -> dict:
-    """Never includes the token (only its hash is stored) or delivered content."""
+    """Never includes the token or delivered content.
+
+    `token_recoverable` only says whether the audited reveal endpoint can still show the URL.
+    """
     return {"id": link.id, "product_id": link.product_id, "stock_item_id": link.stock_item_id, "note": link.note,
-            "status": link.status, "expires_at": iso(link.expires_at), "max_views": link.max_views,
+            "status": link.status, "token_recoverable": bool(link.token_enc),
+            "expires_at": iso(link.expires_at), "max_views": link.max_views,
             "views": link.views, "claimed_at": iso(link.claimed_at), "delivered_at": iso(link.delivered_at),
             "actions": delivery.action_progress(link), "created_at": iso(link.created_at)}
 
@@ -366,7 +401,8 @@ def links_new():
         values = {k: request.form.get(k, "") for k in LINK_SCHEMA}
         try:
             link, token = _new_link({k: v for k, v in values.items() if v != ""})
-            # The URL exists only in this response: it is never stored and cannot be shown again.
+            # The raw token is only in this response; an admin can re-display the URL later
+            # from the link page (`links.reveal`, audited).
             resp = Response(render_template("delivery/link_created.html", link=link, url=delivery.public_url(token)))
             return resp
         except ApiError as exc:
@@ -378,13 +414,25 @@ def links_new():
                            products=options.products()()), (422 if errors else 200)
 
 
+def _link_detail_page(link: DeliveryLink, revealed_url: str | None = None):
+    jobs = db.session.scalars(db.select(Job).where(Job.idempotency_key.like(f"delivery:{link.id}:action:%"))
+                              .order_by(Job.id)).all()
+    return render_template("delivery/link_detail.html", link=link, jobs=jobs,
+                           progress=delivery.action_progress(link), revealed_url=revealed_url)
+
+
 @ui.route("/links/<int:link_id>")
 @require("view")
 def link_detail(link_id: int):
+    return _link_detail_page(_link_or_404(link_id))
+
+
+@ui.route("/links/<int:link_id>/reveal", methods=["POST"])
+@require("links.reveal")
+def link_reveal(link_id: int):
+    """Show the buyer URL of an existing link again (audited). The token is not rotated."""
     link = _link_or_404(link_id)
-    jobs = db.session.scalars(db.select(Job).where(Job.idempotency_key.like(f"delivery:{link.id}:action:%"))
-                              .order_by(Job.id)).all()
-    return render_template("delivery/link_detail.html", link=link, jobs=jobs, progress=delivery.action_progress(link))
+    return _link_detail_page(link, delivery.reveal_link_token(link))
 
 
 @ui.route("/links/<int:link_id>/revoke", methods=["POST"])
@@ -423,6 +471,16 @@ def links_create_api():
 @require("view")
 def link_get_api(link_id: int):
     return jsonify(link_json(_link_or_404(link_id)))
+
+
+@api.route("/links/<int:link_id>/reveal", methods=["POST"])
+@require("links.reveal")
+def link_reveal_api(link_id: int):
+    link = _link_or_404(link_id)
+    url = delivery.reveal_link_token(link)
+    response = jsonify({**link_json(link), "url": url})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @api.route("/links/<int:link_id>/revoke", methods=["POST"])

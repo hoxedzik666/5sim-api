@@ -1004,3 +1004,107 @@ def test_sessions_scan_returns_filenames_only(app, admin, sessions_dir, tmp_path
     first = next(item for item in body["items"] if item["filename"] == "a-account.json")
     assert first["phone"] == "+15550001111" and first["saved_at"] == "2026-12-01T10:00:00"
     assert next(item for item in body["items"] if item["filename"] == "broken.json")["readable"] is False
+
+
+# ── 20. Encrypted backup session files ───────────────────────────────────────
+
+def _backup_files(directory) -> list:
+    return sorted(p for p in directory.iterdir() if p.name.startswith("tg-"))
+
+
+def test_manual_login_writes_an_encrypted_backup_session_file(app, tg_creds, sessions_dir):
+    from app.services import tg_sessions
+
+    product_id = make_tg_product(app)
+    result, _, _ = _run_manual_login(app, product_id, inputs=[("code", "12345")])
+    assert isinstance(result, dict), result
+
+    [path] = _backup_files(sessions_dir)
+    raw = path.read_text(encoding="utf-8")
+    # The payload is Fernet-encrypted: no session string, no phone number, no 2FA data in the file.
+    assert SESSION_STRING not in raw and PHONE not in raw and PHONE[-4:] not in json.loads(raw)["enc"]
+    assert json.loads(raw)["v"] == 1
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+    with app.app_context():
+        item = db.session.scalar(db.select(StockItem).where(StockItem.label == f"manual-{PHONE[-4:]}"))
+        assert item.meta["session_file"] == path.name       # the filename only, never a path
+        assert "/" not in item.meta["session_file"]
+        assert item.meta["phone_tail"] == PHONE[-4:]
+
+    with app.test_request_context():   # the file reads back through the normal import path
+        data = tg_sessions.read_session_file(tg_sessions.resolve(path.name, app.config))
+    assert data == {"phone": PHONE, "session": SESSION_STRING, "saved_at": data["saved_at"]}
+    assert data["saved_at"]
+
+
+def test_generator_writes_an_encrypted_backup_session_file(app, tg_creds, sessions_dir):
+    product_id = make_tg_product(app)
+    mock_client = MagicMock()
+    mock_client.check_order.return_value = {"status": "RECEIVED", "sms": [{"text": "Your code: 12345"}]}
+
+    with patch("app.services.fivesim.FiveSimClient", return_value=mock_client), \
+         patch("app.services.telegram.run_login_flow", side_effect=_fake_login_flow), \
+         patch("time.sleep"), app.test_request_context():
+        from app.jobs.core import create_job
+        from app.jobs.handlers import tg_generator
+
+        job, _ = create_job("tg_generator", {})
+        db.session.commit()
+        tg_generator({"product_id": product_id, "order_id": 42, "phone": PHONE, "created_by": None}, job)
+
+    [path] = _backup_files(sessions_dir)
+    assert SESSION_STRING not in path.read_text(encoding="utf-8")
+    with app.app_context():
+        item = db.session.scalar(db.select(StockItem).where(StockItem.label == "5sim-42"))
+        assert item.meta["session_file"] == path.name
+
+
+def test_account_is_kept_when_the_backup_file_cannot_be_written(app, tg_creds, tmp_path, caplog):
+    """A read-only or missing sessions folder must not lose the account (it is already encrypted in the row)."""
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory", encoding="utf-8")   # makedirs on this path fails
+    before = app.config["SESSIONS_DIR"]
+    app.config["SESSIONS_DIR"] = str(blocked / "sessions")
+    try:
+        product_id = make_tg_product(app)
+        with caplog.at_level("WARNING"):
+            result, job_id, _ = _run_manual_login(app, product_id, inputs=[("code", "12345")])
+    finally:
+        app.config["SESSIONS_DIR"] = before
+
+    assert isinstance(result, dict), result
+    assert login_state(app, job_id)["stage"] == "done"
+    with app.app_context():
+        item = db.session.scalar(db.select(StockItem).where(StockItem.label == f"manual-{PHONE[-4:]}"))
+        assert item is not None and item.status == "available"
+        assert "session_file" not in item.meta
+        assert json.loads(crypto.decrypt(item.payload_enc))["session_string"] == SESSION_STRING
+    assert any("backup session file was not written" in r.message for r in caplog.records)
+    assert SESSION_STRING not in caplog.text
+
+
+def test_import_reads_both_the_encrypted_and_the_legacy_file_format(app, sessions_dir):
+    from app.services import tg_sessions
+
+    write_session_file(sessions_dir, "legacy.json")            # old plaintext format
+    with app.test_request_context():
+        new_name = tg_sessions.write_session_file(app.config, "+15550009999", "1BQAN_NEW_FORMAT")
+        legacy = tg_sessions.read_session_file(tg_sessions.resolve("legacy.json", app.config))
+        current = tg_sessions.read_session_file(tg_sessions.resolve(new_name, app.config))
+        listed = {item["filename"]: item for item in tg_sessions.list_files(app.config)}
+
+    assert legacy["session"] == SESSION_STRING and legacy["phone"] == PHONE
+    assert current["session"] == "1BQAN_NEW_FORMAT" and current["phone"] == "+15550009999"
+    assert listed[new_name]["readable"] is True and listed[new_name]["phone"] == "+15550009999"
+    assert listed["legacy.json"]["readable"] is True
+
+
+def test_a_tampered_encrypted_session_file_is_rejected(app, sessions_dir):
+    from app.common.errors import ApiError
+    from app.services import tg_sessions
+
+    (sessions_dir / "tampered.json").write_text(json.dumps({"v": 1, "enc": "not-a-fernet-token"}), encoding="utf-8")
+    with app.test_request_context(), pytest.raises(ApiError) as exc_info:
+        tg_sessions.read_session_file(tg_sessions.resolve("tampered.json", app.config))
+    assert exc_info.value.code == "unreadable"

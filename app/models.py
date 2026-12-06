@@ -376,6 +376,9 @@ class DeliveryLink(TimestampMixin, Model):
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="RESTRICT"))
     stock_item_id: Mapped[int | None] = mapped_column(ForeignKey("stock_items.id", ondelete="SET NULL"))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    # Fernet(raw token), so an admin can re-display the buyer URL (audited). Empty for links
+    # created before migration 0006 and cleared once the token is useless (revoked / expired / purged).
+    token_enc: Mapped[str] = mapped_column(Text, default="", server_default="")
     claim_hash: Mapped[str] = mapped_column(String(64), default="")
     note: Mapped[str] = mapped_column(String(300), default="")
     status: Mapped[str] = mapped_column(String(15), default="active")

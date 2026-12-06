@@ -19,8 +19,21 @@
       <dd><a href="{{ url_for('ui.products_detail', obj_id=item.product_id) }}">{{ item.product.name }}</a></dd>
       <dt>{{ t("field.label") }}</dt>
       <dd>{{ item.label }}</dd>
+      <dt>{{ t("field.id") }}</dt>
+      <dd>#{{ item.id }}</dd>
+      {#- Only the last 4 digits of a phone number are ever rendered. -#}
+      {% if info.phone_masked %}
+      <dt>{{ t("telegram.phone_label") }}</dt>
+      <dd class="mono">{{ info.phone_masked }}</dd>
+      {% endif %}
+      <dt>{{ t("field.source") }}</dt>
+      <dd>{% if info.source %}{{ t_or("stock.source." ~ info.source, info.source) }}{% else %}<span class="subtle">—</span>{% endif %}</dd>
       <dt>{{ t("stock.secret_data") }}</dt>
       <dd>{{ t("stock.stored") if item.payload_enc else t("stock.purged") }}</dd>
+      <dt>{{ t("stock.session_file") }}</dt>
+      <dd>{% if info.session_file %}<span class="mono">{{ info.session_file }}</span>{% else %}<span class="subtle">—</span>{% endif %}</dd>
+      <dt>{{ t("stock.available_for_link") }}</dt>
+      <dd>{{ badge("true" if info.available_for_link else "false", "bool") }}</dd>
       <dt>{{ t("field.created_at") }}</dt>
       <dd>{{ fmt_dt(item.created_at) }}</dd>
       {% if item.delivered_at %}
@@ -80,6 +93,37 @@
   </div>
 </section>
 {% endif %}
+
+{#- Operation history: read straight from the audit log (no second table). Newest first. -#}
+<section class="panel" aria-labelledby="history-heading">
+  <div class="panel-head"><h2 id="history-heading">{{ t("stock.history") }}</h2></div>
+  {% if history %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th scope="col">{{ t("field.created_at") }}</th>
+          <th scope="col">{{ t("field.action") }}</th>
+          <th scope="col">{{ t("field.actor") }}</th>
+          <th scope="col">{{ t("field.details") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for event in history %}
+        <tr>
+          <td>{{ fmt_dt(event.created_at, True) }}</td>
+          <td class="mono">{{ event.action }}</td>
+          <td>{{ event.actor_label }}</td>
+          <td>{% if event.details %}<code>{{ event.details | tojson }}</code>{% else %}<span class="subtle">—</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="panel-body">{{ m.empty(t("empty.filtered")) }}</div>
+  {% endif %}
+</section>
 
 {% if can("stock.write") and item.status in ("available", "disabled") %}
 <section class="panel">

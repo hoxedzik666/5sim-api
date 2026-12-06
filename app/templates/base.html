@@ -19,57 +19,84 @@
 {% block body %}
 <a class="skip-link" href="#main">{{ t("a11y.skip") }}</a>
 {% set alerts_open = open_alerts() if open_alerts is defined else 0 %}
-{% macro nav_items() %}
-  {% for group, items in NAV %}
+{#- An item lights its tab up when the current route is that endpoint or starts with one of its
+    registered prefixes (detail / new / edit routes keep their parent tab active). -#}
+{% macro item_active(item) %}{{ "1" if request.endpoint == item[0] or (request.endpoint and item[3] and request.endpoint.startswith(item[3])) else "" }}{% endmacro %}
+{#- Find the active group's second-level items (only groups with more than one item get a sub-nav). -#}
+{% set subnav = namespace(items=[]) %}
+{% for group, icon, items in NAV %}
+  {% set visible = items | selectattr(2, "in", permissions_for(current_user)) | list %}
+  {% if visible %}
+    {% set g = namespace(active=false) %}
+    {% for it in visible %}{% if item_active(it) %}{% set g.active = true %}{% endif %}{% endfor %}
+    {% if g.active and visible | length > 1 %}{% set subnav.items = visible %}{% endif %}
+  {% endif %}
+{% endfor %}
+{% macro tabs(as_menu=false) %}
+  {% for group, icon, items in NAV %}
     {% set visible = items | selectattr(2, "in", permissions_for(current_user)) | list %}
     {% if visible %}
-    <div class="nav-group">
-      <div class="nav-label">{{ t(group) }}</div>
-      <ul class="nav-list">
-        {% for endpoint, label, perm in visible %}
-        {% set active = request.endpoint == endpoint or (request.endpoint and endpoint.endswith("_list") and request.endpoint.startswith(endpoint[:-4])) %}
-        <li><a class="nav-link" href="{{ url_for(endpoint) }}"{% if active %} aria-current="page"{% endif %}>
-          <span><i class="bi {{ NAV_ICONS.get(endpoint, NAV_ICON_DEFAULT) }}" aria-hidden="true"></i> {{ t(label) }}</span>
-          {% if endpoint == "ui.alerts_list" and alerts_open %}<span class="nav-count" aria-label="{{ t('nav.open_alerts', n=alerts_open) }}">{{ alerts_open }}</span>{% endif %}
-        </a></li>
+      {% set g = namespace(active=false) %}
+      {% for it in visible %}{% if item_active(it) %}{% set g.active = true %}{% endif %}{% endfor %}
+      {% if as_menu %}
+      <div class="menu-group">
+        <span class="menu-group-label"><i class="bi {{ icon }}" aria-hidden="true"></i> {{ t(group) }}</span>
+        {% for it in visible %}
+        <a class="menu-link{% if item_active(it) %} is-active{% endif %}" href="{{ url_for(it[0]) }}"{% if item_active(it) %} aria-current="page"{% endif %}>{{ t(it[1]) }}</a>
         {% endfor %}
-      </ul>
-    </div>
+      </div>
+      {% else %}
+      <a class="app-tab{% if g.active %} is-active{% endif %}" href="{{ url_for(visible[0][0]) }}"{% if g.active %} aria-current="page"{% endif %}>
+        <i class="bi {{ icon }}" aria-hidden="true"></i> {{ t(group) }}
+      </a>
+      {% endif %}
     {% endif %}
   {% endfor %}
 {% endmacro %}
 <div class="shell">
-  <nav class="sidebar" aria-label="{{ t('nav.main') }}">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">5S</span><span class="brand-name">{{ t("app.name") }}</span></div>
-    {{ nav_items() }}
-  </nav>
-  <div class="main">
-    <details class="mobile-nav">
-      <summary>{{ t("nav.menu") }}</summary>
-      <nav class="sidebar-inner" aria-label="{{ t('nav.main') }}">{{ nav_items() }}</nav>
-    </details>
-    <header class="topbar">
-      <nav aria-label="{{ t('nav.preferences') }}" class="page-actions">
-        <a class="btn btn-ghost btn-sm" href="{{ url_for('auth.set_lang', code='en' if lang() == 'pl' else 'pl') }}" lang="{{ 'en' if lang() == 'pl' else 'pl' }}"><i class="bi bi-translate" aria-hidden="true"></i> {{ "English" if lang() == "pl" else "Polski" }}</a>
+  <header class="app-header">
+    <div class="app-header-inner">
+      <a class="brand" href="{{ url_for('ui.overview') }}">
+        <span class="brand-mark" aria-hidden="true">5S</span><span class="brand-name">5sim</span>
+      </a>
+      <nav class="app-tabs" aria-label="{{ t('nav.main') }}">{{ tabs() }}</nav>
+      <div class="app-header-right">
+        {% if alerts_open %}<a class="status-pill is-alert" href="{{ url_for('ui.jobs_list') }}" aria-label="{{ t('nav.open_alerts', n=alerts_open) }}"><span class="status-dot" aria-hidden="true"></span>{{ alerts_open }}</a>{% endif %}
+        <a class="icon-btn" href="{{ url_for('auth.set_lang', code='en' if lang() == 'pl' else 'pl') }}" lang="{{ 'en' if lang() == 'pl' else 'pl' }}" title="{{ 'English' if lang() == 'pl' else 'Polski' }}"><i class="bi bi-translate" aria-hidden="true"></i> {{ "EN" if lang() == "pl" else "PL" }}</a>
         {% set next_theme = {"dark": "light", "light": "auto", "auto": "dark"}[theme()] %}
         {% set theme_icon = {"dark": "bi-moon-stars", "light": "bi-sun", "auto": "bi-circle-half"}[theme()] %}
-        <a class="btn btn-ghost btn-sm" href="{{ url_for('auth.set_theme', mode=next_theme) }}" title="{{ t('theme.switch') }}"><i class="bi {{ theme_icon }}" aria-hidden="true"></i> {{ t("theme." ~ theme()) }}</a>
-      </nav>
-      <a class="user" href="{{ url_for('auth.account') }}"><i class="bi bi-person-circle" aria-hidden="true"></i> {{ current_user.display_name or current_user.email }}</a>
-      <form method="post" action="{{ url_for('auth.logout') }}" class="inline-form">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit" class="btn btn-sm"><i class="bi bi-box-arrow-right" aria-hidden="true"></i> {{ t("action.logout") }}</button>
-      </form>
-    </header>
-    <main id="main" class="content" tabindex="-1">
-      {% with messages = get_flashed_messages(with_categories=true) %}
-        {% for category, message in messages %}
-        <div class="flash flash-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}" data-flash>{{ t(message) }}</div>
+        <a class="icon-btn" href="{{ url_for('auth.set_theme', mode=next_theme) }}" title="{{ t('theme.switch') }}" aria-label="{{ t('theme.' ~ theme()) }}"><i class="bi {{ theme_icon }}" aria-hidden="true"></i></a>
+        <a class="icon-btn user" href="{{ url_for('auth.account') }}" title="{{ current_user.display_name or current_user.email }}"><i class="bi bi-person-circle" aria-hidden="true"></i> <span class="user-name">{{ current_user.display_name or current_user.email }}</span></a>
+        <form method="post" action="{{ url_for('auth.logout') }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="icon-btn" title="{{ t('action.logout') }}"><i class="bi bi-box-arrow-right" aria-hidden="true"></i></button>
+        </form>
+        <details class="mobile-menu">
+          <summary aria-label="{{ t('nav.menu') }}"><i class="bi bi-list" aria-hidden="true"></i></summary>
+          <nav class="mobile-menu-panel" aria-label="{{ t('nav.main') }}">{{ tabs(as_menu=true) }}</nav>
+        </details>
+      </div>
+    </div>
+    {% if subnav.items %}
+    <div class="subnav-wrap">
+      <nav class="subnav" aria-label="{{ t(subnav.items[0][1]) }}">
+        {% for it in subnav.items %}
+        <a class="subnav-link{% if item_active(it) %} is-active{% endif %}" href="{{ url_for(it[0]) }}"{% if item_active(it) %} aria-current="page"{% endif %}>
+          <i class="bi {{ NAV_ICONS.get(it[0], NAV_ICON_DEFAULT) }}" aria-hidden="true"></i> {{ t(it[1]) }}
+        </a>
         {% endfor %}
-      {% endwith %}
-      {% block content %}{% endblock %}
-    </main>
-  </div>
+      </nav>
+    </div>
+    {% endif %}
+  </header>
+  <main id="main" class="content" tabindex="-1">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+      <div class="flash flash-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}" data-flash>{{ t(message) }}</div>
+      {% endfor %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
 </div>
 {#- Shared confirm dialog for post_button(confirm=...) / data-confirm forms; filled and
     wired by app.js. Falls back to window.confirm() if Bootstrap's JS failed to load. -#}

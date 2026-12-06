@@ -1,7 +1,10 @@
 """Delivery Hub service (ADR-009): stock, one-time links, claims and buyer views.
 
 Invariants
-- Only SHA-256 hashes of link tokens and claim tokens are stored.
+- A link is looked up by the SHA-256 hash of its token; claim tokens are stored as a hash only.
+- The link token itself is also kept Fernet-encrypted (`token_enc`) so an admin can re-display the
+  buyer URL once more (`reveal_link_token`, audited). It is wiped as soon as the token is useless
+  (revoked, expired, purged), and a database dump without APP_ENCRYPTION_KEY does not expose it.
 - Nothing is consumed by GET: delivery happens in `claim()`, a compare-and-set on the link status.
 - A pool item is reserved when its link is created (FOR UPDATE SKIP LOCKED), so a link never exists
   without stock and two links never share a pool item.
@@ -14,12 +17,14 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 from datetime import timedelta
 from typing import Any
 
 from flask import current_app, request
+from sqlalchemy import or_
 
 from app.common import audit, crypto
 from app.common.errors import ApiError
@@ -27,8 +32,11 @@ from app.extensions import db, get_redis
 from app.jobs.core import create_job, now, push
 from app.models import AppSetting, DeliveryLink, Job, Product, ProductAction, StockItem
 
+log = logging.getLogger(__name__)
+
 TOKEN_BYTES = 32
 MAX_KEY_BYTES = 64 * 1024
+HISTORY_LIMIT = 50
 MAX_RESULT_CHARS = 2000
 _PGP_BLOCK = re.compile(r"-----BEGIN PGP (PUBLIC|PRIVATE) KEY BLOCK-----.+-----END PGP \1 KEY BLOCK-----", re.S)
 RELEASABLE = ("active",)
@@ -93,12 +101,14 @@ def add_tg_stock(product: Product, label: str, phone: str,
     if not label:
         label = f"tg-{phone[-4:]}" if phone else "tg-import"
     payload = {"phone": phone, "session_string": session_string, "password_2fa": password_2fa}
+    # Only the last 4 digits go to `meta`: enough for the panel to identify the account without
+    # decrypting the payload, and never the whole number.
     item = StockItem(
         product_id=product.id,
         label=label,
         status="available",
         payload_enc=crypto.encrypt(json.dumps(payload)),
-        meta={"source": "telegram"},
+        meta={"source": "telegram", "phone_tail": phone_tail(phone)},
         created_by=created_by,
     )
     db.session.add(item)
@@ -140,12 +150,73 @@ def reveal_stock(item: StockItem) -> dict[str, str]:
     return json.loads(crypto.decrypt(item.payload_enc))
 
 
+def phone_tail(phone: str) -> str:
+    """The last 4 digits of a phone number. Nothing else of the number is ever stored or shown."""
+    digits = re.sub(r"\D", "", phone or "")
+    return digits[-4:]
+
+
+def masked_phone(item: StockItem) -> str:
+    """`••••1234` for a Telegram account, or an empty string when the tail is unknown.
+
+    Read from `meta` only: the full number stays inside the encrypted payload.
+    """
+    tail = str((item.meta or {}).get("phone_tail") or "")
+    return f"••••{tail}" if tail else ""
+
+
+def session_backup_name(item: StockItem) -> str:
+    """Filename (never a path) of the encrypted backup session file, or an empty string."""
+    return str((item.meta or {}).get("session_file") or "")
+
+
+def store_session_backup(item: StockItem, phone: str, session_string: str) -> str | None:
+    """Write an encrypted backup session file and record its *filename* in `item.meta`.
+
+    Best effort: the account is already saved in `payload_enc`, so a read-only mount or a full
+    disk must not lose it. Failures are logged by exception type only — never with the session.
+    """
+    from app.services import tg_sessions
+
+    try:
+        filename = tg_sessions.write_session_file(current_app.config, phone, session_string)
+        item.meta = {**(item.meta or {}), "session_file": filename}
+        db.session.commit()
+    except Exception as exc:  # read-only mount, no space, missing key: keep the account
+        db.session.rollback()
+        log.warning("backup session file was not written for stock item %s: %s", item.id, type(exc).__name__)
+        return None
+    return filename
+
+
+def stock_history(item_id: int, limit: int = HISTORY_LIMIT) -> list[Any]:
+    """Audit events for one stock item, newest first. The audit log is the only history store."""
+    from app.models import AuditEvent
+
+    return list(db.session.scalars(
+        db.select(AuditEvent)
+        .where(AuditEvent.target_type == "stock_item", AuditEvent.target_id == str(item_id))
+        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+        .limit(limit)))
+
+
 def stock_counts(product_id: int) -> dict[str, int]:
     rows = db.session.execute(db.select(StockItem.status, db.func.count(StockItem.id))
                               .where(StockItem.product_id == product_id).group_by(StockItem.status)).all()
     counts = dict.fromkeys(("available", "reserved", "delivered", "disabled", "failed"), 0)
     counts.update({status: int(n) for status, n in rows})
     return counts
+
+
+def stock_status_counts(product_id: int | None = None) -> dict[str, int]:
+    """Items per status (plus `all`) for the warehouse status filter."""
+    query = db.select(StockItem.status, db.func.count(StockItem.id))
+    if product_id is not None:
+        query = query.where(StockItem.product_id == product_id)
+    rows = db.session.execute(query.group_by(StockItem.status)).all()
+    counts = dict.fromkeys(("available", "reserved", "delivered", "disabled", "failed"), 0)
+    counts.update({status: int(n) for status, n in rows})
+    return {"all": sum(counts.values()), **counts}
 
 
 # ── Links ────────────────────────────────────────────────────────────────────
@@ -159,7 +230,8 @@ def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | 
     if not product.is_active:
         raise ApiError("product_inactive", "This product is not active", 409)
     token = secrets.token_urlsafe(TOKEN_BYTES)
-    link = DeliveryLink(product_id=product.id, token_hash=hash_token(token), note=(note or "")[:300],
+    link = DeliveryLink(product_id=product.id, token_hash=hash_token(token), token_enc=crypto.encrypt(token),
+                        note=(note or "")[:300],
                         status="active", expires_at=now() + timedelta(hours=ttl_h or product.default_ttl_h),
                         max_views=max_views or product.default_max_views, created_by=_user_id())
     item = None
@@ -180,6 +252,19 @@ def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | 
                                                             "max_views": link.max_views})
     db.session.commit()
     return link, token
+
+
+def reveal_link_token(link: DeliveryLink) -> str:
+    """Admin-only, audited re-display of one link's buyer URL (no new token is minted).
+
+    Raises 410 for a link created before migration 0006 and for one whose token was wiped
+    (revoked, expired, purged): there is nothing to show, so mint a new link instead.
+    """
+    if not link.token_enc:
+        raise ApiError("token_not_stored", "The address of this link cannot be shown again", 410)
+    audit.record("link.revealed", "delivery_link", link.id)  # never record the token itself
+    db.session.commit()
+    return public_url(crypto.decrypt(link.token_enc))
 
 
 def find_link(token: str) -> DeliveryLink | None:
@@ -322,7 +407,8 @@ def action_progress(link: DeliveryLink) -> dict[str, int]:
 
 
 def revoke(link: DeliveryLink) -> None:
-    if not _transition(link.id, RELEASABLE, status="revoked"):
+    # token_enc="" : a revoked link can never be used again, so stop keeping its token at all.
+    if not _transition(link.id, RELEASABLE, status="revoked", token_enc=""):
         raise ApiError("not_revocable", "Only active links can be revoked", 409)
     _release_item(link)
     audit.record("link.revoked", "delivery_link", link.id)
@@ -347,7 +433,7 @@ def expire_due() -> int:
                                                              DeliveryLink.expires_at <= now())
                                .with_for_update(skip_locked=True)).all()
     for link in links:
-        if _transition(link.id, RELEASABLE, status="expired"):
+        if _transition(link.id, RELEASABLE, status="expired", token_enc=""):
             _release_item(link)
             audit.record("link.expired", "delivery_link", link.id, actor_label="system")
     db.session.commit()
@@ -361,9 +447,11 @@ def purge_delivered() -> dict[str, int]:
     items = db.session.execute(db.update(StockItem).where(StockItem.status == "delivered", StockItem.payload_enc != "",
                                                           StockItem.purge_after <= current)
                                .values(payload_enc="").execution_options(synchronize_session=False)).rowcount  # type: ignore[attr-defined]
-    links = db.session.execute(db.update(DeliveryLink).where(DeliveryLink.result_enc != "",
-                                                             DeliveryLink.delivered_at <= current - timedelta(days=days))
-                               .values(result_enc="").execution_options(synchronize_session=False)).rowcount  # type: ignore[attr-defined]
+    links = db.session.execute(db.update(DeliveryLink)
+                               .where(or_(DeliveryLink.result_enc != "", DeliveryLink.token_enc != ""),
+                                      DeliveryLink.delivered_at <= current - timedelta(days=days))
+                               .values(result_enc="", token_enc="")
+                               .execution_options(synchronize_session=False)).rowcount  # type: ignore[attr-defined]
     db.session.commit()
     return {"stock_items": int(items or 0), "links": int(links or 0)}
 

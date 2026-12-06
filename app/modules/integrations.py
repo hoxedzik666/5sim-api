@@ -1,4 +1,4 @@
-from flask import flash, jsonify, redirect, render_template, request, url_for
+from flask import current_app, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
 from sqlalchemy import or_
 
@@ -10,7 +10,7 @@ from app.common.validation import F, validate
 from app.extensions import db
 from app.jobs.core import enqueue, now
 from app.jobs.core import serialize as job_json
-from app.models import Integration, Job, Monitor, Project, SecretRef
+from app.models import Integration, Job, Monitor, Product, ProductAction, Project, SecretRef
 from app.modules import api, options, ui
 
 TELEGRAM_BASE = "https://api.telegram.org"
@@ -232,3 +232,50 @@ def bot_sync_page(obj_id: int):
 def bots_api():
     rows = db.session.scalars(db.select(Integration).where(Integration.provider == "telegram_bot")).all()
     return jsonify({"items": [integration_json(i) for i in rows], "total": len(rows)})
+
+
+# ── One configuration surface: /settings/integrations ────────────────────────
+# Composition only. Providers, connections, actions, tools and diagnostics all keep their own
+# routes and CRUD specs; this page gathers them so the operator has one place to look.
+DIAGNOSTIC_JOB_TYPES = ("integration.test", "bot.sync")
+
+#: Environment-backed settings. A masked key is reported as set / not set only: its value is a
+#: credential or a server path and never reaches the browser.
+CONFIG_KEYS = (
+    ("PUBLIC_BASE_URL", False),
+    ("OUTBOUND_TIMEOUT_SEC", False),
+    ("SESSIONS_DIR", True),
+    ("APP_ENCRYPTION_KEY", True),
+    ("FIVESIM_API_KEY", True),
+    ("TELEGRAM_API_ID", True),
+    ("TELEGRAM_API_HASH", True),
+)
+
+
+def integration_settings_context() -> dict:
+    """Context for the consolidated page: no new storage and no duplicated business logic."""
+    connections = db.session.scalars(db.select(Integration).order_by(Integration.name)).all()
+    actions = db.session.scalars(
+        db.select(ProductAction).order_by(ProductAction.product_id, ProductAction.position, ProductAction.id)).all()
+    counts: dict[str, int] = dict.fromkeys(options.PROVIDERS, 0)
+    for conn in connections:
+        counts[conn.provider] = counts.get(conn.provider, 0) + 1
+    config = [{"key": key, "masked": masked,
+               "set": bool(current_app.config.get(key)),
+               "value": "" if masked else str(current_app.config.get(key) or "")}
+              for key, masked in CONFIG_KEYS]
+    return {
+        "providers": [{"id": name, "count": counts.get(name, 0)} for name in options.PROVIDERS],
+        "connections": connections,
+        "actions": actions,
+        "products": db.session.scalars(db.select(Product).order_by(Product.name)).all(),
+        "config": config,
+        "diagnostics": db.session.scalars(db.select(Job).where(Job.type.in_(DIAGNOSTIC_JOB_TYPES))
+                                          .order_by(Job.id.desc()).limit(10)).all(),
+    }
+
+
+@ui.route("/settings/integrations")
+@require("integrations.write")
+def integration_settings_page():
+    return render_template("integrations/settings.html", **integration_settings_context())

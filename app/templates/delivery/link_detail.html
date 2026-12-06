@@ -6,7 +6,32 @@
   {% if link.status == "active" and can("links.write") %}
   {{ m.post_button(url_for('ui.link_revoke', link_id=link.id), t("links.revoke"), "btn btn-danger", t("links.confirm_revoke")) }}
   {% endif %}
+  {#- Re-show the buyer address of an existing link (audited, admin only). `token_recoverable`:
+      links created before migration 0006 and links whose token was wiped have no `token_enc`. -#}
+  {% if link.token_enc and can("links.reveal") and not revealed_url %}
+  {{ m.post_button(url_for('ui.link_reveal', link_id=link.id), t("links.reveal"), "btn btn-action", t("links.confirm_reveal")) }}
+  {% elif not link.token_enc and can("links.reveal") %}
+  <span class="subtle">{{ t("links.reveal_unavailable") }}</span>
+  {% endif %}
 {% endcall %}
+
+{% if revealed_url %}
+<section class="panel" aria-labelledby="revealed-url-heading">
+  <div class="panel-head"><h2 id="revealed-url-heading">{{ t("links.revealed_title") }}</h2></div>
+  <div class="panel-body stack">
+    <p class="inline-hint is-info" role="status"><i class="bi bi-info-circle" aria-hidden="true"></i> {{ t("links.revealed_warning") }}</p>
+    <div class="field">
+      <label for="revealed-url">{{ t("links.url") }}</label>
+      <div class="copy-row">
+        <input class="input mono" id="revealed-url" type="text" readonly value="{{ revealed_url }}"
+               autocomplete="off" spellcheck="false" data-select-on-focus>
+        {{ m.copy_button("#revealed-url", "btn btn-primary") }}
+      </div>
+    </div>
+    <span class="visually-hidden" id="copy-status" role="status" aria-live="polite"></span>
+  </div>
+</section>
+{% endif %}
 
 {#- Status timeline: created → claimed → delivered, or a terminal expired / revoked / failed step. -#}
 {% set ended = link.status in ("expired", "revoked", "failed") %}

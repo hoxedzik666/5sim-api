@@ -1,0 +1,182 @@
+{# Minimal, unstyled composition page: one place for integration configuration.
+   Sections: 1 API providers, 2 Connections, 3 Actions, 4 Tools, 5 Configuration, 6 Diagnostics.
+   Every control links to the route that already owns the logic — nothing is duplicated here.
+   i18n: the headings below reuse existing keys; see the backend report for the keys this page
+   should get (settings.integrations, settings.integrations.providers / .tools / .diagnostics). #}
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("settings.integrations") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("settings.integrations"), t("settings.integrations_lead")) %}
+  {% if can("integrations.write") %}
+  <a class="btn btn-primary" href="{{ url_for('ui.integrations_new') }}">{{ t("entity.integrations.new") }}</a>
+  {% endif %}
+{% endcall %}
+
+{# ── 1. API providers ──────────────────────────────────────────────────────── #}
+<section class="panel" aria-labelledby="providers-heading">
+  <div class="panel-head"><h2 id="providers-heading">{{ t("settings.integrations.providers") }}</h2></div>
+  <div class="panel-body">
+    <ul class="list">
+      {% for p in providers %}
+      <li>
+        <a href="{{ url_for('ui.integrations_list', provider=p.id) }}">{{ t("provider." ~ p.id) }}</a>
+        <span class="tag">{{ p.count }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+</section>
+
+{# ── 2. Connections ────────────────────────────────────────────────────────── #}
+<section class="panel" aria-labelledby="connections-heading">
+  <div class="panel-head">
+    <h2 id="connections-heading">{{ t("settings.integrations.connections") }}</h2>
+    <a class="btn btn-sm" href="{{ url_for('ui.integrations_list') }}">{{ t("action.view_all") }}</a>
+  </div>
+  {% if connections %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th scope="col">{{ t("field.name") }}</th>
+          <th scope="col">{{ t("field.provider") }}</th>
+          <th scope="col">{{ t("field.status") }}</th>
+          <th scope="col">{{ t("field.secret") }}</th>
+          <th scope="col">{{ t("field.last_test") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in connections %}
+        <tr>
+          <td><a href="{{ url_for('ui.integrations_detail', obj_id=c.id) }}">{{ c.name }}</a></td>
+          <td>{{ t("provider." ~ c.provider) }}</td>
+          <td>{{ badge(c.status) }}</td>
+          <td>{{ c.secret.hint if c.secret else "—" }}</td>
+          <td>{{ fmt_dt(c.last_tested_at) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="panel-body">{{ m.empty(t("entity.integrations.empty")) }}</div>
+  {% endif %}
+</section>
+
+{# ── 3. Actions ────────────────────────────────────────────────────────────── #}
+<section class="panel" aria-labelledby="actions-heading">
+  <div class="panel-head">
+    <h2 id="actions-heading">{{ t("nav.actions") }}</h2>
+    <a class="btn btn-sm" href="{{ url_for('ui.actions_list') }}">{{ t("action.view_all") }}</a>
+    {% if can("products.write") %}
+    <a class="btn btn-sm" href="{{ url_for('ui.actions_new') }}">{{ t("entity.actions.new") }}</a>
+    {% endif %}
+  </div>
+  {% if actions %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th scope="col">{{ t("field.kind") }}</th>
+          <th scope="col">{{ t("field.product") }}</th>
+          <th scope="col">{{ t("field.integration") }}</th>
+          <th scope="col">{{ t("field.position") }}</th>
+          <th scope="col">{{ t("field.enabled") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in actions %}
+        <tr>
+          <td><a href="{{ url_for('ui.actions_detail', obj_id=a.id) }}">{{ t("actionkind." ~ a.kind) }}</a></td>
+          <td>{{ a.product.name }}</td>
+          <td>{{ a.integration.name }}</td>
+          <td>{{ a.position }}</td>
+          <td>{{ badge("true" if a.enabled else "false", "bool") }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="panel-body">{{ m.empty(t("entity.actions.empty")) }}</div>
+  {% endif %}
+</section>
+
+{# ── 4. Tools ──────────────────────────────────────────────────────────────── #}
+<section class="panel" aria-labelledby="tools-heading">
+  <div class="panel-head"><h2 id="tools-heading">{{ t("settings.integrations.tools") }}</h2></div>
+  <div class="panel-body stack">
+    {% for c in connections %}
+    <div class="filters">
+      <span>{{ c.name }}</span>
+      {% if can("integrations.test") %}
+      {{ m.post_button(url_for('ui.integration_test_page', obj_id=c.id), t("action.test_connection")) }}
+      {% endif %}
+      {% if c.provider == "telegram_bot" and can("bots.write") %}
+      {{ m.post_button(url_for('ui.bot_sync_page', obj_id=c.id), t("action.sync_bot")) }}
+      {% endif %}
+      {% if can("integrations.write") %}
+      <a class="btn btn-sm" href="{{ url_for('ui.integration_rotate_page', obj_id=c.id) }}">{{ t("action.rotate_secret") }}</a>
+      {% endif %}
+    </div>
+    {% endfor %}
+    <div class="filters">
+      <a class="btn btn-sm" href="{{ url_for('ui.bots') }}">{{ t("nav.bots") }}</a>
+      {% if can("stock.write") %}
+      <a class="btn btn-sm" href="{{ url_for('ui.telegram_hub') }}">{{ t("nav.telegram") }}</a>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+{# ── 5. Configuration (environment; credential values are never shown) ─────── #}
+<section class="panel" aria-labelledby="config-heading">
+  <div class="panel-head"><h2 id="config-heading">{{ t("section.config") }}</h2></div>
+  <div class="panel-body">
+    <dl class="kv">
+      {% for row in config %}
+      <dt><code>{{ row.key }}</code></dt>
+      <dd>
+        {% if row.masked or not row.value %}{{ badge("true" if row.set else "false", "bool") }}
+        {% else %}{{ row.value }}{% endif %}
+      </dd>
+      {% endfor %}
+    </dl>
+    {% if can("settings.manage") %}
+    <a class="btn btn-sm" href="{{ url_for('ui.settings_page') }}">{{ t("nav.settings") }}</a>
+    {% endif %}
+  </div>
+</section>
+
+{# ── 6. Diagnostics ────────────────────────────────────────────────────────── #}
+<section class="panel" aria-labelledby="diagnostics-heading">
+  <div class="panel-head"><h2 id="diagnostics-heading">{{ t("settings.integrations.diagnostics") }}</h2></div>
+  {% if diagnostics %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th scope="col">{{ t("field.id") }}</th>
+          <th scope="col">{{ t("field.job_type") }}</th>
+          <th scope="col">{{ t("field.status") }}</th>
+          <th scope="col">{{ t("field.queued_at") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for job in diagnostics %}
+        <tr>
+          <td><a href="{{ url_for('ui.job_detail', job_id=job.id) }}">#{{ job.id }}</a></td>
+          <td>{{ t("jobtype." ~ job.type) }}</td>
+          <td>{{ badge(job.status) }}</td>
+          <td>{{ fmt_dt(job.queued_at) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="panel-body">{{ m.empty(t("links.no_action_jobs")) }}</div>
+  {% endif %}
+</section>
+{% endblock %}

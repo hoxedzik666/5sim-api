@@ -1,10 +1,13 @@
-"""Session files on disk for Telegram account import (ADR-011).
+"""Session files on disk for Telegram account import and backup (ADR-011).
 
-The canonical store for a session stays `StockItem.payload_enc` (Fernet). These helpers only read
-files the operator already has, from one directory (`SESSIONS_DIR`), and never write session data
-to disk, to the application log or to an API response.
+The canonical store for a session stays `StockItem.payload_enc` (Fernet). Next to it, a successful
+manual login or generator run writes a **backup file** into `SESSIONS_DIR` whose payload is
+Fernet-encrypted as well (`write_session_file`); its filename is recorded in `StockItem.meta`.
+A session string never reaches a file in plaintext, the application log or an API response.
 
-File format (the one the old generator wrote): {"phone": ..., "session": ..., "saved_at": ...}
+File formats read by `read_session_file`:
+- new (written here):  {"v": 1, "enc": "<Fernet(JSON)>"} — the JSON inside holds phone/session/saved_at
+- old (legacy tools):  {"phone": ..., "session": ..., "saved_at": ...} in plaintext
 
 Path handling: every operator-supplied path is resolved with `os.path.realpath` (which collapses
 `..` and follows symlinks) and must stay inside `SESSIONS_DIR`, so a symlink planted in the folder
@@ -15,12 +18,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import secrets as pysecrets
+from datetime import datetime, timezone
 from typing import Any
 
+from app.common import crypto
 from app.common.errors import ApiError
 
 MAX_FILES = 200
 MAX_FILE_BYTES = 256 * 1024
+FILE_VERSION = 1
 
 
 def _invalid(code: str, status: int = 422) -> ApiError:
@@ -58,8 +66,46 @@ def resolve(value: str, cfg: dict) -> str:
     return real
 
 
+def write_session_file(cfg: dict, phone: str, session_string: str) -> str:
+    """Write one encrypted backup session file and return its filename (never a path).
+
+    The payload is Fernet-encrypted, so the file is useless without `APP_ENCRYPTION_KEY`. Raises
+    on any filesystem problem; callers treat the backup as best effort and keep the stock item.
+    """
+    base = sessions_dir(cfg)
+    tail = re.sub(r"\D", "", phone or "")[-4:] or "unknown"
+    stamp = datetime.now(timezone.utc)
+    name = f"tg-{tail}-{stamp.strftime('%Y%m%dT%H%M%SZ')}-{pysecrets.token_hex(3)}.json"
+    body = json.dumps({
+        "v": FILE_VERSION,
+        "enc": crypto.encrypt(json.dumps({"phone": phone, "session": session_string,
+                                          "saved_at": stamp.isoformat()})),
+    })
+    path = os.path.join(base, name)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    return name
+
+
+def _decode(data: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap the encrypted envelope, or pass a legacy plaintext document through unchanged."""
+    if not data.get("enc"):
+        return data
+    try:
+        inner = json.loads(crypto.decrypt(str(data["enc"])))
+    except Exception as exc:  # wrong key, tampered or truncated file
+        raise _invalid("unreadable") from exc
+    if not isinstance(inner, dict):
+        raise _invalid("invalid_format")
+    return inner
+
+
 def read_session_file(path: str) -> dict[str, Any]:
-    """Read a session JSON file. Returns {"phone": str, "session": str, "saved_at": str|None}."""
+    """Read a session file in either format.
+
+    Returns {"phone": str, "session": str, "saved_at": str|None}.
+    """
     if os.path.getsize(path) > MAX_FILE_BYTES:
         raise _invalid("file_too_large")
     try:
@@ -69,6 +115,7 @@ def read_session_file(path: str) -> dict[str, Any]:
         raise _invalid("unreadable") from exc
     if not isinstance(data, dict):
         raise _invalid("invalid_format")
+    data = _decode(data)
     session = str(data.get("session") or "").strip()
     if not session:
         raise _invalid("no_session")

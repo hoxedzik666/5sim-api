@@ -11,26 +11,32 @@ from markupsafe import Markup, escape
 
 from app.common.i18n import t
 
-# Delivery Hub navigation (ADR-009). Operations Hub modules (projects, resources, runbooks, monitors,
-# alerts, channels, usage, costs, budgets, bots) are hidden here and removed in plan stage E.
+# Delivery Hub navigation (ADR-009). The panel reads as a top bar of a few tabs, each grouping the
+# routes a seller thinks of together; second-level items render as a sub-nav under the active tab.
+# Operations Hub leftovers (projects, resources, runbooks, monitors, alerts, channels, usage, costs,
+# budgets) and schedules are intentionally absent from the menu — their routes still exist.
+# Each item is (endpoint, label-key, permission, prefixes) where `prefixes` are endpoint prefixes
+# that also light up the tab (so a detail/new/edit route keeps its parent tab active).
 NAV = [
-    ("nav.group.overview", [("ui.overview", "nav.overview", "view")]),
-    ("nav.group.delivery", [
-        ("ui.links_list", "nav.links", "view"),
-        ("ui.products_list", "nav.products", "view"),
-        ("ui.stock_list", "nav.stock", "view"),
-        ("ui.telegram_hub", "nav.telegram", "stock.write"),
-        ("ui.actions_list", "nav.actions", "view"),
-        ("ui.integrations_list", "nav.integrations", "view"),
+    ("nav.group.sales", "bi-bag-check", [
+        ("ui.links_list", "nav.links", "view", ("ui.links_", "ui.link_")),
+        ("ui.products_list", "nav.products", "view", ("ui.products_", "ui.product_")),
     ]),
-    ("nav.group.operations", [
-        ("ui.jobs_list", "nav.jobs", "view"),
-        ("ui.schedules_list", "nav.schedules", "view"),
+    ("nav.group.accounts", "bi-person-vcard", [
+        ("ui.stock_list", "nav.stock", "view", ("ui.stock_",)),
+        ("ui.telegram_hub", "nav.telegram", "stock.write", ("ui.telegram_",)),
     ]),
-    ("nav.group.admin", [
-        ("ui.audit_list", "nav.audit", "view"),
-        ("ui.users_list", "nav.users", "users.manage"),
-        ("ui.settings_page", "nav.settings", "settings.manage"),
+    ("nav.jobs", "bi-list-task", [
+        ("ui.jobs_list", "nav.jobs", "view", ("ui.jobs_", "ui.job_")),
+    ]),
+    ("settings.integrations", "bi-plugin", [
+        ("ui.integration_settings_page", "settings.integrations", "integrations.write",
+         ("ui.integration", "ui.actions_", "ui.action_", "ui.bot", "ui.rotate")),
+    ]),
+    ("nav.group.settings", "bi-gear", [
+        ("ui.settings_page", "nav.settings", "settings.manage", ("ui.settings_",)),
+        ("ui.users_list", "nav.users", "users.manage", ("ui.users_", "ui.user_")),
+        ("ui.audit_list", "nav.audit", "view", ("ui.audit_",)),
     ]),
 ]
 
@@ -41,10 +47,8 @@ NAV_ICONS = {
     "ui.products_list": "bi-box-seam",
     "ui.stock_list": "bi-archive",
     "ui.telegram_hub": "bi-telegram",
-    "ui.actions_list": "bi-lightning-charge",
-    "ui.integrations_list": "bi-plug",
     "ui.jobs_list": "bi-list-task",
-    "ui.schedules_list": "bi-clock-history",
+    "ui.integration_settings_page": "bi-plugin",
     "ui.audit_list": "bi-journal-text",
     "ui.users_list": "bi-people",
     "ui.settings_page": "bi-gear",

@@ -122,9 +122,12 @@ secrets and authenticators unreadable, so set `APP_ENCRYPTION_KEY` first.
 | products, product actions, stock (add, import, disable), links (create, revoke, extend) | | ✓ | ✓ |
 | endpoints (integrations), schedules, test integrations, run/cancel jobs | | ✓ | ✓ |
 | export audit log and configuration | | ✓ | ✓ |
-| reveal one stock item's secret (audited), users, settings, backups | | | ✓ |
+| reveal one stock item's secret or re-show one link's address (audited), users, settings, backups | | | ✓ |
 
 At least one active admin must remain, and admins cannot disable themselves.
+
+A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — on pages and on
+`/api/v1` alike. Hiding a button is only cosmetic; the server-side check is what protects the data.
 
 ## 5. Modules
 
@@ -137,17 +140,38 @@ At least one active admin must remain, and admins cannot disable themselves.
     bundle (one leak exposes it to everyone, so prefer one key per release or a pool).
   - *Action only* — no stock; the goods are the product's actions (e.g. a licence key returned by your
     webhook).
-- **Stock** — bundles without secrets: label, status, product. **Add** one bundle (paste or upload the
-  key, passphrase, files URL) or **Import** many from a JSON file
+- **Stock (magazyn)** — bundles and accounts without their secrets: label, status, product. **Add** one
+  bundle (paste or upload the key, passphrase, files URL) or **Import** many from a JSON file
   (`[{"label": "...", "key_asc": "...", "password": "...", "files_url": "..."}]`, all rows or none).
+  Filter the list by product and by status (all / available / reserved / delivered / failed / disabled).
   Disable/enable available items. An admin can **reveal** one item's secret (recorded in the audit log),
   e.g. to answer a complaint. Delivered secrets are deleted after `retention.delivered_secret_days`
   (default 14, Settings); metadata stays.
-- **Links** — create a link (product, validity, view limit, note). The full address is shown **once**:
-  copy it and send it to the buyer. Only a hash is stored, so a lost address cannot be shown again;
-  revoke it and create a new one. A pool bundle is reserved when the link is created; no stock = no
-  link. Statuses: active → claimed → delivered, or expired / revoked / failed. **Revoke** (active links)
-  returns the reserved bundle to stock; **Extend** sets a new expiry for active or delivered links.
+  One item's page shows what can safely be shown: id, creation time, status, where it came from
+  (`meta.source`), whether the secret is still stored or already purged, the name of its backup
+  session file if it has one, whether it can still back a new link, and — for a Telegram account —
+  the phone number masked to its last four digits (`••••1234`). **Operation history** on the same page
+  is read from the audit log (added, enabled, disabled, revealed, delivered…); there is no second
+  table and the audit log is never edited. A session string, a 2FA password, PGP material and a full
+  phone number never appear in a list, on a page, in an API response, in a log or in an audit entry.
+- **Links** — create a link (product, validity, view limit, note). The full address is shown right
+  after it is created: copy it and send it to the buyer. If it is lost, an **admin** can re-show the
+  same address from the link's page (audited as `link.revealed`) — the token is not rotated, so any
+  address already sent to the buyer keeps working. Links created before migration `0006`, and links
+  that are revoked, expired or past retention, have no stored token and report that the address cannot
+  be shown again; revoke and create a new one. A pool bundle is reserved when the link is created;
+  no stock = no link. Statuses: active → claimed → delivered, or expired / revoked / failed.
+  **Revoke** (active links) returns the reserved bundle to stock; **Extend** sets a new expiry for
+  active or delivered links.
+
+  *Trade-off (December 2026).* To make re-showing possible, the raw link token is now kept in
+  `delivery_links.token_enc`, **Fernet-encrypted**, next to the SHA-256 `token_hash` that is still the
+  only lookup key. The database therefore holds recoverable addresses of live links. What protects
+  them is `APP_ENCRYPTION_KEY`, which belongs outside the server (and outside the backups): a database
+  dump or a stolen `backups/*.dump` alone does not expose a single live link. Set
+  `APP_ENCRYPTION_KEY`; without it the hub falls back to a key derived from `FLASK_SECRET_KEY`, which
+  does live on the server. The token is wiped as soon as it is useless — on revoke, on expiry, and
+  when `stock.purge` cleans up delivered links after the retention period.
 - **What the buyer sees** — `/d/<token>`: product name, instructions and a **Claim** button. Opening
   the page (or a chat app fetching a preview) consumes nothing. After Claim the browser gets a cookie
   for this link only; with it the buyer sees the passphrase, downloads the key and sees action results,
@@ -183,12 +207,30 @@ At least one active admin must remain, and admins cannot disable themselves.
     take it from the file.
   - *5SIM generator* — buy a virtual number through 5SIM (`FIVESIM_API_KEY`) and log in automatically;
     the code arrives as an SMS on the order.
-  Sessions are stored encrypted in the stock item and never written to files, logs or API responses.
+  The session is stored encrypted in the stock item and never appears in a log or an API response.
   Codes and 2FA passwords live only in Redis for the length of the login.
+
+  *Backup session files.* A successful manual login or generator run also writes one **encrypted**
+  backup file into `SESSIONS_DIR` (created on demand, mode 0700; the file itself is mode 0600), named
+  `tg-<last 4 digits>-<UTC time>-<random>.json`. Its content is `{"v": 1, "enc": "<Fernet(JSON)>"}`;
+  the phone, the session and the save time are inside the encrypted blob, so the file is useless
+  without `APP_ENCRYPTION_KEY`. The file name (never a path) is recorded in the stock item's
+  `meta.session_file`, which is what links the account row to the file. Writing the file is best
+  effort: on a read-only mount or a full disk the account is still saved and a warning (without the
+  session) goes to the log. The import path reads both formats — the encrypted one and the old
+  plaintext `{"phone": ..., "session": ..., "saved_at": ...}` an operator may drop into the folder.
 - **Endpoints** (integrations) — webhook targets (generic REST: base URL + HMAC secret) and your own
   Telegram bots (Bot API token from @BotFather). Secrets are encrypted, write-only and shown only as
   `••••1234`. **Test connection** checks the endpoint. Addresses in link-local / metadata ranges are
   refused.
+- **Integration settings** (`/settings/integrations`) — one read-only overview of everything that
+  configures the outside world, in six sections: *API providers* (how many connections per provider),
+  *Connections* (every endpoint with its status, secret hint and last test), *Actions* (every product
+  action with its product and endpoint), *Tools* (test connection, rotate secret, bot sync, bots page,
+  Telegram accounts), *Configuration* (which environment settings are set — credential values and
+  server paths are reported as yes/no only) and *Diagnostics* (the last `integration.test` and
+  `bot.sync` jobs). It only composes existing pages: endpoints, actions and settings keep their own
+  routes and are still edited there. Needs `integrations.write` (operator or admin).
 - **Jobs** — every background task with status, attempts, parameters, result and a redacted error.
   Failed jobs retry with backoff up to the job's limit. Configuration errors fail at once.
 - **Schedules** — run a manual job type every N minutes or once at a set time. System jobs (link
@@ -212,9 +254,10 @@ bash scripts/restore_test.sh      # restores the newest dump into a scratch DB, 
 ```
 
 The **Back up now** button runs the same `pg_dump` inside the worker and writes to the `hub_backups`
-volume. Copy backups off the server. They contain encrypted secrets and personal data (e-mails,
-IPs in the audit log). A real restore into the live database is a destructive operation: stop the app,
-take a fresh backup first, then `pg_restore --clean`.
+volume. Copy backups off the server. They contain encrypted secrets, encrypted link addresses and
+personal data (e-mails, IPs in the audit log). Keep `APP_ENCRYPTION_KEY` **out** of the backups and
+off the server's disk: without it a dump decrypts to nothing. A real restore into the live database is
+a destructive operation: stop the app, take a fresh backup first, then `pg_restore --clean`.
 
 ## 7. Database changes
 
@@ -240,6 +283,7 @@ rewrite). The test suite runs every migration from an empty database.
 | Monitor never runs | scheduler running? monitor enabled? interval ≥ 30 s |
 | "The form expired" | CSRF token missing/old: reload the page |
 | Creating a link says "out of stock" | the product is a pool bundle with no *available* item: add or enable stock; reserved items return when their links expire or are revoked |
+| Lost the address of a link | admin only: the link's page re-shows it (audited). No button means the token is not stored (created before `0006`, or revoked / expired / purged) — create a new link |
 | Buyer sees "already claimed" | the link was claimed from another browser, the view limit is used up, or cookies are blocked; check the link's history, then reveal the item (admin) or create a new link |
 | Buyer pages answer 429 / 503 | rate limit hit (wait 5 minutes) / Redis unreachable |
 | Action failed | `/jobs/<id>` and the link's audit entries; the delivery itself stands |
@@ -260,7 +304,10 @@ to Telegram accounts, stored StringSessions and 2FA data, and sold access throug
 Telegram sessions created by the old tool remain valid on Telegram's side until they are terminated
 from the account's own Telegram app (Settings → Devices).
 
-Plan v2 (December 2026) turned the hub into the Delivery Hub (ADR-009). Selling Telegram accounts
-(the 5SIM generator, session import and relaying login codes, plan stage D) stays out of scope: ADR-001
-remains in force. Migration `0002`'s archived `telegram_account` resources are not stock and cannot be
+Plan v2 (December 2026) turned the hub into the Delivery Hub (ADR-009). Telegram accounts
+(the 5SIM generator, manual login, session import and the login-code hand-off, plan stage D) are now
+**in scope** per ADR-011, which supersedes the earlier deferral: the owner authorised selling Telegram
+accounts, with sessions kept only in `payload_enc` (and an optional Fernet-encrypted backup file in
+`SESSIONS_DIR`), codes relayed only through the authenticated panel, and 2FA never shown in the clear.
+Migration `0002`'s archived `telegram_account` resources are legacy metadata, not stock, and cannot be
 sold.

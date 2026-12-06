@@ -31,7 +31,9 @@ _OPERATE = _READ | {
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "viewer": _READ,
     "operator": _OPERATE,
-    "admin": _OPERATE | {"users.manage", "settings.manage", "channels.write", "import.config", "stock.reveal"},
+    # `stock.reveal` and `links.reveal` decrypt live secrets (a bundle, a buyer URL): admin only.
+    "admin": _OPERATE | {"users.manage", "settings.manage", "channels.write", "import.config",
+                         "stock.reveal", "links.reveal"},
 }
 
 DUMMY_HASH = generate_password_hash("not-a-real-password-placeholder")
