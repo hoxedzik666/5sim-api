@@ -247,6 +247,9 @@ class Product(TimestampMixin, Model):
     buyer_instructions: Mapped[str] = mapped_column(Text, default="")
     default_ttl_h: Mapped[int] = mapped_column(Integer, default=72)
     default_max_views: Mapped[int] = mapped_column(Integer, default=3)
+    #: What the buyer pays, in USD. NULL means "not priced here"; the panel converts to XMR with
+    #: the rate stored by the `price.refresh` job (migration 0010).
+    price_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 

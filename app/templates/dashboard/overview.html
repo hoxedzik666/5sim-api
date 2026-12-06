@@ -29,6 +29,20 @@
 {% endif %}
 {% endmacro %}
 
+{#- One tile of the platform strip: the 7-day figure, then a sub-line that names the window the
+    figure covers (so the number is never unlabelled) plus today and the all-time total. -#}
+{% macro window_tile(label, data) %}
+<div class="stat" role="listitem">
+  <div class="stat-label">{{ label }}</div>
+  <div class="stat-value">{{ data.week }}</div>
+  <div class="stat-note">
+    <span>{{ t("dashboard.window_7d") }}</span>
+    <span>{{ t("dashboard.window_today") }} {{ data.today }}</span>
+    <span>{{ t("dashboard.window_total") }} {{ data.total }}</span>
+  </div>
+</div>
+{% endmacro %}
+
 {% macro ago(minutes) %}
 {%- if minutes < 60 -%}{{ t("dashboard.minutes_ago", n=minutes) }}
 {%- elif minutes < 1440 -%}{{ t("dashboard.hours_ago", n=minutes // 60) }}
@@ -93,7 +107,50 @@
   {% endif %}
 </section>
 
-{#- 2. How selling is going: four counters for the last 7 days, then the 14-day chart. -#}
+{#- 2. What the platform is doing: a dense status strip. Deliberately quieter than the sales KPIs
+    below it (one bordered band, smaller figures), and every tile reads calmly at zero. -#}
+<section aria-labelledby="platform-heading">
+  <h2 class="section-label" id="platform-heading">{{ t("dashboard.platform_title") }}</h2>
+  <div class="stats stats-flush platform-strip" role="list">
+    {{ window_tile(t("dashboard.accounts_handed_over"), platform.accounts_handed_over) }}
+    {{ window_tile(t("dashboard.items_issued"), platform.items_issued) }}
+    <div class="stat" role="listitem">
+      <div class="stat-label">{{ t("dashboard.active_products") }}</div>
+      <div class="stat-value">{{ platform.active_products.active }}</div>
+      <div class="stat-note"><span>{{ t("dashboard.of_total", n=platform.active_products.total) }}</span></div>
+    </div>
+    <div class="stat" role="listitem">
+      <div class="stat-label">{{ t("dashboard.jobs_finished") }}</div>
+      <div class="stat-value">{{ platform.jobs_24h.succeeded }}</div>
+      <div class="stat-note">
+        <span>{{ t("dashboard.window_24h") }}</span>
+        {% if platform.jobs_24h.failed %}
+        <span class="is-error"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i>
+          <a href="{{ url_for('ui.jobs_list', status='failed') }}">{{ t("dashboard.jobs_failed_24h") }} {{ platform.jobs_24h.failed }}</a></span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="stat" role="listitem">
+      <div class="stat-label">{{ t("dashboard.connections") }}</div>
+      <div class="stat-value">{% if platform.connections.total %}{{ platform.connections.ok }}{% else %}<span aria-hidden="true">—</span>{% endif %}</div>
+      <div class="stat-note">
+        {% if platform.connections.total %}
+        <span>{{ t("dashboard.connections_ok", n=platform.connections.ok) }}</span>
+        {% if platform.connections.failing %}
+        <span class="is-error"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i>
+          {%- if can("integrations.write") %}<a href="{{ url_for('ui.integration_settings_page') }}">{{ t("dashboard.connections_failing", n=platform.connections.failing) }}</a>
+          {%- else %}{{ t("dashboard.connections_failing", n=platform.connections.failing) }}{% endif %}</span>
+        {% endif %}
+        {% if platform.connections.untested %}<span>{{ t("dashboard.connections_untested", n=platform.connections.untested) }}</span>{% endif %}
+        {% else %}
+        <span>{{ t("dashboard.connections_none") }}</span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</section>
+
+{#- 3. How selling is going: four counters for the last 7 days, then the 14-day chart. -#}
 <section aria-labelledby="kpi-heading">
   <h2 class="section-label" id="kpi-heading">{{ t("dashboard.kpi_title") }}</h2>
   <div class="stats kpi-strip">
@@ -163,7 +220,7 @@
       {% for d in trend %}<li{% if loop.last %} class="is-today"{% endif %}>{{ d.day.strftime(day_fmt) }}</li>{% endfor %}
     </ol>
     <details class="trend-data">
-      <summary>{{ t("dashboard.trend_show_data") }}</summary>
+      <summary><i class="bi bi-table" aria-hidden="true"></i>{{ t("dashboard.trend_show_data") }}</summary>
       {% call m.table_wrap(t("dashboard.trend_table")) %}
       <table class="data">
         <caption class="visually-hidden">{{ summary }}</caption>
@@ -182,11 +239,11 @@
   {% endif %}
 </section>
 
-{#- 3. What is in flight: claimed links waiting for delivery (+ the 5SIM balance when configured), then stock. -#}
+{#- 4. What is in flight: claimed links waiting for delivery (+ the 5SIM balance when configured), then stock. -#}
 <div class="{{ 'grid-3' if fivesim is not none else '' }} stack in-flight">
   <section class="panel" aria-labelledby="in-progress-heading">
     <div class="panel-head">
-      <h2 id="in-progress-heading">{{ t("dashboard.in_progress") }}{% if in_progress_count %} <span class="badge badge-info">{{ in_progress_count }}</span>{% endif %}</h2>
+      <h2 id="in-progress-heading">{{ t("dashboard.in_progress") }}{% if in_progress_count %} <span class="badge">{{ in_progress_count }}</span>{% endif %}</h2>
       {% if in_progress_count %}<a class="btn btn-sm" href="{{ url_for('ui.links_list', status='claimed') }}">{{ t("action.view_all") }}</a>{% endif %}
     </div>
     {% if in_progress %}
@@ -197,7 +254,7 @@
         <span><a href="{{ url_for('ui.link_detail', link_id=link.id) }}">{{ link.product.name }}</a>{% if link.note %} <span class="subtle">· {{ link.note }}</span>{% endif %}</span>
         <span class="list-meta">
           {% if row.stuck %}<span class="badge badge-warning">{{ t("dashboard.stuck") }}</span>{% endif %}{{ badge(link.status, "linkstatus") }}
-          {% if link.claimed_at %}<time class="nowrap mono-num" datetime="{{ link.claimed_at.isoformat() }}">{{ ago(row.minutes) }}</time>{% endif %}
+          {% if link.claimed_at %}<time class="nowrap" datetime="{{ link.claimed_at.isoformat() }}">{{ ago(row.minutes) }}</time>{% endif %}
         </span>
       </li>
       {% endfor %}
@@ -222,7 +279,7 @@
       {% endif %}
       {% if fivesim.balance is not none %}
       {% if fivesim_failed %}<p class="balance-label">{{ t("dashboard.fivesim_last_known") }}</p>{% endif %}
-      <p class="balance-value mono-num">{{ fmt_money(fivesim.balance, fivesim.integration.currency) }}</p>
+      <p class="balance-value">{{ fmt_money(fivesim.balance, fivesim.integration.currency) }}</p>
       {% elif not fivesim_failed %}
       <p class="balance-value" aria-hidden="true">—</p>
       {% endif %}
@@ -272,7 +329,7 @@
   {% endif %}
 </section>
 
-{#- 4. History: recent links, action errors, audit activity. -#}
+{#- 5. History: recent links and action errors. The audit log keeps its own page. -#}
 <div class="grid-2 stack">
   <section class="panel" aria-labelledby="recent-links-heading">
     <div class="panel-head">
@@ -312,23 +369,4 @@
     {% endif %}
   </section>
 </div>
-
-<section class="panel" aria-labelledby="activity-heading">
-  <div class="panel-head">
-    <h2 id="activity-heading">{{ t("overview.activity") }}</h2>
-    <a class="btn btn-sm" href="{{ url_for('ui.audit_list') }}">{{ t("action.view_all") }}</a>
-  </div>
-  {% if activity %}
-  <ul class="list">
-    {% for event in activity %}
-    <li>
-      <span><code>{{ event.action }}</code> <span class="subtle">{{ event.actor_label }}</span></span>
-      {{ fmt_dt(event.created_at) }}
-    </li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  {{ m.empty(t("empty.activity"), icon="bi-journal-text") }}
-  {% endif %}
-</section>
 {% endblock %}

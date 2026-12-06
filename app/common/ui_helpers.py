@@ -1,11 +1,13 @@
-"""Template helpers: navigation, table cells, badges, dates and pagination links."""
+"""Template helpers: navigation, table cells, badges, dates, prices and pagination links."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from decimal import Decimal
+import contextlib
+
+from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
-from flask import Flask, request, url_for
+from flask import Flask, g, request, url_for
 from flask_login import current_user
 from markupsafe import Markup, escape
 
@@ -174,6 +176,67 @@ def field_error(code: str | None) -> str:
     return t(f"error.{code}") if code else ""
 
 
+#: A quote older than this is not shown: a day-old crypto rate is worse than no number at all.
+XMR_RATE_MAX_AGE = timedelta(hours=24)
+_MISSING = object()  # "not looked up yet", so a cached None still counts as an answer
+
+
+def _xmr_rate() -> tuple[Decimal, datetime] | None:
+    """The stored XMR/USD quote, or None when it is missing, unusable or stale.
+
+    Looked up once per request (a product list asks for it on every row) and never allowed to
+    raise: a missing rate hides the XMR line, it does not break the page.
+    """
+    try:
+        cached = getattr(g, "_hub_xmr_rate", _MISSING)
+    except RuntimeError:  # no application context
+        cached = _MISSING
+    if cached is not _MISSING:
+        return cached  # type: ignore[return-value]
+    rate: tuple[Decimal, datetime] | None = None
+    try:
+        from app.extensions import db
+        from app.jobs.handlers import XMR_RATE_KEY
+        from app.models import AppSetting
+
+        row = db.session.get(AppSetting, XMR_RATE_KEY)
+        value = row.value if row is not None else None
+        if isinstance(value, dict):
+            amount = Decimal(str(value.get("rate")))
+            fetched_at = datetime.fromisoformat(str(value.get("fetched_at")))
+            if fetched_at.tzinfo is None:
+                fetched_at = fetched_at.replace(tzinfo=timezone.utc)
+            fresh = datetime.now(timezone.utc) - fetched_at < XMR_RATE_MAX_AGE
+            if amount.is_finite() and amount > 0 and fresh:
+                rate = (amount, fetched_at)
+    except (InvalidOperation, TypeError, ValueError):
+        rate = None
+    except Exception:  # a database hiccup must not take the page down (same rule as the nav badge)
+        from app.extensions import db
+
+        db.session.rollback()
+        rate = None
+    with contextlib.suppress(RuntimeError):  # no application context: nothing to cache on
+        g._hub_xmr_rate = rate
+    return rate
+
+
+def xmr_price(price_usd: Decimal | None) -> dict[str, Any] | None:
+    """The Monero equivalent of a USD price: {amount, rate, fetched_at}, or None when unknown."""
+    if price_usd is None:
+        return None
+    try:
+        usd = Decimal(str(price_usd))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    quote = _xmr_rate()
+    if quote is None or not usd.is_finite():
+        return None
+    rate, fetched_at = quote
+    amount = (usd / rate).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    return {"amount": format(amount, "f"), "rate": format(rate, "f"), "fetched_at": fetched_at}
+
+
 def _provider_meta(provider_id: str | None):
     """Catalog entry for a provider, or None. Lets a form template show the right setup guide."""
     from app.services import providers
@@ -185,7 +248,7 @@ def register(app: Flask) -> None:
     app.jinja_env.globals.update(NAV=NAV, NAV_ICONS=NAV_ICONS, NAV_ICON_DEFAULT=NAV_ICON_DEFAULT,
                                  badge=badge, fmt_dt=fmt_dt, fmt_interval=fmt_interval,
                                  fmt_money=fmt_money, cell=cell, page_url=page_url, field_error=field_error,
-                                 badge_class=badge_class, provider_meta=_provider_meta)
+                                 badge_class=badge_class, provider_meta=_provider_meta, xmr_price=xmr_price)
     app.jinja_env.filters["format_role"] = lambda name: t(f"role.{name}")
     app.jinja_env.filters["tuple_role"] = lambda name: (name, t(f"role.{name}"))
 

@@ -14,7 +14,7 @@ from flask import Response, current_app, flash, jsonify, redirect, render_templa
 
 from app.common import audit
 from app.common.auth import can, require
-from app.common.crud import Column, CrudSpec, Filter, FormField, ensure_exists, iso, register
+from app.common.crud import Column, CrudSpec, Filter, FormField, ensure_exists, iso, money, register
 from app.common.errors import ApiError, not_found
 from app.common.i18n import t
 from app.common.validation import F, validate
@@ -32,6 +32,7 @@ def product_json(p: Product) -> dict:
     return {"id": p.id, "name": p.name, "kind": p.kind, "bundle_mode": p.bundle_mode, "buyer_title": p.buyer_title,
             "buyer_instructions": p.buyer_instructions, "default_ttl_h": p.default_ttl_h,
             "default_max_views": p.default_max_views, "is_active": p.is_active,
+            "price_usd": money(p.price_usd),
             "stock": delivery.stock_counts(p.id) if p.kind == "secret_bundle" else None,
             "created_at": iso(p.created_at), "updated_at": iso(p.updated_at)}
 
@@ -96,6 +97,7 @@ products_spec = CrudSpec(
     schema={
         "name": F("str", required=True, max_len=120),
         "kind": F("str", required=True, choices=options.PRODUCT_KINDS),
+        "price_usd": F("decimal", min_value=0, max_value=1000000),
         "bundle_mode": F("str", choices=options.BUNDLE_MODES, default="pool"),
         "buyer_title": F("str", max_len=200, default=""),
         "buyer_instructions": F("text", max_len=8000, default=""),
@@ -105,6 +107,7 @@ products_spec = CrudSpec(
     },
     form=[FormField("name"), FormField("kind", "select", options.enum(options.PRODUCT_KINDS, "productkind"), help=True,
                                        translate_options=True),
+          FormField("price_usd", "number", help=True),
           FormField("bundle_mode", "select", options.enum(options.BUNDLE_MODES, "bundlemode"), help=True,
                     translate_options=True),
           FormField("buyer_title", help=True), FormField("buyer_instructions", "textarea", help=True),

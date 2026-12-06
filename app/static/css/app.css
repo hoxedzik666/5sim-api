@@ -947,13 +947,15 @@ pre.json { background: var(--color-surface-sunken); border-radius: var(--radius-
 .trend-data { margin-top: var(--space-4); }
 .trend-data > summary { display: inline-flex; align-items: center; gap: var(--space-2); cursor: pointer; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--color-primary); border-radius: var(--radius-sm); }
 .trend-data[open] > summary { margin-bottom: var(--space-3); }
+.trend-data tbody th { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--table-row-border); font-weight: var(--weight-regular); color: var(--color-text); }
+.trend-data tbody tr:last-child th { border-bottom: 0; }
 
 .list li.is-stuck { background: var(--color-warning-soft); box-shadow: inset 3px 0 0 var(--color-warning); }
 
 .balance-card.is-error { border-color: var(--color-danger-border); }
 .balance-card .inline-hint { margin: 0 0 var(--space-4); }
 .balance-label { margin: 0; font-size: var(--text-xs); color: var(--color-text-muted); }
-.balance-value { margin: 0; font-size: var(--text-2xl); font-weight: var(--weight-semibold); line-height: var(--leading-tight); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.balance-value { margin: 0; font-size: var(--text-2xl); font-weight: var(--weight-semibold); line-height: var(--leading-tight); letter-spacing: -0.02em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .balance-meta { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--color-text-muted); }
 .balance-actions { margin-top: var(--space-4); }
 

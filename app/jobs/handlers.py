@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any
 
 from flask import current_app
@@ -296,6 +297,52 @@ def stock_purge(params: dict[str, Any], job: Job) -> dict[str, Any]:
     from app.services import delivery
 
     return delivery.purge_delivered()
+
+
+# ── Product pricing (XMR/USD) ───────────────────────────────────────────────
+#: `app_settings` key holding {"rate": "<decimal>", "fetched_at": "<ISO 8601 UTC>"}.
+#: Written only here, read by `ui_helpers.xmr_price`.
+XMR_RATE_KEY = "price.xmr_usd"
+
+
+@handler("price.refresh", timeout=30, max_attempts=3)
+def price_refresh(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    """Store the current XMR/USD quote in `app_settings['price.xmr_usd']`.
+
+    The quote comes from the owner's active `coingecko` integration when there is one (so a custom
+    or proxied base URL is honoured) and from the provider catalogue default otherwise; the call
+    itself always goes through `outbound`, which keeps the timeout and the SSRF guard.
+
+    A transport failure is retried. A response without a usable rate is permanent: writing a
+    fabricated or stale-but-relabelled number would quietly mislead every price in the panel.
+    """
+    from app.services import providers
+
+    integration = db.session.scalar(
+        db.select(Integration).where(Integration.provider == "coingecko", Integration.status == "active")
+        .order_by(Integration.id).limit(1))
+    if integration is None:
+        catalog = providers.get("coingecko")
+        integration = Integration(name="coingecko", provider="coingecko", auth_type="none",
+                                  base_url=(catalog.defaults["base_url"] if catalog else ""))
+    result = outbound.test_integration(integration)
+    if not result.ok and result.message != "no_rate_in_response":
+        raise RuntimeError(f"coingecko_unreachable: {result.message}")
+    try:
+        rate = Decimal(str((result.data or {}).get("usd")))
+    except (ArithmeticError, TypeError, ValueError):
+        rate = Decimal(0)
+    if not rate.is_finite() or rate <= 0:
+        raise PermanentJobError("no_rate: the response carried no usable XMR/USD number")
+    value = {"rate": format(rate, "f"), "fetched_at": now().isoformat()}
+    row = db.session.get(AppSetting, XMR_RATE_KEY)
+    if row is None:
+        db.session.add(AppSetting(key=XMR_RATE_KEY, value=value))
+    else:
+        row.value = value
+        row.updated_at = now()
+    db.session.commit()
+    return value
 
 
 # ── Telegram account delivery (ADR-011) ─────────────────────────────────────
