@@ -318,7 +318,7 @@ def settings_form_payload(form) -> dict:
 
 def platform_status() -> list[dict]:
     """Readiness of the Telegram-account features: booleans only, never a value or a server path."""
-    from app.services import tg_sessions
+    from app.services import fivesim, tg_sessions
 
     cfg = current_app.config
     try:
@@ -328,7 +328,8 @@ def platform_status() -> list[dict]:
     return [
         {"key": "sessions_dir_writable", "ok": bool(sessions_ok)},
         {"key": "encryption_key_set", "ok": bool(cfg.get("APP_ENCRYPTION_KEY"))},
-        {"key": "fivesim_key_set", "ok": bool(cfg.get("FIVESIM_API_KEY"))},
+        # Either source counts: a `fivesim` integration in Settings, or the FIVESIM_API_KEY variable.
+        {"key": "fivesim_key_set", "ok": bool(fivesim.resolve_api_key())},
         {"key": "telegram_api_set", "ok": bool(cfg.get("TELEGRAM_API_ID") and cfg.get("TELEGRAM_API_HASH"))},
         {"key": "public_base_url_set", "ok": bool(cfg.get("PUBLIC_BASE_URL"))},
     ]

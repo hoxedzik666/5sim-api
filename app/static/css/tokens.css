@@ -253,6 +253,13 @@
   --layout-public-card-wide: 46rem;
   --layout-copy-row: 54rem;
   --layout-auth-card: 26rem;
+  --layout-setup-card: 36rem;
+
+  /* First-run setup wizard */
+  --setup-step-dot: 1.75rem;
+  --setup-step-line: var(--color-border-strong);
+  --setup-step-done: var(--color-primary-bg);
+  --setup-step-current-ring: var(--color-primary-soft);
   --public-card-padding: clamp(var(--space-5), 6vw, var(--space-10));
   --public-title-size: clamp(1.6rem, 5vw, 2.3rem);
 

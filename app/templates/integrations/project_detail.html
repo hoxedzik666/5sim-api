@@ -1,0 +1,33 @@
+{#- A project is the scope an integration is bound to: the detail page answers "what is in it".
+    Everything else (edit, delete, breadcrumb) comes from crud/detail.html. #}
+{% extends "crud/detail.html" %}
+{% import "_macros.html" as m %}
+{% block detail %}
+<section class="panel" aria-labelledby="project-details-heading">
+  <div class="panel-head"><h2 id="project-details-heading">{{ t("section.details") }}</h2></div>
+  <div class="panel-body">
+    {{ m.kv([
+      (t("field.slug"), obj.slug),
+      (t("field.status"), badge(obj.status)),
+      (t("field.description"), obj.description),
+    ]) }}
+  </div>
+</section>
+{% endblock %}
+{% block extra %}
+<section class="panel" aria-labelledby="project-connections-heading">
+  <div class="panel-head"><h2 id="project-connections-heading">{{ t("entity.projects.connections") }}</h2></div>
+  {% if connections %}
+  <ul class="list">
+    {% for c in connections %}
+    <li>
+      <a href="{{ url_for('ui.integrations_detail', obj_id=c.id) }}">{{ c.name }}</a>
+      <span class="list-meta"><span>{{ t_or("provider." ~ c.provider, c.provider) }}</span>{{ badge(c.status) }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="panel-body">{{ m.empty(t("entity.integrations.empty")) }}</div>
+  {% endif %}
+</section>
+{% endblock %}

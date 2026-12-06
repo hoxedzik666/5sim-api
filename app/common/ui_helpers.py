@@ -13,9 +13,11 @@ from app.common.i18n import t
 
 # Delivery Hub navigation (ADR-009). The panel reads as a top bar of a few tabs, each grouping the
 # routes a seller thinks of together; second-level items render as a sub-nav under the active tab.
-# The Operations Hub modules (projects, resources, runbooks, monitors, usage, costs, budgets, bots)
-# were removed by migration 0007; alerts and notification channels keep their tables and helpers but
-# have no screens yet. Schedules are intentionally absent from the menu — their routes still exist.
+# The Operations Hub modules (resources, runbooks, monitors, usage, costs, budgets, bots) were
+# removed by migration 0007. Projects survived as the scope an integration is bound to, so they sit
+# in Settings beside the integrations they group (stage 2); alerts and notification channels keep
+# their tables and helpers but have no screens yet. Schedules are intentionally absent from the
+# menu — their routes still exist.
 # Each item is (endpoint, label-key, permission, prefixes) where `prefixes` are endpoint prefixes
 # that also light up the tab (so a detail/new/edit route keeps its parent tab active).
 NAV = [
@@ -30,12 +32,11 @@ NAV = [
     ("nav.jobs", "bi-list-task", [
         ("ui.jobs_list", "nav.jobs", "view", ("ui.jobs_", "ui.job_")),
     ]),
-    ("settings.integrations", "bi-plugin", [
-        ("ui.integration_settings_page", "settings.integrations", "integrations.write",
-         ("ui.integration", "ui.actions_", "ui.action_", "ui.rotate")),
-    ]),
     ("nav.group.settings", "bi-gear", [
         ("ui.settings_page", "nav.settings", "settings.manage", ("ui.settings_",)),
+        ("ui.integration_settings_page", "settings.integrations", "integrations.write",
+         ("ui.integration", "ui.actions_", "ui.action_", "ui.rotate")),
+        ("ui.projects_list", "nav.projects", "projects.write", ("ui.projects_", "ui.project_")),
         ("ui.users_list", "nav.users", "users.manage", ("ui.users_", "ui.user_")),
         ("ui.audit_list", "nav.audit", "view", ("ui.audit_",)),
     ]),
@@ -50,6 +51,7 @@ NAV_ICONS = {
     "ui.telegram_hub": "bi-telegram",
     "ui.jobs_list": "bi-list-task",
     "ui.integration_settings_page": "bi-plugin",
+    "ui.projects_list": "bi-folder",
     "ui.audit_list": "bi-journal-text",
     "ui.users_list": "bi-people",
     "ui.settings_page": "bi-gear",
@@ -62,8 +64,9 @@ _DANGER = {"down", "failed", "critical", "open", "false"}
 _INFO = {"running", "queued", "reserved", "claimed"}
 
 #: `ref` columns link to the detail page of the referenced object; a kind without an entry renders
-#: as plain text (projects have no screen until the integration projects of stage 2).
-DETAIL_ENDPOINTS = {"integration": "ui.integrations_detail", "product": "ui.products_detail"}
+#: as plain text.
+DETAIL_ENDPOINTS = {"integration": "ui.integrations_detail", "product": "ui.products_detail",
+                    "project": "ui.projects_detail"}
 
 
 def badge_class(value: Any) -> str:
@@ -166,11 +169,18 @@ def field_error(code: str | None) -> str:
     return t(f"error.{code}") if code else ""
 
 
+def _provider_meta(provider_id: str | None):
+    """Catalog entry for a provider, or None. Lets a form template show the right setup guide."""
+    from app.services import providers
+
+    return providers.get(provider_id)
+
+
 def register(app: Flask) -> None:
     app.jinja_env.globals.update(NAV=NAV, NAV_ICONS=NAV_ICONS, NAV_ICON_DEFAULT=NAV_ICON_DEFAULT,
                                  badge=badge, fmt_dt=fmt_dt, fmt_interval=fmt_interval,
                                  fmt_money=fmt_money, cell=cell, page_url=page_url, field_error=field_error,
-                                 badge_class=badge_class)
+                                 badge_class=badge_class, provider_meta=_provider_meta)
     app.jinja_env.filters["format_role"] = lambda name: t(f"role.{name}")
     app.jinja_env.filters["tuple_role"] = lambda name: (name, t(f"role.{name}"))
 

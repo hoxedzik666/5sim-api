@@ -595,8 +595,8 @@ def telegram_generator():
             product_id = int(values["product_id"]) if str(values.get("product_id", "")).isdigit() else None
             if product_id is None:
                 raise ApiError("validation_error", "Validation failed", 422, fields={"product_id": "required"})
-            from app.services.fivesim import FiveSimClient
-            client = FiveSimClient(current_app.config["FIVESIM_API_KEY"])
+            from app.services.fivesim import FiveSimClient, resolve_api_key
+            client = FiveSimClient(resolve_api_key())
             order = client.buy_number(values["country"], values["operator"])
             phone = order.get("phone", "")
             order_id = order.get("id")

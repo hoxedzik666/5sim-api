@@ -7,7 +7,7 @@
   <a class="icon-btn" href="{{ url_for('auth.set_theme', mode=next_theme) }}" title="{{ t('theme.switch') }}" aria-label="{{ t('theme.' ~ theme()) }}"><i class="bi {{ theme_icon }}" aria-hidden="true"></i></a>
 </div>
 <main class="auth" id="main">
-  <div class="auth-card">
+  <div class="auth-card{% block card_class %}{% endblock %}">
     <div class="auth-brand"><span class="brand-mark" aria-hidden="true">5S</span><span class="brand-name">{{ t("app.name") }}</span></div>
     {% block card %}{% endblock %}
     <p class="auth-footer">{{ t("auth.footer") }}</p>

@@ -1,0 +1,45 @@
+{#- Setup wizard macros (import with context: they use t()). -#}
+{%- set SETUP_STEPS = ["welcome", "admin", "security", "mfa"] -%}
+{%- set SERVICE_CHECKS = ["database", "migrations", "redis", "redis_auth"] -%}
+{#- The welcome page is reachable without the setup code, so it shows only reachability, not posture. -#}
+{%- set WELCOME_CHECKS = ["database", "migrations", "redis"] -%}
+{%- set CONFIG_CHECKS = ["secret_key", "encryption_key", "cookie_secure", "debug", "public_url", "bootstrap_password"] -%}
+{%- set CHECK_ICONS = {"ok": "bi-check-circle-fill", "warning": "bi-exclamation-triangle-fill",
+                       "error": "bi-x-circle-fill", "info": "bi-info-circle-fill"} -%}
+
+{#- Progress through the wizard. A real sequence, so it is an ordered list with numbers;
+    the current step carries aria-current="step". -#}
+{% macro stepper(current) %}
+<nav class="setup-stepper" aria-label="{{ t('setup.progress') }}">
+  <ol>
+    {% for name in SETUP_STEPS %}
+    {% set state = "done" if loop.index < current else ("current" if loop.index == current else "todo") %}
+    <li class="setup-step is-{{ state }}"{% if state == "current" %} aria-current="step"{% endif %}>
+      <span class="setup-step-dot" aria-hidden="true">{% if state == "done" %}<i class="bi bi-check-lg"></i>{% else %}{{ loop.index }}{% endif %}</span>
+      <span class="setup-step-label">{{ t("setup.step." ~ name) }}{% if state == "done" %}<span class="visually-hidden"> ({{ t("setup.step_done") }})</span>{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ol>
+</nav>
+{% endmacro %}
+
+{#- One group of environment checks. Only states and fixed explanations are shown, never values. -#}
+{% macro check_list(checks, keys, heading) %}
+{% set items = checks | selectattr("key", "in", keys) | list %}
+{% if items %}
+<section class="setup-checks" aria-labelledby="checks-{{ keys[0] }}">
+  <h2 id="checks-{{ keys[0] }}">{{ heading }}</h2>
+  <ul>
+    {% for c in items %}
+    <li class="setup-check is-{{ c.state }}">
+      <i class="bi {{ CHECK_ICONS.get(c.state, 'bi-info-circle-fill') }}" aria-hidden="true"></i>
+      <div>
+        <div class="setup-check-title">{{ t("setup.check." ~ c.key ~ ".title") }}<span class="visually-hidden">: {{ t("setup.state." ~ c.state) }}</span></div>
+        <div class="setup-check-detail">{{ t(c.detail) }}</div>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endmacro %}

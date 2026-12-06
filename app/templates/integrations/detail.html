@@ -6,7 +6,7 @@
     <div class="panel-head"><h2>{{ t("section.connection") }}</h2>{{ badge(obj.status) }}</div>
     <div class="panel-body">
       {{ m.kv([
-        (t("field.provider"), t("provider." ~ obj.provider)),
+        (t("field.provider"), t_or("provider." ~ obj.provider, obj.provider)),
         (t("field.base_url"), obj.base_url),
         (t("field.health_path"), obj.health_path),
         (t("field.auth_type"), t("auth." ~ obj.auth_type)),
@@ -41,7 +41,7 @@
       </div>
     </section>
     {#- Only providers that can carry a test message get the form; the job page shows the result. -#}
-    {% if can("integrations.test") and obj.provider in ("telegram_bot", "generic_rest") %}
+    {% if can("integrations.test") and provider_meta and provider_meta.can_send_test %}
     <section class="panel" aria-labelledby="send-test-heading">
       <div class="panel-head"><h2 id="send-test-heading">{{ t("integrations.send_test") }}</h2></div>
       <div class="panel-body">
@@ -67,6 +67,34 @@
   <div class="panel-body"><pre class="json">{{ obj.attributes | tojson(indent=2) }}</pre></div>
 </section>
 {% endif %}
+{#- What depends on this connection: the question the owner has before editing or deleting it.
+    Notification channels have no screen yet, so they stay plain text. -#}
+<section class="panel" aria-labelledby="used-by-heading">
+  <div class="panel-head"><h2 id="used-by-heading">{{ t("provider.used_by") }}</h2></div>
+  {% if used_by_actions or used_by_channels %}
+  <ul class="list">
+    {% for a in used_by_actions %}
+    <li>
+      <a href="{{ url_for('ui.actions_detail', obj_id=a.id) }}">{{ t("actionkind." ~ a.kind) }}</a>
+      <span class="list-meta"><span>{{ a.product.name }}</span>{{ badge("true" if a.enabled else "false", "bool") }}</span>
+    </li>
+    {% endfor %}
+    {% for ch in used_by_channels %}
+    {% set kind_label = t_or("channelkind." ~ ch.kind, "") %}
+    <li>
+      <span>{{ ch.name }}</span>
+      <span class="list-meta">
+        {% if kind_label %}<span>{{ kind_label }}</span>{% endif %}
+        {% if ch.target %}<span class="mono">{{ ch.target }}</span>{% endif %}
+        {{ badge("true" if ch.enabled else "false", "bool") }}
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="panel-body">{{ m.empty(t("provider.used_by_none")) }}</div>
+  {% endif %}
+</section>
 <section class="panel">
   <div class="panel-head"><h2>{{ t("section.recent_jobs") }}</h2></div>
   {% if jobs %}

@@ -88,6 +88,35 @@ def _register_cli(app: Flask) -> None:
         db.session.commit()
         click.echo(f"MFA reset for {user.email}")
 
+    @app.cli.group("setup")
+    def setup_cli():
+        """First-run setup wizard (/setup)."""
+
+    @setup_cli.command("code")
+    def setup_code():
+        """Print a one-time code for the /setup wizard (valid 30 minutes, replaces any earlier code).
+
+        Only works while no user exists. The code is shown here once and never logged; Redis keeps only
+        its SHA-256.
+        """
+        from datetime import datetime, timedelta, timezone
+
+        from app.modules import setup
+
+        try:
+            present = setup.users_exist()
+        except Exception as exc:
+            raise click.ClickException(f"database unavailable or not migrated ({type(exc).__name__})") from None
+        if present:
+            raise click.ClickException("setup is closed: a user already exists (use `flask users create-admin`)")
+        try:
+            code = setup.generate_code()
+        except Exception as exc:
+            raise click.ClickException(f"Redis unavailable ({type(exc).__name__})") from None
+        expires = datetime.now(timezone.utc) + timedelta(seconds=setup.CODE_TTL_SEC)
+        click.echo(f"Setup code: {code}")
+        click.echo(f"Valid once, until {expires:%Y-%m-%d %H:%M} UTC. Open /setup/ in the browser and enter it.")
+
     @app.cli.group("security")
     def security_cli():
         """Keys and encryption."""
@@ -112,6 +141,33 @@ def _register_cli(app: Flask) -> None:
             n += 1
         db.session.commit()
         click.echo(f"Re-encrypted {n} value(s)")
+
+    @app.cli.group("integrations")
+    def integrations_cli():
+        """Integration configuration."""
+
+    @integrations_cli.command("report-limits")
+    def report_limits():
+        """Report providers configured above the per-provider limit. Changes nothing.
+
+        Existing rows are never removed automatically: this lists what to retire by hand.
+        """
+        from app.extensions import db
+        from app.models import Integration
+        from app.services import providers
+
+        over = providers.over_limit()
+        if not over:
+            click.echo(f"All providers are within the limit of {providers.MAX_PER_PROVIDER}.")
+            return
+        for provider, ids in over.items():
+            rows = db.session.scalars(
+                db.select(Integration).where(Integration.provider == provider).order_by(Integration.id)).all()
+            click.echo(f"{provider}: {len(ids)} configurations, limit {providers.MAX_PER_PROVIDER}")
+            for row in rows:
+                click.echo(f"  #{row.id}  {row.name}  status={row.status}  created={row.created_at:%Y-%m-%d}")
+        click.echo("\nNothing was changed. Retire the extra rows in Settings -> Integrations, "
+                   "or set their status to 'archived'. Creating new ones is already refused.")
 
     @app.cli.group("jobs")
     def jobs_cli():

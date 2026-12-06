@@ -69,6 +69,14 @@ def _clean(app):
         db.session.remove()
 
 
+@pytest.fixture(autouse=True)
+def _no_redis_auth_probe(monkeypatch):
+    """The /setup checks probe Redis over a real socket; no test does that."""
+    from app.modules import setup
+
+    monkeypatch.setattr(setup, "_probe_redis_auth", lambda url: "required")
+
+
 @pytest.fixture
 def ctx(app):
     with app.test_request_context():
@@ -94,7 +102,8 @@ def make_user(app, email: str = "admin@example.com", role: str = "admin", *, mfa
 
 
 def csrf_token(client, path: str = "/login") -> str:
-    html = client.get(path).get_data(as_text=True)
+    # follow_redirects: with no users yet, /login sends the browser to the first-run wizard (/setup/).
+    html = client.get(path, follow_redirects=True).get_data(as_text=True)
     match = re.search(r'name="csrf-token" content="([^"]+)"', html)
     assert match, f"no CSRF token on {path}"
     return match.group(1)

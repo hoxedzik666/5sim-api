@@ -16,9 +16,11 @@ def register_all(app) -> None:
     from app.modules.auth_routes import bp as auth_bp
     from app.modules.health import bp as health_bp
     from app.modules.public import bp as public_bp
+    from app.modules.setup import bp as setup_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(health_bp)
     app.register_blueprint(public_bp)
+    app.register_blueprint(setup_bp)
     app.register_blueprint(ui)
     app.register_blueprint(api)

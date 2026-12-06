@@ -1,0 +1,5 @@
+{#- First-run setup wizard (only while no user exists). Reuses the sign-in shell (auth/_layout.html)
+    with a wider card; the last step is the regular authenticator enrolment at /login/mfa. -#}
+{% extends "auth/_layout.html" %}
+{% block card_class %} setup-card{% endblock %}
+{% block title %}{{ t("setup.title") }}{% endblock %}

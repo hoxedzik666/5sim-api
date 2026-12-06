@@ -27,6 +27,7 @@ def test_cross_origin_post_is_rejected(app, admin):
 
 
 def test_security_headers(app):
+    make_user(app, "a@example.com")  # with no users /login redirects to /setup/ and sets no cookie
     resp = app.test_client().get("/login")
     h = resp.headers
     assert "script-src 'self'" in h["Content-Security-Policy"] and "unsafe-inline" not in h["Content-Security-Policy"]

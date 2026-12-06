@@ -1,0 +1,30 @@
+{% extends "setup/_layout.html" %}
+{% import "_macros.html" as m %}
+{% import "setup/_macros.html" as s with context %}
+{% block card %}
+{{ s.stepper(1) }}
+<h1>{{ t("setup.welcome.title") }}</h1>
+<p class="lead">{{ t("setup.welcome.lead") }}</p>
+
+<ol class="setup-plan">
+  <li><strong>{{ t("setup.step.admin") }}</strong> {{ t("setup.welcome.plan_admin") }}</li>
+  <li><strong>{{ t("setup.step.security") }}</strong> {{ t("setup.welcome.plan_security") }}</li>
+  <li><strong>{{ t("setup.step.mfa") }}</strong> {{ t("setup.welcome.plan_mfa") }}</li>
+</ol>
+
+{{ s.check_list(checks, s.WELCOME_CHECKS, t("setup.checks.services")) }}
+
+{% if error %}<div class="flash flash-error" id="setup-error" role="alert" tabindex="-1" data-error-summary>{{ t(error) }}</div>{% endif %}
+<form method="post" action="{{ url_for('setup.welcome') }}" {{ m.validate_attrs() }}>
+  {{ m.csrf() }}
+  <div class="field{% if error %} has-error{% endif %}" data-field="code">
+    <label for="f-code">{{ t("setup.welcome.code") }}</label>
+    <input class="input setup-code-input" id="f-code" name="code" type="text" autocomplete="off" autocapitalize="characters"
+           spellcheck="false" maxlength="32" required aria-describedby="{% if error %}setup-error {% endif %}h-code"
+           {%- if error %} aria-invalid="true"{% endif %} autofocus>
+    <div class="help" id="h-code">{{ t("setup.welcome.code_help", minutes=code_ttl_minutes) }}</div>
+  </div>
+  <pre class="setup-command"><code>docker compose exec web flask setup code</code></pre>
+  <button type="submit" class="btn btn-primary">{{ t("setup.welcome.submit") }}</button>
+</form>
+{% endblock %}

@@ -1,0 +1,25 @@
+{% extends "setup/_layout.html" %}
+{% import "_macros.html" as m %}
+{% import "setup/_macros.html" as s with context %}
+{% block card %}
+{{ s.stepper(2) }}
+<h1>{{ t("setup.admin.title") }}</h1>
+<p class="lead">{{ t("setup.admin.lead") }}</p>
+
+{{ m.form_error(errors, {"display_name": t("setup.admin.display_name"), "confirm_password": t("setup.admin.confirm_password")}) }}
+<form method="post" action="{{ url_for('setup.admin') }}" {{ m.validate_attrs() }}>
+  {{ m.csrf() }}
+  {{ m.field("display_name", t("setup.admin.display_name"), values.get("display_name", ""), errors, required=True,
+             autocomplete="name", help=t("setup.admin.display_name_help"), attrs='maxlength="120"') }}
+  {{ m.field("email", t("field.email"), values.get("email", ""), errors, type="email", required=True, autocomplete="username",
+             help=t("setup.admin.email_help"), validate="email", attrs='inputmode="email" autocapitalize="off" spellcheck="false" maxlength="254"') }}
+  {{ m.field("password", t("field.password"), "", errors, type="password", required=True, autocomplete="new-password",
+             help=t("setup.admin.password_help"), attrs='minlength="12" maxlength="256"') }}
+  {{ m.field("confirm_password", t("setup.admin.confirm_password"), "", errors, type="password", required=True,
+             autocomplete="new-password", attrs='maxlength="256"') }}
+  <div class="setup-actions">
+    <a class="btn btn-ghost" href="{{ url_for('setup.welcome') }}">{{ t("setup.back") }}</a>
+    <button type="submit" class="btn btn-primary">{{ t("setup.next") }}</button>
+  </div>
+</form>
+{% endblock %}

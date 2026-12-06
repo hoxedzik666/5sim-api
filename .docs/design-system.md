@@ -95,6 +95,7 @@ switch by `data-theme` on `<html>`: `dark` (default), `light`, `auto` (follows t
 | Secret display | `.secret-field` (panel, one-time link and reveal), `.copy-row` (input + copy button), `.onetime-*` (one-time view wrappers), `.timeline` (delivery steps), `.progress-note` | `user-select: all`, monospace |
 | Buyer page | `public/_layout.html`; `.public-page`, `.public-card` (`.public-card-wide`), `.public-brand`, `.public-kicker`, `.public-copy`, `.public-section`, `.public-actions`, `.public-result`, `.public-meta`; macros `secret_field()`, `copy_button()` | standalone, no panel shell or links |
 | Auth | `.auth`, `.auth-card`, `.auth-tools`, `.qr`, `.code-input`, `.steps` | login, TOTP setup |
+| Setup wizard | `setup/_layout.html` (extends `auth/_layout.html`, `.auth-card.setup-card`), macros `setup/_macros.html` `stepper(n)` → `.setup-stepper`/`.setup-step` (`is-done`/`is-current`/`is-todo`, `aria-current="step"`), `check_list()` → `.setup-checks`/`.setup-check` (`is-ok`/`-warning`/`-error`/`-info`, icon + visually-hidden state); `.setup-plan`, `.setup-summary`, `.setup-command`, `.setup-help`, `.setup-actions` | first run only (`/setup/`); tokens `--layout-setup-card`, `--setup-step-*`. On ≤520px only the current step shows its label |
 | Utilities | `.muted`, `.subtle`, `.visually-hidden`, `.preserve-lines`, `.prose`, `.grid-2`, `.grid-3`, `.spinner` | |
 
 ### State spec

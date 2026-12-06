@@ -10,10 +10,10 @@ from app.common.validation import F, validate
 from app.extensions import db
 from app.jobs.core import enqueue, now
 from app.jobs.core import serialize as job_json
-from app.models import Integration, Job, Product, ProductAction, Project, SecretRef
+from app.models import Integration, Job, NotificationChannel, Product, ProductAction, Project, SecretRef
 from app.modules import api, options, ui
+from app.services import providers
 
-TELEGRAM_BASE = "https://api.telegram.org"
 DIAGNOSTIC_JOB_TYPES = ("integration.test", "integration.send_test")
 
 
@@ -58,9 +58,19 @@ TARGET_FIELDS = ("provider", "base_url", "auth_type", "auth_header")
 def _before_save(obj: Integration, data: dict, is_new: bool) -> None:
     ensure_exists(Project, data.get("project_id"), "project_id")
     provider = data.get("provider", obj.provider)
-    if provider == "telegram_bot":
-        data["auth_type"] = "telegram_bot"
-        data["base_url"] = TELEGRAM_BASE
+    # One save path for the panel form and for POST /api/v1/integrations, so the per-provider cap is
+    # enforced for both. Existing rows above the cap keep working: only creating more is refused.
+    if is_new and providers.get(provider) is not None:
+        existing = int(db.session.scalar(
+            db.select(db.func.count()).select_from(Integration).where(Integration.provider == provider)) or 0)
+        if existing >= providers.MAX_PER_PROVIDER:
+            raise ApiError("provider_limit", f"At most {providers.MAX_PER_PROVIDER} configurations per provider",
+                           409, fields={"provider": "provider_limit"})
+    meta = providers.get(provider)
+    if meta is not None:
+        # Fixed endpoints come from the catalog, not from the form: the owner cannot mistype them.
+        for key, value in meta.defaults.items():
+            data[key] = value
     errors = {}
     if provider == "generic_rest":
         if data.get("auth_type") == "telegram_bot":
@@ -111,10 +121,21 @@ def _before_delete(obj: Integration) -> None:
 
 
 def _detail(i: Integration) -> dict:
+    """Detail context: diagnostics, the catalog entry and everything that depends on this row.
+
+    "Used in" answers the question the owner actually has before editing or deleting a connection.
+    """
     return {
         "jobs": db.session.scalars(db.select(Job).where(Job.type.in_(DIAGNOSTIC_JOB_TYPES),
                                                         Job.params["integration_id"].astext == str(i.id))
                                    .order_by(Job.id.desc()).limit(10)).all(),
+        "provider_meta": providers.get(i.provider),
+        "used_by_actions": db.session.scalars(
+            db.select(ProductAction).where(ProductAction.integration_id == i.id)
+            .order_by(ProductAction.product_id, ProductAction.position)).all(),
+        "used_by_channels": db.session.scalars(
+            db.select(NotificationChannel).where(NotificationChannel.integration_id == i.id)
+            .order_by(NotificationChannel.name)).all(),
     }
 
 
@@ -278,15 +299,14 @@ def integration_settings_context() -> dict:
     connections = db.session.scalars(db.select(Integration).order_by(Integration.name)).all()
     actions = db.session.scalars(
         db.select(ProductAction).order_by(ProductAction.product_id, ProductAction.position, ProductAction.id)).all()
-    counts: dict[str, int] = dict.fromkeys(options.PROVIDERS, 0)
-    for conn in connections:
-        counts[conn.provider] = counts.get(conn.provider, 0) + 1
     config = [{"key": key, "masked": masked,
                "set": bool(current_app.config.get(key)),
                "value": "" if masked else str(current_app.config.get(key) or "")}
               for key, masked in CONFIG_KEYS]
     return {
-        "providers": [{"id": name, "count": counts.get(name, 0)} for name in options.PROVIDERS],
+        "providers": providers.grid(),
+        "over_limit": providers.over_limit(),
+        "max_per_provider": providers.MAX_PER_PROVIDER,
         "connections": connections,
         "actions": actions,
         "products": db.session.scalars(db.select(Product).order_by(Product.name)).all(),
@@ -300,3 +320,61 @@ def integration_settings_context() -> dict:
 @require("integrations.write")
 def integration_settings_page():
     return render_template("integrations/settings.html", **integration_settings_context())
+
+
+# ── Projects: the scope an integration is bound to ───────────────────────────
+# Deliberately minimal (name, slug, status, description). The Operations Hub project module with
+# resources, runbooks and budgets is gone (migration 0007); what remains is the binding target the
+# owner needs when one hub serves more than one shop.
+
+DEFAULT_PROJECT_SLUG = "5sim-api"
+
+
+def project_json(p: Project) -> dict:
+    return {"id": p.id, "name": p.name, "slug": p.slug, "status": p.status,
+            "description": p.description,
+            "created_at": iso(p.created_at), "updated_at": iso(p.updated_at)}
+
+
+def _project_filters(query, args):
+    if args.get("q"):
+        term = f"%{args['q'][:80]}%"
+        query = query.where(or_(Project.name.ilike(term), Project.slug.ilike(term)))
+    if args.get("status"):
+        query = query.where(Project.status == args["status"])
+    return query
+
+
+def _project_before_delete(obj: Project) -> None:
+    """A project in use is not deleted silently: the owner moves the integrations first."""
+    used = db.session.scalar(db.select(db.func.count()).select_from(Integration)
+                             .where(Integration.project_id == obj.id)) or 0
+    if used:
+        raise ApiError("project_in_use", "Move or delete the integrations in this project first", 409,
+                       fields={"_form": "project_in_use"})
+
+
+def _project_detail(p: Project) -> dict:
+    return {"connections": db.session.scalars(
+        db.select(Integration).where(Integration.project_id == p.id).order_by(Integration.name)).all()}
+
+
+projects_spec = CrudSpec(
+    name="projects", model=Project, write_perm="projects.write",
+    schema={
+        "name": F("str", required=True, max_len=120),
+        "slug": F("slug", required=True, max_len=80),
+        "description": F("text", max_len=2000, default=""),
+        "status": F("str", choices=options.STATUSES, default="active"),
+    },
+    form=[FormField("name"), FormField("slug", help=True),
+          FormField("status", "select", options.enum(options.STATUSES, "status"), translate_options=True),
+          FormField("description", "textarea")],
+    columns=[Column("name", "link"), Column("slug"), Column("status", "status"),
+             Column("created_at", "datetime")],
+    filters=[Filter("q"), Filter("status", options.enum(options.STATUSES, "status"), True)],
+    apply_filters=_project_filters, order_by=Project.name, serialize=project_json,
+    before_delete=_project_before_delete,
+    detail_template="integrations/project_detail.html", detail_context=_project_detail,
+)
+register(ui, api, projects_spec)

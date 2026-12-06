@@ -48,7 +48,7 @@ def test_every_enum_and_field_is_translated(app):
             assert f"{prefix}.{value}" in en, f"{prefix}.{value}"
     specs = list({v.name: v for m in (integrations, operations, delivery)
                   for v in vars(m).values() if isinstance(v, CrudSpec)}.values())
-    assert len(specs) == 4  # integrations, schedules + delivery: products, actions
+    assert len(specs) == 5  # integrations, projects, schedules + delivery: products, actions
     for spec in specs:
         for key in ("plural", "new", "edit", "empty"):
             assert f"entity.{spec.name}.{key}" in en
@@ -121,6 +121,9 @@ def test_legacy_migration_keeps_metadata_drops_secrets_and_moves_totp(app):
         assert admin.email == "owner@example.com" and admin.must_change_password and "admin" in admin.role_names
         with app.test_request_context():
             assert crypto.decrypt(admin.mfa_secret_enc) == secret
+        # A migration drops tables that this session still holds read locks on: close it first,
+        # otherwise the DROP waits for our own idle transaction forever.
+        db.session.remove()
         upgrade()  # 0007 removes `resources` again; leave the database at head
         assert not db.inspect(db.engine).has_table("resources")
 
@@ -138,12 +141,16 @@ def test_migration_0007_drops_the_v1_modules_both_ways(app):
         inspector = db.inspect(db.engine)
         return {t for t in V1_TABLES + KEPT_TABLES if inspector.has_table(t)}
 
+    def migrate(run, **kwargs):
+        db.session.remove()  # no open transaction may block the DDL of the migration
+        run(**kwargs)
+
     def integration_columns():
         return {c["name"] for c in db.inspect(db.engine).get_columns("integrations")}
 
     with app.app_context():
         assert tables() == set(KEPT_TABLES)
-        downgrade(revision="0006")
+        migrate(downgrade, revision="0006")
         assert tables() == set(V1_TABLES) | set(KEPT_TABLES)
         assert "project_id" in integration_columns()
         inspector = db.inspect(db.engine)
@@ -152,7 +159,7 @@ def test_migration_0007_drops_the_v1_modules_both_ways(app):
         db.session.execute(text("INSERT INTO app_settings (key, value) VALUES "
                                 "('retention.monitor_checks_days', '30'::jsonb) ON CONFLICT (key) DO NOTHING"))
         db.session.commit()
-        upgrade()
+        migrate(upgrade)
         assert tables() == set(KEPT_TABLES)
         assert "project_id" in integration_columns()
         assert db.session.scalar(

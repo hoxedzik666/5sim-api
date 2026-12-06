@@ -17,6 +17,9 @@
   {% set label = labels[f.name] %}
   {% set sch = spec.schema.get(f.name) %}
   {% set help = t("help." ~ spec.name ~ "." ~ f.name) if f.help else t_or("help." ~ spec.name ~ "." ~ f.name, "") %}
+  {#- An integration field says what *this* provider expects when the catalogue has that text. -#}
+  {% set fp = provider_meta((values.get("provider") if values else none) or (obj.provider if obj else none)) if spec.name == "integrations" else none %}
+  {% set help = (t_or(fp.field_help_key(f.name), "") if fp else "") or help %}
   {% set required = sch.required if sch is not none else False %}
   {% set raw = values.get(f.name) if values else None %}
   {% set value = raw if (raw is not none or obj or request.method == "POST") else (sch.default if sch is not none else None) %}
@@ -58,6 +61,45 @@
   {% if layout.advanced %}{% set placed.names = placed.names + layout.advanced.fields %}{% endif %}
 {% endif %}
 {% set show_when = (layout.show_when if layout else none) or {} %}
+
+{#- Setup help for the chosen provider (integrations only; every other entity renders as before).
+    The provider comes from ?provider=<id>, from the submitted form or from the row being edited.
+    The example values live in the catalogue and are deliberately fake. -#}
+{% if spec.name == "integrations" %}
+  {% set guide = provider_meta((values.get("provider") if values else none) or (obj.provider if obj else none)) %}
+  {% if guide %}
+  <section class="panel provider-guide" aria-labelledby="provider-guide-heading">
+    <div class="panel-head">
+      <h2 id="provider-guide-heading" class="provider-guide-heading">
+        <span class="provider-icon"><i class="bi {{ guide.icon }}" aria-hidden="true"></i></span>{{ t(guide.name_key) }}
+      </h2>
+    </div>
+    <div class="panel-body provider-guide-body">
+      <div class="provider-guide-part">
+        <h3 class="provider-guide-title">{{ t("provider.purpose_title") }}</h3>
+        <p class="provider-purpose">{{ t(guide.purpose_key) }}</p>
+      </div>
+      <div class="provider-guide-part">
+        <h3 class="provider-guide-title">{{ t("provider.setup_title") }}</h3>
+        <ol class="steps">{% for step in guide.step_keys %}<li>{{ t(step) }}</li>{% endfor %}</ol>
+      </div>
+      <div class="provider-guide-part">
+        <h3 class="provider-guide-title">{{ t("provider.example_title") }}</h3>
+        <pre class="json provider-example">{{ t(guide.example_key) }}</pre>
+      </div>
+      <div class="provider-guide-part">
+        <h3 class="provider-guide-title">{{ t("provider.test_title") }}</h3>
+        <p class="provider-purpose">{{ t("provider." ~ guide.id ~ ".test") }}</p>
+      </div>
+    </div>
+  </section>
+  {% elif obj %}
+  <p class="inline-hint is-info">
+    <i class="bi bi-info-circle" aria-hidden="true"></i>
+    <span class="hint-body">{{ t("provider.unknown") }}</span>
+  </p>
+  {% endif %}
+{% endif %}
 
 <div class="panel"><div class="panel-body">
 <form method="post" class="form" {{ m.validate_attrs() }}>

@@ -61,10 +61,22 @@ def _pending_user() -> User | None:
     return user if user is not None and user.is_active else None
 
 
+def _no_users_yet() -> bool:
+    from app.modules.setup import users_exist
+
+    try:
+        return not users_exist()
+    except Exception:  # database down or not migrated: keep the sign-in page working
+        db.session.rollback()
+        return False
+
+
 @bp.route("/login", methods=["GET", "POST"])
 def login():
     if current_user.is_authenticated:
         return redirect(url_for("ui.overview"))
+    if request.method == "GET" and _no_users_yet():
+        return redirect(url_for("setup.welcome"))  # fresh install: first-run wizard (app/modules/setup.py)
     error, status, email = None, 200, ""
     if request.method == "POST":
         email = request.form.get("email", "").strip().lower()[:254]

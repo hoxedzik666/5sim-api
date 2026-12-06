@@ -1,10 +1,12 @@
 """Choice lists shared by forms, filters and validation."""
 from app.extensions import db
 from app.models import Integration, Product, Project, User
+from app.services.providers import PROVIDER_IDS
 
 STATUSES = ("active", "paused", "deprecated", "archived")
 ENVIRONMENTS = ("production", "staging", "development", "test")
-PROVIDERS = ("generic_rest", "telegram_bot")
+#: Single source of truth: the provider catalog in `app/services/providers.py`.
+PROVIDERS = PROVIDER_IDS
 AUTH_TYPES = ("none", "bearer", "header", "basic", "telegram_bot")
 SEVERITIES = ("info", "warning", "critical")
 CHANNEL_KINDS = ("email", "telegram_bot")

@@ -130,12 +130,56 @@ def telegram_call(token: str, method: str, payload: dict[str, Any] | None = None
     return CheckResult(False, resp.status_code, latency, _scrub(str(body.get("description", "error")), token))
 
 
+def json_check(url: str, *, headers: dict[str, str] | None = None, secret: str | None = None,
+               timeout: int | None = None) -> CheckResult:
+    """GET a small JSON document. `data` carries the parsed body so a caller can summarise it;
+    the body never reaches the job result unredacted — callers pick the fields they show."""
+    timeout = timeout or current_app.config["OUTBOUND_TIMEOUT_SEC"]
+    started = time.monotonic()
+    try:
+        resp = _get(url, headers=headers or {}, auth=None, timeout=timeout)
+        body = resp.json()
+    except BlockedDestination as exc:
+        return CheckResult(False, None, None, str(exc))
+    except (requests.RequestException, ValueError) as exc:
+        return CheckResult(False, None, None, _scrub(type(exc).__name__, secret))
+    latency = int((time.monotonic() - started) * 1000)
+    ok = 200 <= resp.status_code < 300
+    return CheckResult(ok, resp.status_code, latency, f"HTTP {resp.status_code}",
+                       data=body if isinstance(body, dict) else None)
+
+
+#: Public XMR/USD quote. Keyless on the free CoinGecko API; see `price.refresh`.
+COINGECKO_RATE_PATH = "/simple/price?ids=monero&vs_currencies=usd"
+
+
 def test_integration(integration: Integration) -> CheckResult:
     secret = integration_secret(integration)
     if integration.provider == "telegram_bot":
         if not secret:
             return CheckResult(False, None, None, "missing_secret")
         return telegram_call(secret, "getMe")
+    if integration.provider == "fivesim":
+        # The 5SIM profile endpoint is the cheapest authenticated read; it returns the balance.
+        if not secret:
+            return CheckResult(False, None, None, "missing_secret")
+        base = (integration.base_url or "https://5sim.net/v1").rstrip("/")
+        result = json_check(f"{base}/user/profile", headers={"Authorization": f"Bearer {secret}",
+                                                             "Accept": "application/json"}, secret=secret)
+        if result.ok and result.data:
+            return CheckResult(True, result.status_code, result.latency_ms,
+                               f"balance {result.data.get('balance')}",
+                               data={"balance": result.data.get("balance")})
+        return result
+    if integration.provider == "coingecko":
+        base = (integration.base_url or "https://api.coingecko.com/api/v3").rstrip("/")
+        result = json_check(base + COINGECKO_RATE_PATH)
+        rate = (result.data or {}).get("monero", {}).get("usd") if result.data else None
+        if result.ok and rate:
+            return CheckResult(True, result.status_code, result.latency_ms, f"XMR/USD {rate}",
+                               data={"usd": rate})
+        return CheckResult(False, result.status_code, result.latency_ms,
+                           result.message if not result.ok else "no_rate_in_response")
     if not integration.base_url:
         return CheckResult(False, None, None, "missing_base_url")
     url = integration.base_url.rstrip("/") + (integration.health_path or "")

@@ -300,7 +300,7 @@ def tg_generator(params: dict[str, Any], job: Job) -> dict[str, Any] | None:
     phone = params["phone"]
     created_by = params.get("created_by")
 
-    client = fsvc.FiveSimClient(current_app.config["FIVESIM_API_KEY"])
+    client = fsvc.FiveSimClient(fsvc.resolve_api_key())
     product = db.session.get(Product, product_id)
     if not product:
         raise PermanentJobError(f"product {product_id} not found")

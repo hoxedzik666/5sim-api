@@ -1,0 +1,40 @@
+{% extends "setup/_layout.html" %}
+{% import "_macros.html" as m %}
+{% import "setup/_macros.html" as s with context %}
+{% block card %}
+{{ s.stepper(3) }}
+<h1>{{ t("setup.security.title") }}</h1>
+<p class="lead">{{ t("setup.security.lead") }}</p>
+
+{% if error %}<div class="flash flash-error" id="setup-error" role="alert" tabindex="-1" data-error-summary>{{ t(error) }}</div>
+{% elif blocking %}<div class="flash flash-error" role="status">{{ t("setup.security.blocking") }}</div>{% endif %}
+
+<section class="setup-summary" aria-labelledby="summary-title">
+  <div class="setup-summary-head">
+    <h2 id="summary-title">{{ t("setup.security.account") }}</h2>
+    <a class="btn btn-ghost btn-sm" href="{{ url_for('setup.admin') }}">{{ t("setup.security.edit_account") }}</a>
+  </div>
+  {{ m.kv([(t("setup.admin.display_name"), admin.display_name), (t("field.email"), admin.email), (t("setup.security.role"), t("setup.security.role_admin"))]) }}
+</section>
+
+{{ s.check_list(checks, s.SERVICE_CHECKS, t("setup.checks.services")) }}
+{{ s.check_list(checks, s.CONFIG_CHECKS, t("setup.checks.config")) }}
+
+<details class="setup-help">
+  <summary>{{ t("setup.security.fix_title") }}</summary>
+  <p>{{ t("setup.security.fix_env") }}</p>
+  <pre class="setup-command"><code>python3 scripts/setup_env.py --profile production</code></pre>
+  <p>{{ t("setup.security.fix_restart") }}</p>
+  <pre class="setup-command"><code>docker compose up -d --build</code></pre>
+  <p class="subtle">{{ t("setup.security.no_values") }}</p>
+</details>
+
+<form method="post" action="{{ url_for('setup.finish') }}">
+  {{ m.csrf() }}
+  <div class="setup-actions">
+    <a class="btn btn-ghost" href="{{ url_for('setup.admin') }}">{{ t("setup.back") }}</a>
+    <button type="submit" class="btn btn-primary"{% if blocking %} disabled aria-describedby="finish-help"{% endif %}>{{ t("setup.security.submit") }}</button>
+  </div>
+  <p class="help setup-finish-help" id="finish-help">{{ t("setup.security.blocking_help") if blocking else t("setup.security.submit_help") }}</p>
+</form>
+{% endblock %}
