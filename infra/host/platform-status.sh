@@ -22,7 +22,7 @@ STATUS_DIR=${STATUS_DIR:-/var/lib/platform/status}
 WG_IF=${WG_IF:-wg0}
 PEERS_MAP=${PEERS_MAP:-/etc/platform/wg-peers.map}
 # Space-separated database:directory:glob triples.
-BACKUP_SOURCES=${BACKUP_SOURCES:-"hub:/opt/5sim-api/backups:hub_*.dump"}
+BACKUP_SOURCES=${BACKUP_SOURCES:-"hub:/opt/5sim-api/backups:hub_*.dump waf:/opt/5sim-api/backups:waf_*.dump"}
 # mtime of this file = last successful restore test (touch it after scripts/restore_test.sh passes).
 RESTORE_TEST_STAMP=${RESTORE_TEST_STAMP:-/var/lib/platform/last_restore_test}
 # Space-separated name:path pairs of PUBLIC certificates.

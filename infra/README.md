@@ -156,8 +156,9 @@ rotates with a new key id: add `waf/keys/<new>.pub` to the gateway image first, 
 
 DATA SAFETY: the hub database volume is the existing external volume; never run this stack's `db`
 and the old stack's `db` at the same time (same data directory). `waf_db_data` holds panel config,
-users, audit and events and **is not yet in any backup job** (`scripts/backup.sh` covers the hub
-only) - owner gap before phase 4. `waf-db` init scripts run only on an empty volume; if
+users, audit and events: back it up with `TARGET=waf DB_CONTAINER=platform-waf-db-1 bash
+scripts/backup.sh` (the hub in this stack: `DB_CONTAINER=platform-db-1 bash scripts/backup.sh`) before
+phase 4, and test a restore into a scratch database. `waf-db` init scripts run only on an empty volume; if
 `10-roles.sh` fails, run it by hand in the container (existing roles are skipped).
 
 ## Docker socket exception (D1)
@@ -220,7 +221,7 @@ for n in $(python3 -c "import yaml;print(' '.join(yaml.safe_load(open('infra/com
 | 0 Host | `host/nftables.conf.example`, `host/docker-after-wg.conf`, `wireguard/*.example`, daemon.json note | `scripts/backup.sh` first; test from a console session |
 | 1 Edge | `cloudflared/config.yml.example`, `gateway/realip.conf`, `CLOUDFLARE.md` checklist | replace the v1 realip before the tunnel goes live |
 | 2 Networks | `compose.yml` hub services and networks, `gateway/*` | stop the old stack's `db` first (same volume); drain RQ queues (new redis volume) |
-| 3 WAF control | waf-redis (`waf-redis/start.sh`), waf-db (`waf-db/initdb/`), panels-migrate, event-sink, waf-publisher, gateway `WAF_REDIS_*` | waf-db backup job is an owner gap |
+| 3 WAF control | waf-redis (`waf-redis/start.sh`), waf-db (`waf-db/initdb/`), panels-migrate, event-sink, waf-publisher, gateway `WAF_REDIS_*` | schedule `TARGET=waf DB_CONTAINER=platform-waf-db-1 bash scripts/backup.sh` next to the hub backup and copy both off the host |
 | 4 Panels | mgmt-gateway (`mgmt/nginx.conf`, `pki/`), waf-panel, infra-admin, infra-status, socket-proxy, `host/platform-status.*` | test from outside WireGuard and without a client certificate: closed |
 | 5-7 Deception | `gateway/*` | apps stay `monitor` until the owner switches |
 | 8 Next app | new `apps.d/<app>.conf`, `app-<n>-public`, `admin-<n>`, `data-<n>` networks | `docker-service-onboarding` workflow |
