@@ -8,3 +8,14 @@ cloudflared/*.json
 cloudflared/config.yml
 wireguard/*.conf
 host/nftables.conf
+host/platform-status.env
+host/wg-peers.map
+# PKI output must live outside the repository (pki.sh refuses git work trees); belt and braces:
+pki/out/
+pki/**/*.key
+pki/**/*.p12
+pki/**/*.pfx
+pki/**/*.csr
+pki/**/*.crl
+pki/**/*.crt
+pki/**/*.pem

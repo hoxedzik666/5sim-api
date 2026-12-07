@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% from "_macros.html" import stage_badge %}
+{% block title %}{{ t("nav.payloads") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h2>{{ t("nav.payloads") }}</h2><div class="muted">{{ t("payloads.intro") }}</div></div></div>
+<section class="panel">
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("payloads.fingerprint") }}</th><th>{{ t("rules.rule") }}</th><th>{{ t("apps.app") }}</th><th>{{ t("payloads.excerpt") }}</th><th class="num">{{ t("payloads.seen") }}</th><th>{{ t("rules.stage") }}</th><th>{{ t("payloads.first_last") }}</th><th></th></tr></thead>
+    <tbody>{% for p in rows %}{% set txt = text(p) %}
+    <tr>
+      <td><code>{{ p.id }}</code></td>
+      <td>{{ p.rule }}<div class="subtle">{{ p.category }} · {{ p.target | inert }}</div></td><td>{{ p.app or "—" }}</td>
+      <td>{% if txt %}<pre class="payload">{{ txt | inert }}</pre>{% elif p.minimized %}<span class="subtle">{{ t("payloads.minimized") }}</span>{% else %}<span class="subtle">{{ t("payloads.no_excerpt") }}</span>{% endif %}</td>
+      <td class="num">{{ p.count | num }}</td><td>{{ stage_badge(p.stage) }}</td>
+      <td class="nowrap subtle">{{ p.first_seen | dt }}<br>{{ p.last_seen | dt }}</td>
+      <td>{% if has_role("operator") %}<a class="btn btn-sm btn-ghost" href="{{ url_for('waf.rule_new', category=p.category, **{'from': p.id}) }}">{{ t("payloads.draft_rule") }}</a>{% endif %}</td>
+    </tr>
+    {% else %}<tr><td colspan="8" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}

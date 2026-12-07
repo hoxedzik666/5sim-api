@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, stepup_field %}
+{% block title %}{{ t("users.title") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("users.title") }}</h1><div class="muted">{{ t("users.intro") }}</div></div></div>
+<section class="panel">
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("auth.email") }}</th><th>{{ t("users.role") }}</th><th>{{ t("users.status") }}</th><th>{{ t("users.totp") }}</th><th>{{ t("users.cert_cn") }}</th><th>{{ t("users.last_login") }}</th><th>{{ t("users.actions") }}</th></tr></thead>
+    <tbody>
+    {% for u in users %}
+    <tr>
+      <td>{{ u.email }}</td><td>{{ t("role." ~ u.role) }}</td>
+      <td>{% if u.is_enabled %}<span class="badge badge-success">{{ t("users.enabled") }}</span>{% else %}<span class="badge badge-neutral">{{ t("users.disabled") }}</span>{% endif %}</td>
+      <td>{{ t("users.totp_yes") if u.totp_secret_enc else t("users.totp_no") }}</td>
+      <td>{% if u.client_cert_cn %}<code>{{ u.client_cert_cn }}</code>{% else %}—{% endif %}</td>
+      <td class="nowrap">{{ u.last_login_at | dt }}</td>
+      <td>
+        <details class="row-actions"><summary class="btn btn-sm btn-ghost stepup-btn">&#128274; {{ t("users.edit") }}</summary>
+          <form method="post" action="{{ url_for('admin.user_update', user_id=u.id) }}" class="form-stack">
+            {{ csrf() }}<input type="hidden" name="action" value="update">
+            <label>{{ t("users.role") }}<select class="input" name="role">{% for r in roles %}<option value="{{ r }}"{% if r == u.role %} selected{% endif %}>{{ t("role." ~ r) }}</option>{% endfor %}</select></label>
+            <label class="check"><input type="checkbox" name="enabled" value="1"{% if u.is_enabled %} checked{% endif %}> {{ t("users.enabled") }}</label>
+            <label>{{ t("users.cert_cn") }}<input class="input input-wide" name="client_cert_cn" value="{{ u.client_cert_cn or '' }}" maxlength="128"></label>
+            {{ stepup_field(always=true) }}
+            <button class="btn btn-primary" type="submit">{{ t("users.save") }}</button>
+          </form>
+          <form method="post" action="{{ url_for('admin.user_update', user_id=u.id) }}" class="form-stack">
+            {{ csrf() }}<input type="hidden" name="action" value="reset_totp">
+            {{ stepup_field(always=true) }}
+            <button class="btn" type="submit">{{ t("users.reset_totp") }}</button>
+          </form>
+        </details>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+<section class="panel setting stepup">
+  <h3>{{ t("users.new") }}</h3>
+  <form method="post" action="{{ url_for('admin.user_create') }}" class="form-grid">
+    {{ csrf() }}
+    <label>{{ t("auth.email") }}<input class="input input-wide" type="email" name="email" required maxlength="254"></label>
+    <label>{{ t("users.role") }}<select class="input" name="role">{% for r in roles %}<option value="{{ r }}"{% if r == 'viewer' %} selected{% endif %}>{{ t("role." ~ r) }}</option>{% endfor %}</select></label>
+    <label>{{ t("users.initial_password") }}<input class="input input-wide" type="password" name="password" autocomplete="new-password" required minlength="12" maxlength="256"></label>
+    {{ stepup_field(always=true) }}
+    <button class="btn btn-primary" type="submit">{{ t("users.create") }}</button>
+  </form>
+  <p class="subtle">{{ t("users.new_help") }}</p>
+</section>
+{% endblock %}

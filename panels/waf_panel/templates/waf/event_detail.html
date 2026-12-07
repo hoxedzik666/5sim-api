@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "_macros.html" import action_badge, state_badge %}
+{% block title %}{{ t("events.detail") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("events.detail") }} #{{ e.id }}</h1><div class="muted">{{ e.ts | dt }} · schema {{ e.schema }}</div></div><a href="{{ url_for('waf.events') }}">← {{ t("nav.events") }}</a></div>
+<div class="grid-2">
+<section class="panel"><dl class="kv">
+  <dt>{{ t("events.request") }}</dt><dd><pre class="payload">{{ e.method }} {{ e.host | inert }}{{ e.path | inert }}</pre></dd>
+  <dt>{{ t("events.client") }}</dt><dd><a href="{{ url_for('waf.events', ip=e.client_ip) }}"><code>{{ e.client_ip }}</code></a> {{ e.country or "" }}</dd>
+  <dt>{{ t("apps.app") }}</dt><dd>{{ e.app or "—" }}</dd>
+  <dt>{{ t("events.mode") }}</dt><dd>{{ e.mode }}</dd>
+  <dt>{{ t("events.action") }}</dt><dd>{{ action_badge(e.action) }} {% if e.would %}{{ t("events.would", action=e.would) }}{% endif %} · {{ t("events.recommended") }} {{ e.recommended }}</dd>
+  <dt>{{ t("events.profile") }}</dt><dd>{{ e.deception_profile or "—" }}</dd>
+  <dt>{{ t("rules.score") }}</dt><dd>{{ "%g" | format(e.score) }} / {{ "%g" | format(e.score_total) }}{% if e.ratelimited %} · <span class="badge badge-warning">ratelimited</span>{% endif %}</dd>
+  <dt>{{ t("ips.state") }}</dt><dd>{% if e.rep_state %}{{ state_badge(e.rep_state) }} {{ e.rep_score | round(0) | int }}{% else %}—{% endif %}</dd>
+  <dt>{{ t("ips.signals") }}</dt><dd>{% for s in e.signals %}<span class="chip">{{ s }}</span>{% else %}—{% endfor %}</dd>
+  <dt>{{ t("events.request_id") }}</dt><dd><code>{{ e.request_id or "—" }}</code> {% if e.cf_ray %}· CF-Ray <code>{{ e.cf_ray }}</code>{% endif %}</dd>
+  <dt>{{ t("events.ruleset") }}</dt><dd><code>{{ e.ruleset_version }}</code></dd>
+  <dt>{{ t("events.payloads") }}</dt><dd>{% for p in e.payload_ids %}<code>{{ p }}</code> {% else %}—{% endfor %}</dd>
+</dl></section>
+<section class="panel"><h3>{{ t("events.matches") }}</h3>
+  <div class="table-wrap"><table class="data"><thead><tr><th>{{ t("rules.rule") }}</th><th>{{ t("rules.category") }}</th><th>{{ t("rules.stage") }}</th><th>{{ t("events.target") }}</th><th class="num">{{ t("rules.score") }}</th></tr></thead>
+  <tbody>{% for m in e.matches %}<tr><td>{{ m.id }}</td><td>{{ m.category }}</td><td>{{ m.stage }}</td><td><code>{{ m.target | inert }}</code></td><td class="num">{{ m.score }}</td></tr>
+  {% else %}<tr><td colspan="5" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody></table></div>
+  {% if e.skipped %}<p class="subtle">{{ t("events.skipped") }}: {% for s in e.skipped %}<code>{{ s | inert }}</code> {% endfor %}</p>{% endif %}
+</section>
+</div>
+{% endblock %}

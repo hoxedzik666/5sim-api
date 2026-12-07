@@ -34,6 +34,21 @@ EVENT_FIELDS: dict[str, type | tuple[type, ...]] = {
 MATCH_FIELDS = {"id": str, "category": str, "score": (int, float), "stage": str, "target": str}
 ACTIONS = {"allow", "log", "challenge", "block"}
 MODES = {"monitor", "challenge", "enforce"}
+# Schema 2 (INFRA_V2 6.10, contract section 8): schema 1 fields plus per-app, deception and reputation data.
+EVENT_FIELDS_V2: dict[str, type | tuple[type, ...]] = {
+    **EVENT_FIELDS, "app": str, "reputation": dict, "payload_ids": list, "country": str, "signals": list,
+}
+EVENT_OPTIONAL_V2: dict[str, type | tuple[type, ...]] = {"would": str, "deception_profile": str, "cf_ray": str, "status": int}
+ACTIONS_V2 = ACTIONS | {"deceive"}
+EVENT_MODES_V2 = {"monitor", "deceive", "challenge", "enforce"}
+WOULD = {"allow", "deceive", "challenge"}
+SIGNALS = {"honeypot", "canary", "scanner", "404-burst", "ratelimit"}
+REPUTATION_STATES = {"clean", "watch", "suspicious", "confirmed"}
+APP_ID = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+COUNTRY = re.compile(r"^(?:[A-Z]{2}|T1)$")
+CF_RAY = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+PAYLOAD_ID = re.compile(r"^[0-9a-f]{8}$")
+PROFILE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 
 def lua_binary() -> str:
@@ -209,18 +224,69 @@ def extract_event(line: str) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
-def validate_event(e: dict[str, Any]) -> list[str]:
+def _type_errors(e: dict[str, Any], fields: dict[str, type | tuple[type, ...]], required: bool) -> list[str]:
     errs = []
-    for key, typ in EVENT_FIELDS.items():
+    for key, typ in fields.items():
         if key not in e:
-            errs.append(f"missing {key}")
-        elif not isinstance(e[key], typ) or (typ is int and isinstance(e[key], bool)):
+            if required:
+                errs.append(f"missing {key}")
+        elif not isinstance(e[key], typ) or (typ is int and isinstance(e[key], bool)) or (
+                isinstance(typ, tuple) and int in typ and isinstance(e[key], bool)):
             errs.append(f"{key} has type {type(e[key]).__name__}")
-    if e.get("schema") != 1:
-        errs.append("unsupported schema")
-    if e.get("action") not in ACTIONS:
+    return errs
+
+
+def _schema2_errors(e: dict[str, Any]) -> list[str]:
+    errs = []
+    if isinstance(e.get("app"), str) and not APP_ID.match(e["app"]):
+        errs.append("app is not an app id")
+    rep = e.get("reputation")
+    if isinstance(rep, dict):
+        score = rep.get("score")
+        if set(rep) != {"score", "state"} or not isinstance(score, (int, float)) or isinstance(score, bool) \
+                or rep.get("state") not in REPUTATION_STATES:
+            errs.append("reputation must be {score, state}")
+    ids = e.get("payload_ids")
+    if isinstance(ids, list) and (len(ids) > 16 or any(not isinstance(i, str) or not PAYLOAD_ID.match(i) for i in ids)):
+        errs.append("payload_ids must be at most 16 fingerprints (8 hex characters)")
+    if isinstance(e.get("country"), str) and not COUNTRY.match(e["country"]):
+        errs.append("country must be two uppercase letters, T1 or XX")
+    sig = e.get("signals")
+    if isinstance(sig, list) and (any(s not in SIGNALS for s in sig if isinstance(s, str))
+                                  or any(not isinstance(s, str) for s in sig) or len(set(map(str, sig))) != len(sig)):
+        errs.append(f"signals must be unique values from {sorted(SIGNALS)}")
+    if "would" in e:
+        if e.get("mode") != "monitor":
+            errs.append("would is only allowed in monitor mode")
+        elif e["would"] not in WOULD:
+            errs.append(f"would {e['would']!r} unknown")
+    if "deception_profile" in e:
+        if e.get("action") != "deceive":
+            errs.append("deception_profile is only allowed with action deceive")
+        elif isinstance(e["deception_profile"], str) and not PROFILE.match(e["deception_profile"]):
+            errs.append("deception_profile is not a profile name")
+    if isinstance(e.get("cf_ray"), str) and not CF_RAY.match(e["cf_ray"]):
+        errs.append("cf_ray must be 1-64 characters of [A-Za-z0-9-]")
+    return errs
+
+
+def validate_event(e: dict[str, Any]) -> list[str]:
+    """Schema 1 and 2 are both accepted (waf-event-schema.md compatibility rule)."""
+    schema = e.get("schema")
+    v2 = schema == 2 and not isinstance(schema, bool)
+    if v2:
+        errs = _type_errors(e, EVENT_FIELDS_V2, True) + _type_errors(e, EVENT_OPTIONAL_V2, False)
+        allowed = set(EVENT_FIELDS_V2) | set(EVENT_OPTIONAL_V2)
+        actions, modes = ACTIONS_V2, EVENT_MODES_V2
+    else:
+        errs = _type_errors(e, EVENT_FIELDS, True)
+        allowed = set(EVENT_FIELDS) | {"status"}
+        actions, modes = ACTIONS, MODES
+        if schema != 1 or isinstance(schema, bool):
+            errs.append("unsupported schema")
+    if e.get("action") not in actions:
         errs.append(f"action {e.get('action')!r} unknown")
-    if e.get("mode") not in MODES:
+    if e.get("mode") not in modes:
         errs.append(f"mode {e.get('mode')!r} unknown")
     if "?" in str(e.get("path", "")):
         errs.append("path contains a query string (events must not carry query values)")
@@ -228,9 +294,11 @@ def validate_event(e: dict[str, Any]) -> list[str]:
         if not isinstance(m, dict) or any(not isinstance(m.get(k), t) for k, t in MATCH_FIELDS.items()):
             errs.append("malformed match entry")
             break
-    extra = set(e) - set(EVENT_FIELDS) - {"status"}
+    if v2:
+        errs += _schema2_errors(e)
+    extra = set(e) - allowed
     if extra:
-        errs.append(f"unexpected fields {sorted(extra)} (schema 1 allows no header or body data)")
+        errs.append(f"unexpected fields {sorted(extra)} (events allow no header or body data)")
     return errs
 
 
@@ -238,11 +306,19 @@ def format_event(e: dict[str, Any]) -> str:
     matches = e.get("matches") if isinstance(e.get("matches"), list) else []
     rules = ", ".join(f"{m.get('id')}({m.get('category')},{m.get('score')},{m.get('stage')})"
                       for m in matches if isinstance(m, dict))
+    extra = ""
+    if e.get("schema") == 2:
+        rep = e.get("reputation") if isinstance(e.get("reputation"), dict) else {}
+        signals = e.get("signals") if isinstance(e.get("signals"), list) else []
+        extra = (f" app={e.get('app')} rep={rep.get('state')}/{rep.get('score')} country={e.get('country')}"
+                 + (f" would={e.get('would')}" if "would" in e else "")
+                 + (f" profile={e.get('deception_profile')}" if "deception_profile" in e else "")
+                 + (f" signals={','.join(map(str, signals))}" if signals else ""))
     return redact(
         f"[{e.get('mode')}] {str(e.get('action') or '?').upper()} (recommended {e.get('recommended')}) "
         f"score {e.get('score')}/{e.get('score_total')} {e.get('method')} {e.get('host')}{e.get('path')} "
         f"from {e.get('client_ip')} req={e.get('request_id')} rules={rules or '-'} ruleset={e.get('ruleset_version')}"
-        + (" RATELIMITED" if e.get("ratelimited") else "")
+        + (" RATELIMITED" if e.get("ratelimited") else "") + extra
     )
 
 

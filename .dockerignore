@@ -26,3 +26,16 @@ appdb_dump_*.sql
 .vscode
 tests
 node_modules
+# Nested caches (the plain patterns above only match at the context root)
+**/__pycache__
+**/*.pyc
+# Owner secrets and key material under infra/ must never enter any build context
+infra/secrets
+infra/mgmt/tls
+infra/pki/out
+**/*.key
+**/*.p12
+**/*.pfx
+# Panel tests are not part of the runtime image
+panels/**/tests
+panels/tests

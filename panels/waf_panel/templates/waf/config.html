@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, stepup_field, diff, kind_badge %}
+{% block title %}{{ t("nav.config") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h2>{{ t("nav.config") }}</h2><div class="muted">{{ t("config.intro") }}</div></div></div>
+<section class="panel">
+  <div class="panel-head"><h3>{{ t("config.draft_vs_published") }}</h3>
+    <span class="subtle">{{ t("config.latest", id=latest.id if latest else "—") }} · {{ t("config.published", id=published.id if published else "—") }}</span></div>
+  {% if pending %}<p class="flash flash-info">{{ t("config.pending", id=pending.id, version=pending.config_version_id) }}</p>{% endif %}
+  {% if cls is none %}<p class="muted">{{ t("config.no_versions") }}</p>
+  {% elif not cls.changes %}<p class="muted">{{ t("config.in_sync") }}</p>
+  {% else %}
+    {% if cls.weakening %}<p class="flash flash-warning">&#128274; {{ t("config.weakening_publish") }}</p>{% endif %}
+    {{ diff(cls.changes) }}
+    {% if has_role("operator") %}
+    <form method="post" action="{{ url_for('waf.config_publish') }}" class="form-stack{% if cls.weakening %} setting stepup{% endif %}">
+      {{ csrf() }}
+      {% if cls.weakening %}{{ stepup_field(always=true) }}{% endif %}
+      <button class="btn btn-primary{% if cls.weakening %} stepup-btn{% endif %}" type="submit">{{ t("config.publish") }}</button>
+    </form>
+    {% endif %}
+  {% endif %}
+</section>
+<div class="grid-2">
+<section class="panel"><h3>{{ t("config.versions") }}</h3>
+  <div class="table-wrap"><table class="data"><thead><tr><th>#</th><th>{{ t("audit.when") }}</th><th>{{ t("audit.actor") }}</th><th>{{ t("config.comment") }}</th><th>{{ t("diff.kind") }}</th></tr></thead>
+  <tbody>{% for v in versions %}<tr><td>{{ v.id }}</td><td class="nowrap">{{ v.created_at | dt }}</td><td>{{ v.created_by_label }}</td><td>{{ v.comment | inert }}</td><td>{{ kind_badge("weakening" if v.weakening else "tightening") }}</td></tr>
+  {% else %}<tr><td colspan="5" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody></table></div>
+</section>
+<section class="panel"><h3>{{ t("config.requests") }}</h3>
+  <div class="table-wrap"><table class="data"><thead><tr><th>#</th><th>{{ t("audit.when") }}</th><th>{{ t("audit.actor") }}</th><th>{{ t("config.version") }}</th><th>{{ t("config.status") }}</th><th>{{ t("config.serial") }}</th></tr></thead>
+  <tbody>{% for r in requests %}<tr><td>{{ r.id }}</td><td class="nowrap">{{ r.created_at | dt }}</td><td>{{ r.requested_by_label }}{% if r.stepup %} &#128274;{% endif %}</td><td>{{ r.config_version_id }}</td>
+    <td><span class="badge {{ {'published':'badge-success','failed':'badge-danger','pending':'badge-info'}.get(r.status, 'badge-neutral') }}">{{ r.status }}</span>{% if r.error_code %} <code>{{ r.error_code }}</code>{% endif %}</td><td>{{ r.serial or "—" }}</td></tr>
+  {% else %}<tr><td colspan="6" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody></table></div>
+</section>
+</div>
+<section class="panel"><h3>{{ t("config.snapshots") }}</h3>
+  <div class="table-wrap"><table class="data"><thead><tr><th>{{ t("config.serial") }}</th><th>{{ t("config.version") }}</th><th>{{ t("config.reason") }}</th><th>{{ t("config.key") }}</th><th>{{ t("config.issued") }}</th><th>{{ t("config.expires") }}</th><th>SHA-256</th></tr></thead>
+  <tbody>{% for s in snaps %}<tr><td>{{ s.serial }}</td><td>{{ s.config_version_id }}</td><td>{{ s.reason }}</td><td><code>{{ s.key_id }}</code></td><td class="nowrap">{{ s.issued_at | dt }}</td><td class="nowrap">{{ s.expires_at | dt }}</td><td><code class="subtle">{{ s.sha256[:16] }}…</code></td></tr>
+  {% else %}<tr><td colspan="7" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody></table></div>
+</section>
+{% endblock %}

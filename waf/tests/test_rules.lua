@@ -53,4 +53,16 @@ function T.rejects_backtracking_and_malformed_patterns(t)
   t.eq(rules.pattern_problem("%.%./"), nil)
   t.eq(rules.pattern_problem("^/wp%-admin.*"), nil)
 end
+function T.rule_apps_field_is_validated(t)
+  local function rs(apps)
+    return { schema = 1, version = "v", thresholds = { challenge = 10, block = 20 }, rules = {
+      { id = "WAF-0001", version = 1, stage = "experimental", category = "sqli", description = "apps field test",
+        targets = { "args" }, operator = "contains", value = "union", score = 5, apps = apps } } }
+  end
+  t.eq(#rules.validate(rs({ "hub", "default" })), 0)
+  t.eq(#rules.validate(rs(nil)), 0)
+  for _, bad in ipairs({ {}, "hub", { "Hub" }, { 1 }, { "x" }, { string.rep("a", 40) } }) do
+    t.ok(#rules.validate(rs(bad)) > 0, "apps " .. tostring(bad) .. " must be rejected")
+  end
+end
 return T

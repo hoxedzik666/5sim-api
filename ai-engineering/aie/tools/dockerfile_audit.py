@@ -87,9 +87,9 @@ def audit(path: Path) -> Report:
                 rep.add("chmod-777", "medium", "world-writable permissions", loc)
         elif word == "EXPOSE" and re.search(r"\b22\b", rest):
             rep.add("ssh-port", "medium", "SSH port exposed", loc)
-        elif word == "COPY" and re.match(r"^(--\S+\s+)*\.\s+\S+", rest):
-            if not (path.parent / ".dockerignore").exists():
-                rep.add("copy-all-no-dockerignore", "medium", "COPY . without a .dockerignore (secrets, .git, .env)", loc)
+        elif (word == "COPY" and re.match(r"^(--\S+\s+)*\.\s+\S+", rest)
+              and not (path.parent / ".dockerignore").exists()):
+            rep.add("copy-all-no-dockerignore", "medium", "COPY . without a .dockerignore (secrets, .git, .env)", loc)
     if last_user in (None, "root", "0"):
         rep.add("runs-as-root", "high", "final stage runs as root (no USER or USER root)",
                 hint="create a system user and switch with USER")

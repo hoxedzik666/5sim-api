@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ t("audit.title") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("audit.title") }}</h1><div class="muted">{{ t("audit.intro") }}</div></div></div>
+<form method="get" class="filters panel">
+  <label>{{ t("audit.action") }}<input class="input input-wide" name="action" value="{{ action }}" maxlength="64"></label>
+  <label>{{ t("audit.actor") }}<input class="input input-wide" name="actor" value="{{ actor }}" maxlength="254"></label>
+  <button class="btn" type="submit">{{ t("common.filter") }}</button>
+</form>
+<section class="panel">
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("audit.when") }}</th><th>{{ t("audit.actor") }}</th><th>{{ t("audit.action") }}</th><th>{{ t("audit.target") }}</th><th>{{ t("audit.cert") }}</th><th>{{ t("audit.change") }}</th><th>{{ t("audit.request") }}</th></tr></thead>
+    <tbody>
+    {% for a in rows %}
+    <tr>
+      <td class="nowrap">{{ a.at | dt }}</td><td>{{ a.actor_label | inert }}</td><td><code>{{ a.action }}</code></td>
+      <td><code>{{ a.target | inert }}</code></td><td>{{ a.client_cert_cn or "—" }}</td>
+      <td>{% if a.before is not none or a.after is not none %}<details><summary>{{ t("audit.show") }}</summary>
+        <div class="diff"><pre class="diff-old">{{ a.before | tojson(indent=1) | inert }}</pre><pre class="diff-new">{{ a.after | tojson(indent=1) | inert }}</pre></div></details>{% else %}—{% endif %}</td>
+      <td><code class="subtle">{{ a.request_id }}</code></td>
+    </tr>
+    {% else %}<tr><td colspan="7" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  {% if next_before %}<p><a href="{{ url_for('admin.audit_log', action=action, actor=actor, before=next_before) }}">{{ t("common.older") }}</a></p>{% endif %}
+</section>
+{% endblock %}

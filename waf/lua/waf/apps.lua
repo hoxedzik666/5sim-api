@@ -9,6 +9,7 @@
 --                                                  the `default` decoy)
 --   path_denied(app, path)      -> bool            prefix match on deny_paths
 --   never_deceive(app, path)    -> bool            prefix match on never_deceive (honest 429, no decoy)
+--   allowlist_errors(list, where) -> errs          allowlist syntax + floor checks for other lists
 --
 -- Registry: { schema = 1, version = "<string>", apps = [ app, ... ] }
 -- App fields (unknown fields are rejected so a typo such as "deny_path" cannot silently drop a guard):
@@ -133,6 +134,15 @@ local function check_allowlist(errs, w, list)
       end
     end
   end
+end
+
+-- allowlist_errors(list, where) -> errs (array, empty when valid): the app allowlist checks (syntax,
+-- /24 and /48 floors, forbidden ranges) for other lists such as the snapshot's settings.ip_allow.
+-- A nil list is valid (no entries).
+function M.allowlist_errors(list, where)
+  local errs = {}
+  check_allowlist(errs, type(where) == "string" and where or "allowlist", list)
+  return errs
 end
 
 local function check_app(errs, a, i, seen_ids, seen_hosts)

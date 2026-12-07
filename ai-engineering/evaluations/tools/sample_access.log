@@ -1,0 +1,4 @@
+{"ts":"2026-12-07T10:00:00+00:00","request_id":"r1","client_ip":"198.51.100.1","host":"shop.example","method":"GET","path":"/products","status":200,"bytes":512,"rt":0.010,"upstream":"172.18.0.5:5000","urt":"0.009"}
+{"ts":"2026-12-07T10:00:01+00:00","request_id":"r2","client_ip":"198.51.100.2","host":"shop.example","method":"GET","path":"/d/abc?token=secret-token-value","status":404,"bytes":10,"rt":0.004,"upstream":"172.18.0.5:5000","urt":"0.003"}
+{"ts":"2026-12-07T10:00:02+00:00","request_id":"r3","client_ip":"198.51.100.3","host":"shop.example","method":"POST","path":"/contact","status":502,"bytes":0,"rt":2.500,"upstream":"172.18.0.5:5000","urt":"2.500"}
+198.51.100.4 - - [07/Dec/2026:10:00:03 +0000] "GET /search?q=x&api_key=secret-token-value HTTP/1.1" 200 100 "-" "curl"

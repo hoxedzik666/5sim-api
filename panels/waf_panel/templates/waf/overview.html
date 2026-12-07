@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_macros.html" import mode_badge, stage_badge, state_badge %}
+{% block title %}{{ t("nav.overview") }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>{{ t("nav.overview") }}</h1>
+    <div class="muted">{{ t("overview.scope") }} ·
+      {% if snap %}{{ t("overview.config", serial=snap.serial, version=snap.config_version_id, when=snap.issued_at | dt, who=snap_version.created_by_label if snap_version else "—") }}
+      {% else %}{{ t("overview.no_config") }}{% endif %}
+      {% if pending %} · <a href="{{ url_for('waf.config') }}">{{ t("overview.pending") }}</a>{% endif %}
+    </div>
+  </div>
+</div>
+<div class="kpi-strip">
+  <div class="stat"><div class="stat-label">{{ t("kpi.events") }}</div><div class="stat-value">{{ kpi[0] | num }}</div><div class="stat-note">{{ t("kpi.events_note") }}</div></div>
+  <div class="stat"><div class="stat-label">{{ t("kpi.decoys") }}</div><div class="stat-value">{{ kpi[1] | num }}</div><div class="stat-note">{{ t("kpi.decoys_note") }}</div></div>
+  <div class="stat"><div class="stat-label">{{ t("kpi.would") }}</div><div class="stat-value">{{ kpi[2] | num }}</div><div class="stat-note">{{ t("kpi.would_note") }}</div></div>
+  <div class="stat"><div class="stat-label">{{ t("kpi.suspicious") }}</div><div class="stat-value">{{ ips[0] | num }}</div><div class="stat-note">{{ t("kpi.confirmed", n=ips[1]) }}</div></div>
+  <div class="stat"><div class="stat-label">{{ t("kpi.blocked") }}</div><div class="stat-value">{{ kpi[3] | num }}</div><div class="stat-note">{{ t("kpi.blocked_note") }}</div></div>
+  <div class="stat"><div class="stat-label">{{ t("kpi.sink") }}</div>
+    <div class="stat-value">{% if sink and sink.lag is not none %}{{ sink.lag | num }}{% else %}—{% endif %}</div>
+    <div class="stat-note">{% if sink is none %}{{ t("kpi.sink_off") }}{% elif sink.error %}{{ t("kpi.sink_error") }}{% else %}{{ t("kpi.sink_note", n=sink.length if sink.length is not none else "—") }}{% endif %}</div></div>
+</div>
+
+<section class="panel chart">
+  <div class="panel-head"><h3 id="chart-title">{{ t("chart.title") }}</h3><span class="subtle">{{ t("chart.hint") }}</span></div>
+  <div class="chart-legend" aria-hidden="true">
+    <span><span class="swatch is-allow"></span>allow</span>
+    <span><span class="swatch is-log"></span>{{ t("chart.log") }}</span>
+    <span><span class="swatch is-deceive"></span>deceive</span>
+  </div>
+  {% if plot.empty %}<p class="muted">{{ t("chart.empty") }}</p>{% endif %}
+  <svg class="chart-plot" viewBox="0 0 {{ plot.width }} {{ plot.height }}" role="img" aria-labelledby="chart-title chart-desc">
+    <desc id="chart-desc">{{ t("chart.desc") }}</desc>
+    {% for g in plot.grid %}<line class="grid" x1="{{ plot.x0 }}" x2="{{ plot.x1 }}" y1="{{ g.y }}" y2="{{ g.y }}"/><text class="axis" x="{{ plot.x0 - 8 }}" y="{{ g.y + 4 }}" text-anchor="end">{{ g.label }}</text>{% endfor %}
+    {% for s in plot.shapes %}{% if s.kind == "rect" %}<rect class="seg is-{{ s.series }}" x="{{ s.x }}" y="{{ s.y }}" width="{{ s.w }}" height="{{ s.h }}"><title>{{ s.title }}</title></rect>{% else %}<path class="seg is-{{ s.series }}" d="{{ s.d }}"><title>{{ s.title }}</title></path>{% endif %}{% endfor %}
+    {% for l in plot.labels %}<text class="axis" x="{{ l.x }}" y="232" text-anchor="middle">{{ l.text }}</text>{% endfor %}
+    {% for d in plot.direct %}<text class="direct" x="{{ d.x }}" y="{{ d.y }}">{{ d.text }}</text>{% endfor %}
+  </svg>
+  <details class="chart-data"><summary>{{ t("chart.numbers") }}</summary>
+    <div class="table-wrap"><table class="data"><thead><tr><th>{{ t("chart.hour") }}</th><th class="num">allow</th><th class="num">log</th><th class="num">deceive</th><th class="num">challenge</th><th class="num">block</th><th class="num">{{ t("chart.total") }}</th></tr></thead>
+    <tbody>{% for r in plot.table %}<tr><td>{{ r.hour }}</td><td class="num">{{ r.allow | num }}</td><td class="num">{{ r.log | num }}</td><td class="num">{{ r.deceive | num }}</td><td class="num">{{ r.challenge | num }}</td><td class="num">{{ r.block | num }}</td><td class="num">{{ r.total | num }}</td></tr>{% endfor %}</tbody></table></div>
+    <p class="subtle">{{ t("chart.total_note") }}</p>
+  </details>
+</section>
+
+<div class="grid-2">
+  <section class="panel">
+    <div class="panel-head"><h3>{{ t("nav.apps") }}</h3><a href="{{ url_for('waf.apps') }}">{{ t("common.manage") }}</a></div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>{{ t("apps.app") }}</th><th>{{ t("apps.hosts") }}</th><th>{{ t("apps.mode") }}</th><th class="num">{{ t("kpi.decoys") }}</th><th class="num">{{ t("kpi.would") }}</th></tr></thead>
+      <tbody>{% for a in apps %}{% set c = per_app.get(a.id, (0, 0)) %}
+        <tr><td><strong>{{ a.id }}</strong></td><td>{% for h in a.hosts %}<code>{{ h }}</code> {% endfor %}</td><td>{{ mode_badge(a.mode) }}</td><td class="num">{{ c[0] | num }}</td><td class="num">{{ c[1] | num }}</td></tr>
+      {% else %}<tr><td colspan="5" class="muted">{{ t("apps.none") }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h3>{{ t("overview.top_rules") }}</h3><a href="{{ url_for('waf.rules') }}">{{ t("nav.rules") }} →</a></div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>{{ t("rules.rule") }}</th><th>{{ t("rules.category") }}</th><th>{{ t("rules.stage") }}</th><th class="num">{{ t("rules.hits") }}</th></tr></thead>
+      <tbody>{% for rid, n in top_rules %}{% set m = rule_meta.get(rid, {}) %}
+        <tr><td><a href="{{ url_for('waf.events', rule=rid) }}">{{ rid }}</a></td><td>{{ m.get("category", "—") }}</td><td>{% if m %}{{ stage_badge(m.get("stage")) }}{% else %}—{% endif %}</td><td class="num">{{ n | num }}</td></tr>
+      {% else %}<tr><td colspan="4" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </section>
+</div>
+<section class="panel">
+  <div class="panel-head"><h3>{{ t("overview.top_ips") }}</h3><a href="{{ url_for('waf.ips') }}">{{ t("nav.ips") }} →</a></div>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("ips.client") }}</th><th>{{ t("ips.state") }}</th><th class="num">{{ t("ips.score") }}</th><th class="num">{{ t("ips.decoys") }}</th><th>{{ t("ips.last_seen") }}</th></tr></thead>
+    <tbody>{% for r in top_ips %}<tr><td><a href="{{ url_for('waf.events', ip=r.ip) }}"><code>{{ r.ip }}</code></a></td><td>{{ state_badge(r.state) }}</td><td class="num">{{ r.score | round(0) | int }}</td><td class="num">{{ r.decoys_served | num }}</td><td class="nowrap">{{ r.last_seen | dt }}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}

@@ -1,0 +1,50 @@
+{% macro flashes() %}
+{% with messages = get_flashed_messages(with_categories=true) %}
+{% if messages %}
+<div class="flashes" role="status">
+  {% for category, message in messages %}
+  {% if category == "detail" %}<p class="flash flash-detail"><code>{{ message }}</code></p>
+  {% else %}<p class="flash flash-{{ category }}">{{ t(message) }}</p>{% endif %}
+  {% endfor %}
+</div>
+{% endif %}
+{% endwith %}
+{% endmacro %}
+
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
+
+{% macro stepup_field(always=false) %}
+<div class="stepup-field">
+  <label>{{ t("stepup.code") }}
+    <input class="input input-code" name="stepup_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"{% if always %} required{% endif %}>
+  </label>
+  <p class="stepup-note"><span aria-hidden="true">&#128274;</span> {{ t("stepup.note_always" if always else "stepup.note") }}</p>
+</div>
+{% endmacro %}
+
+{% macro publish_box() %}
+<label class="check"><input type="checkbox" name="publish" value="1"> {{ t("config.save_and_publish") }}</label>
+{% endmacro %}
+
+{% macro action_badge(a) %}<span class="badge badge-action is-{{ a if a in ('allow','log','deceive','block','challenge') else 'other' }}">{{ a }}</span>{% endmacro %}
+
+{% macro mode_badge(m) %}{% if m %}<span class="badge badge-mode is-{{ m if m in ('monitor','deceive','enforce') else 'monitor' }}">{{ m }}</span>{% else %}<span class="badge badge-neutral">{{ t("apps.mode_default") }}</span>{% endif %}{% endmacro %}
+
+{% macro state_badge(s) %}<span class="badge {{ {'clean':'badge-success','watch':'badge-info','suspicious':'badge-warning','confirmed':'badge-danger'}.get(s, 'badge-neutral') }}">{{ s }}</span>{% endmacro %}
+
+{% macro stage_badge(s) %}<span class="badge {{ {'validated':'badge-success','experimental':'badge-neutral','disabled':'badge-warning'}.get(s, 'badge-neutral') }}">{{ s }}</span>{% endmacro %}
+
+{% macro kind_badge(k) %}<span class="badge {{ {'weakening':'badge-danger','tightening':'badge-success'}.get(k, 'badge-neutral') }}">{{ t("kind." ~ k) }}</span>{% endmacro %}
+
+{% macro diff(changes) %}
+<div class="table-wrap"><table class="data diff">
+  <thead><tr><th>{{ t("diff.path") }}</th><th>{{ t("diff.kind") }}</th><th>{{ t("diff.before") }}</th><th>{{ t("diff.after") }}</th></tr></thead>
+  <tbody>
+  {% for c in changes %}
+  <tr><td><code>{{ c.path | inert }}</code></td><td>{{ kind_badge(c.kind) }}</td>
+      <td><pre class="diff-old">{{ c.old | tojson | inert if c.old is not none else "—" }}</pre></td>
+      <td><pre class="diff-new">{{ c.new | tojson | inert if c.new is not none else "—" }}</pre></td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endmacro %}

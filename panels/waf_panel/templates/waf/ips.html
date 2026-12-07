@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, stepup_field, publish_box, state_badge %}
+{% block title %}{{ t("nav.ips") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h2>{{ t("nav.ips") }}</h2><div class="muted">{{ t("ips.intro") }}</div></div></div>
+<form method="get" class="filters panel">
+  <label>{{ t("ips.state") }}<select class="input" name="state"><option value="">—</option>{% for s in states %}<option value="{{ s }}"{% if state == s %} selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+  <button class="btn" type="submit">{{ t("common.filter") }}</button>
+</form>
+<section class="panel">
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("ips.client") }}</th><th>{{ t("ips.country") }}</th><th>{{ t("ips.state") }}</th><th>{{ t("ips.score") }}</th><th>{{ t("ips.signals") }}</th><th class="num">{{ t("ips.decoys") }}</th><th>{{ t("ips.last_seen") }}</th><th>{{ t("ips.actions") }}</th></tr></thead>
+    <tbody>{% for r in rows %}{% set step = [10, [100, ((r.score / 10) | round(0, 'ceil') | int)] | min] | max %}{% set v = ((step + 9) // 10) * 10 %}
+    <tr>
+      <td><a href="{{ url_for('waf.events', ip=r.ip) }}"><code>{{ r.ip }}</code></a>{% if r.ip | string in exportable %} <span class="chip">{{ t("ips.exportable") }}</span>{% endif %}</td>
+      <td>{{ r.country or "—" }}</td><td>{{ state_badge(r.state) }}</td>
+      <td class="nowrap"><span class="rep-meter"><span class="rep-meter-fill is-{{ r.state }} v-{{ v }}"></span></span> <span class="rep-score">{{ r.score | round(0) | int }}</span></td>
+      <td>{% for s in r.signals %}<span class="chip">{{ s }}</span>{% endfor %}</td>
+      <td class="num">{{ r.decoys_served | num }}</td><td class="nowrap">{{ r.last_seen | dt }}</td>
+      <td class="nowrap">{% if has_role("operator") %}
+        <details class="row-actions"><summary class="btn btn-sm btn-ghost">{{ t("ips.clear") }}</summary>
+          <form method="post" action="{{ url_for('waf.ip_clear') }}" class="form-stack">{{ csrf() }}<input type="hidden" name="ip" value="{{ r.ip }}">
+            <p class="subtle">{{ t("ips.clear_help") }}</p>{{ publish_box() }}{{ stepup_field() }}
+            <button class="btn btn-primary" type="submit">{{ t("ips.clear") }}</button></form>
+        </details>{% endif %}
+        {% if has_role("owner") %}
+        <details class="row-actions"><summary class="btn btn-sm btn-ghost stepup-btn">&#128274; {{ t("ips.allowlist") }}</summary>
+          <form method="post" action="{{ url_for('waf.ip_allowlist') }}" class="form-stack">{{ csrf() }}<input type="hidden" name="ip" value="{{ r.ip }}">
+            <p class="subtle">{{ t("ips.allowlist_help") }}</p>{{ publish_box() }}{{ stepup_field(always=true) }}
+            <button class="btn btn-primary" type="submit">{{ t("ips.allowlist") }}</button></form>
+        </details>{% endif %}</td>
+    </tr>
+    {% else %}<tr><td colspan="8" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% if has_role("owner") %}
+<section class="panel setting stepup">
+  <div><div class="label">{{ t("ips.cf_title") }}</div><div class="help">{{ t("ips.cf_help") }}</div></div>
+  <form method="post" action="{{ url_for('waf.ip_export_cloudflare') }}" class="form-stack">{{ csrf() }}
+    {{ stepup_field(always=true) }}
+    <button class="btn stepup-btn" type="submit">&#128274; {{ t("ips.cf_export") }}</button>
+  </form>
+</section>
+{% else %}<p class="subtle">{{ t("ips.cf_owner_only") }}</p>{% endif %}
+{% endblock %}

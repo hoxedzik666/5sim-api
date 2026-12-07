@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, stepup_field, publish_box %}
+{% block title %}{{ t("nav.ddos") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h2>{{ t("ddos.title") }}</h2><div class="muted">{{ t("ddos.intro") }}</div></div></div>
+<div class="grid-2">
+  <section class="panel">
+    <h3>{{ t("ddos.global") }}</h3>
+    <form method="post" action="{{ url_for('waf.ddos_global') }}">
+      {{ csrf() }}
+      <div class="setting stepup"><div><div class="label">{{ t("ddos.under_attack") }}</div><div class="help">{{ t("ddos.under_attack_help") }}</div><div class="stepup-note">&#128274; {{ t("ddos.off_needs_stepup") }}</div></div>
+        <label class="check"><input type="checkbox" name="under_attack" value="1"{% if settings.under_attack %} checked{% endif %}> {{ t("common.on") }}</label></div>
+      <div class="setting stepup"><div><div class="label">{{ t("ddos.tarpit") }}</div><div class="help">{{ t("ddos.tarpit_help") }}</div><div class="stepup-note">&#128274; {{ t("ddos.off_needs_stepup") }}</div></div>
+        <label class="check"><input type="checkbox" name="tarpit" value="1"{% if settings.tarpit %} checked{% endif %}> {{ t("common.on") }}</label></div>
+      <div class="setting"><div><div class="label">{{ t("ddos.global_rl") }}</div><div class="help">{{ t("ddos.global_rl_help") }}</div></div>
+        <span class="nowrap"><input class="input" type="number" min="1" max="1000000" name="grl_limit" value="{{ settings.global_ratelimit.limit if settings.global_ratelimit else '' }}" aria-label="{{ t('ddos.limit') }}"> /
+        <input class="input" type="number" min="1" max="3600" name="grl_window" value="{{ settings.global_ratelimit.window if settings.global_ratelimit else '' }}" aria-label="{{ t('ddos.window') }}"> s</span></div>
+      {% if has_role("operator") %}{{ stepup_field() }}{{ publish_box() }}<p><button class="btn btn-primary" type="submit">{{ t("config.save") }}</button></p>{% endif %}
+    </form>
+  </section>
+  <section class="panel">
+    <h3>Cloudflare</h3>
+    <dl class="kv">
+      <dt>{{ t("ddos.cf_export") }}</dt><dd>{{ t("ddos.cf_export_value") }}</dd>
+      <dt>{{ t("ddos.cf_token") }}</dt><dd>{{ t("ddos.cf_token_value") }}</dd>
+      <dt>{{ t("ddos.cf_under_attack") }}</dt><dd>{{ t("ddos.cf_under_attack_value") }}</dd>
+    </dl>
+  </section>
+</div>
+{% for a in apps %}
+<section class="panel">
+  <h3>{{ t("ddos.origin_limits", app=a.id) }}</h3>
+  <form method="post" action="{{ url_for('waf.ddos_app', app_id=a.id) }}">
+    {{ csrf() }}
+    {% for k, maxv in limits.items() %}
+    <div class="setting"><div><div class="label">{{ t("limit." ~ k) }}</div><div class="help">{{ t("limit." ~ k ~ "_help") }}</div></div>
+      <input class="input" type="number" min="1" max="{{ maxv }}" name="limit_{{ k }}" value="{{ (a.limits or {}).get(k, '') }}" aria-label="{{ t('limit.' ~ k) }}"></div>
+    {% endfor %}
+    <div class="setting"><div><div class="label">{{ t("apps.rl_profile") }}</div><div class="help">{{ t("ddos.rl_profile_help") }}</div></div>
+      <select class="input" name="ratelimit_profile">{% for p in rl_profiles %}<option value="{{ p }}"{% if (a.ratelimit_profile or 'cheap-429') == p %} selected{% endif %}>{{ p }}</option>{% endfor %}</select></div>
+    <p class="stepup-note">&#128274; {{ t("ddos.raise_needs_stepup") }}</p>
+    {% if has_role("operator") %}{{ stepup_field() }}{{ publish_box() }}<p><button class="btn btn-primary" type="submit">{{ t("config.save") }}</button></p>{% endif %}
+  </form>
+</section>
+{% else %}<section class="panel"><p class="muted">{{ t("apps.none") }}</p></section>{% endfor %}
+{% endblock %}

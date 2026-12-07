@@ -1,0 +1,48 @@
+# PROPOSED — not deployed; see .docs/architecture/INFRA_V2_CONTRACTS.md section 6.
+# Install (owner): copy platform-status.sh to /usr/local/sbin/platform-status (root:root 0755), this
+# file and platform-status.timer to /etc/systemd/system/, the env file to
+# /etc/platform/platform-status.env (root 0600), the peers map to /etc/platform/wg-peers.map
+# (root 0600); then `systemctl daemon-reload && systemctl enable --now platform-status.timer`.
+#
+# Root is needed only because `wg show` asks the kernel over netlink (CAP_NET_ADMIN) and backups /
+# Docker volume directories are root-only (CAP_DAC_READ_SEARCH). Everything else is taken away.
+
+[Unit]
+Description=Platform host status for infra-status (WireGuard handshakes, backups, certificates)
+After=wg-quick@wg0.service
+Documentation=file:///opt/5sim-api/infra/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/platform-status
+EnvironmentFile=-/etc/platform/platform-status.env
+User=root
+# Files are created root:10001 (the panels uid in infra-status), 0640 in a 0750 directory.
+Group=10001
+UMask=0027
+StateDirectory=platform/status
+StateDirectoryMode=0750
+
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# wg talks generic netlink; AF_UNIX for the journal. No IP sockets at all.
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+IPAddressDeny=any
+TimeoutStartSec=30s

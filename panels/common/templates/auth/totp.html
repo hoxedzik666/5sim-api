@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ t("auth.totp.title") }}{% endblock %}
+{% block content %}
+<section class="auth-card panel">
+  <h1>{{ t("auth.totp.enrol_title" if enrol else "auth.totp.title") }}</h1>
+  {% if error %}<p class="flash flash-danger" role="alert">{{ t(error) }}</p>{% endif %}
+  {% if enrol %}
+  <p class="muted">{{ t("auth.totp.enrol_intro") }}</p>
+  <div class="qr-box">{{ qr_svg }}</div>
+  <details><summary>{{ t("auth.totp.manual") }}</summary><p><code class="manual-key">{{ manual_key }}</code></p></details>
+  {% else %}
+  <p class="muted">{{ t("auth.totp.intro") }}</p>
+  {% endif %}
+  <form method="post" action="{{ url_for('auth.totp') }}" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>{{ t("auth.totp.code") }}<input class="input input-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required autofocus></label>
+    <button class="btn btn-primary" type="submit">{{ t("auth.totp.submit") }}</button>
+  </form>
+</section>
+{% endblock %}

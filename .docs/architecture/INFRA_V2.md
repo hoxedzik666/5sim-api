@@ -33,7 +33,7 @@ without the owner, multi-host high availability (Compose is single-host; a later
 | Application | App processes per app | `waf-gateway` (public routes), `mgmt-gateway` (admin routes) |
 | Data | Postgres/Redis per app | that app only (`internal: true`) |
 | WAF control | Reputation, payload cache, config snapshots, events | `waf-gateway`, `waf-panel`, `event-sink` |
-| Management | Panels, Grafana | WireGuard peers only, through `mgmt-gateway` |
+| Management | Panels (WAF, infra admin, app admin UIs) | WireGuard peers only, through `mgmt-gateway` |
 | Host | SSH, Docker, WireGuard | WireGuard peers only (SSH bound to `wg0`) |
 
 ## 2. Topology
@@ -57,11 +57,11 @@ without the owner, multi-host high availability (Compose is single-host; a later
  |                                                                                          |
  |  [waf-control 172.30.2.0/24, internal]  waf-redis  waf-db  event-sink                   |
  |        ^ waf-gateway (reputation, payload cache, config, events)                         |
- |        ^ waf-panel, infra-admin, cf-exporter (egress-cf -> Cloudflare API only)          |
+ |        ^ waf-panel, infra-admin, waf-publisher (signs config), panels-migrate            |
  |                                                                                          |
  |  wg0 10.66.0.1 (kernel WireGuard)                                                        |
  |    \-- publishes 10.66.0.1:443 --> mgmt-gateway (OpenResty, WAF in monitor)              |
- |  [mgmt 172.30.3.0/24]  mgmt-gateway -> waf-panel, infra-admin, grafana                   |
+ |  [mgmt 172.30.3.0/24]  mgmt-gateway (mTLS) -> waf-panel, infra-admin                     |
  |                        mgmt-gateway -> [admin-hub] web (admin UI), [admin-<n>]           |
  |                        infra-admin -> infra-status -> socket-proxy (filtered, read-only) |
  +------------------------------------------------------------------------------------------+
@@ -86,9 +86,9 @@ The compose skeleton is `infra/compose.yml` (one file per plane as overlays wher
 | infra-admin | management | `infra-admin` (new, Flask) | mgmt, status, waf-control | none | own schema in waf-db | `/healthz` |
 | infra-status | management | `infra-status` (new, tiny, this repo) | status, socket | none | - | `/healthz` |
 | socket-proxy | management | `tecnativa/docker-socket-proxy:<pinned>` | socket (internal, only infra-status) | none | docker.sock read-only mount | TCP check |
-| cf-exporter (optional) | management | `waf-panel` image, `cf-export` command | waf-control, egress-cf | none | - | process check |
+| waf-publisher | WAF control | `platform-panels`, `python -m panels.waf_panel.publisher` | waf-control | none | - | heartbeat file |
+| panels-migrate | WAF control | `platform-panels`, `python -m panels.migrate` (one-shot) | waf-control | none | - | completion |
 | mgmt-gateway | management | OpenResty, plain nginx config for now (`infra/mgmt/nginx.conf`) | mgmt-ingress, mgmt, admin-* | `10.66.0.1:443` | tmpfs | TCP/HTTP check |
-| grafana (optional) | management | `grafana/grafana:<pinned>` | mgmt, waf-control | none | volume | `/api/health` |
 
 Docker access (threat model C1). `socket-proxy` alone is not enough: its `CONTAINERS` flag also
 opens `GET /containers/{id}/json` (the `Env` of every container — every `env_file` secret),
@@ -115,19 +115,18 @@ Fixed subnets, so real-IP trust can be pinned to one container address instead o
 | data-hub | 172.30.11.0/24 | yes | migrate, shop, web, worker, worker-telegram, scheduler, db, redis |
 | egress-hub | 172.30.12.0/24 | no | web, worker, worker-telegram (outbound webhooks, Telegram, 5SIM) |
 | waf-gw | 172.30.8.0/24 | yes | waf-gateway, waf-redis (the public gateway never shares a network with waf-db, panels or infra-admin) |
-| waf-control | 172.30.2.0/24 | yes | waf-redis, waf-db, event-sink, waf-panel, infra-admin, cf-exporter, grafana |
+| waf-control | 172.30.2.0/24 | yes | waf-redis, waf-db, panels-migrate, event-sink, waf-publisher, waf-panel, infra-admin |
 | mgmt-ingress | 172.30.7.0/24 | no (egress dropped by nftables) | mgmt-gateway only — Docker cannot publish a port from a container on internal networks only |
-| mgmt | 172.30.3.0/24 | yes | mgmt-gateway, waf-panel, infra-admin, grafana |
+| mgmt | 172.30.3.0/24 | yes | mgmt-gateway, waf-panel, infra-admin |
 | status | 172.30.5.0/24 | yes | infra-admin, infra-status |
 | socket | 172.30.4.0/24 | yes | infra-status, socket-proxy |
-| egress-cf | 172.30.6.0/24 | no | cf-exporter (Cloudflare API only) |
 
 Each new app adds `app-<n>-public`, `admin-<n>` and `data-<n>` (and `egress-<n>` only if it calls
 out). The public gateway and the admin UI never share a network (threat model C2: otherwise
 `waf-gateway` could reach `web:5000`, and `deny_paths` alone does not cover every panel route).
 Reachability that must **not** exist: edge -> data-*, waf-gateway -> admin-* / mgmt / web,
 app-<a> -> app-<b>, anything public -> mgmt, any app -> status/socket, waf-panel -> internet
-(only `cf-exporter` reaches the Cloudflare API). Docker networks are not a firewall against the host; host rules (section 8) close
+(nothing in the stack reaches the Cloudflare API: export is a manual CSV, D6). Docker networks are not a firewall against the host; host rules (section 8) close
 the rest.
 
 ## 3. Per-app routing
@@ -182,7 +181,7 @@ log phase (no blocking I/O)
  11. payload_cache.record(matches)              redacted excerpts, queued
 init_worker timer (every 1-5 s, one worker)
  12. flush queues to waf-redis (events stream, payloads, reputation deltas)
- 13. pull config snapshot (apps, rules, settings); verify HMAC; validate; swap atomically
+ 13. pull config snapshot (apps, rules, settings); verify the Ed25519 signature; validate; swap atomically (`waf.config`, contracts section 5)
 ```
 
 ## 5. Cloudflare
@@ -194,7 +193,7 @@ init_worker timer (every 1-5 s, one worker)
 | Headers used | `CF-Connecting-IP` (client), `CF-IPCountry` (event field, rule input), `CF-Ray` (event correlation), `CF-Visitor` (scheme) |
 | Tunnel token | Docker secret (`/run/secrets/tunnel_token`), never in `Env`; the read-only API watches the connector count and origin IPs and alerts on a second, unknown connector (a stolen token would receive part of the traffic — threat model H6) |
 | Edge configuration (owner, in the CF dashboard) | SSL Full (strict) to the tunnel, managed WAF ruleset on, rate-limiting rule per app, Bot Fight Mode, Under Attack mode as the DDoS runbook switch, cache rules only for `/static/` |
-| API integration | Calls go only from `cf-exporter` (the panel has no egress). Read-only token by default (tunnel status, analytics) shown in the panel. Writing to a CF IP list ("export confirmed IPs") is **proposed**: per-push owner action with MFA step-up, scoped token (Account Filter Lists: Edit), Fernet-encrypted in waf-db, audited. Never automatic (ADR-016) |
+| API integration | None (owner decision D6): no Cloudflare API token in the stack. The WAF panel exports `confirmed` + exportable IPs as CSV (owner + step-up) for a manual import into a Cloudflare IP List; checklist in `infra/CLOUDFLARE.md` (ADR-016) |
 | Deception vs Cloudflare | A CF block would reveal detection; the default stays origin deception. Volumetric attacks are Cloudflare's job, not the WAF's |
 
 ## 6. WAF v2
@@ -465,7 +464,7 @@ admin paths; `mgmt-gateway` routes `<app>-admin.internal` to it. App admins log 
 | 1 Edge | cloudflared tunnel -> current WAF overlay (monitor), remove public ports | site works through CF, `CF-Connecting-IP` logged correctly | DNS back to previous origin |
 | 2 Networks | apply segmented networks for hub | `aie compose audit` clean, smoke checks green | previous compose file |
 | 3 WAF control | waf-redis, waf-db, event-sink; gateway pushes events | events visible, no added p99 > 2 ms | disable the push timer (env flag) |
-| 4 Panels | mgmt-gateway, waf-panel, infra-admin (read-only), Grafana | panels reachable only over WireGuard (tested from outside: closed) | stop management services |
+| 4 Panels | mgmt-gateway (mTLS), waf-panel, waf-publisher, infra-admin (restarts with step-up, D2) | panels reachable only over WireGuard (tested from outside: closed) | stop management services |
 | 5 Deception shadow | apps stay `monitor`; events carry `would` | 7-day soak: `would=deceive` reviewed, false positives fixed | - |
 | 6 Deceive scanners | honeypot/scanner/canary signals deceive (validated rules only) | no legitimate user hit in 7 days | app mode back to `monitor` (one click) |
 | 7 Deceive per app | app mode `deceive` per app, one at a time **[owner]** | KPIs: decoys served, FP reports = 0 | mode back to `monitor` |
