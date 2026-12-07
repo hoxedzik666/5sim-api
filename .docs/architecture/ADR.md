@@ -246,3 +246,87 @@ is held for the whole `pg_dump`, and a reverse proxy with a shorter read timeout
 while the reset still completes (the audit log tells which). If the process dies mid-dump the backup
 job stays `running` and blocks the next reset until the owner cancels it on the Jobs page. Follow-up
 if this matters: run backup and reset as one worker job and poll it.
+
+## ADR-014: Infrastructure v2 — several apps behind one gateway and one Lua WAF (2026-12-07)
+
+**Status:** Proposed (design: `.docs/architecture/INFRA_V2.md`; not deployed).
+
+**Decision.** One OpenResty `waf-gateway` serves every public app. An app registry (`waf/apps/apps.json`,
+validated by `waf.apps`) maps hosts to upstreams, per-app mode, limits, deny paths and decoy profile.
+Each app gets its own `app-<n>` and `data-<n>` networks with fixed subnets; data networks are
+`internal`. WAF state (reputation, payload cache, config snapshots, events) lives in a separate
+`waf-control` plane (`waf-redis`, `waf-db`, `event-sink`). Admin UIs are never routed by the public
+gateway.
+
+**Why.** One place to detect, score and log; one rule set and one event format for all apps; adding an
+app is a registry entry plus two networks. Fixed subnets let real-IP trust be pinned to one address.
+
+**Rejected.** A WAF per app (rules and events drift apart, N gateways to patch); Kubernetes (single
+host, more moving parts than the project needs); path-based multi-app routing on one host name.
+
+**Consequences.** The gateway is a single point of failure on a single host (accepted; HA needs a new
+ADR). Unknown hosts get a decoy, never an upstream.
+
+## ADR-015: Deception instead of blocking (2026-12-07)
+
+**Status:** Proposed. Replaces the non-goal "honeypots only score and log" in `waf-architecture.md`
+once implemented; until then the engine behaves as today.
+
+**Decision.** A new per-app mode `deceive`: when the score recommends challenge or block, or the client's
+reputation is `confirmed`, the gateway answers with a decoy from `waf.deception` and the request never
+reaches the app. Decoys are static, seeded per (app, path, client, day) so repeated probes see stable
+answers, contain no real data, no scripts, no redirects and no harmful or resource-exhausting content,
+and look like the app's own pages. Tarpit delays are bounded (0–3 s) and capped per worker. Canary
+values in decoys are obviously fake and only used to recognise the same client later. `monitor` stays
+the default; apps move to `deceive` one at a time after a shadow soak (`would` field in events).
+Experimental rules never change the action and never raise reputation. Transactional paths listed
+in an app's `never_deceive` (e.g. the Delivery Hub's `/d/` claim) get an honest 429/503 instead of a
+decoy, and `confirmed` needs canary reuse or two independent signal classes (a cross-site embed of a
+honeypot URL must not poison a visitor's reputation).
+
+**Why.** The owner asked not to block attackers. A decoy hides what was detected, makes scanner and
+sqlmap output useless, and keeps the payload away from the app just like a block would.
+
+**Limits (accepted).** Deception only covers what is detected; a missed exploit still reaches the app.
+Shared IPs (CGNAT) can catch real users in shadow mode — bounded by decay, TTL and a one-click clear.
+No counter-attack of any kind: answering the request is the only traffic to the client.
+
+## ADR-016: Cloudflare in front through a tunnel (2026-12-07)
+
+**Status:** Proposed.
+
+**Decision.** Public traffic arrives only through Cloudflare Tunnel (`cloudflared` in the `edge`
+network); the origin publishes no HTTP port. The gateway trusts `CF-Connecting-IP` only from
+cloudflared's fixed address (`set_real_ip_from 172.30.0.10/32`, `real_ip_recursive off`); a request
+without the header, or where real-IP did not apply, is never scored, so clients cannot collapse onto
+one address. The tunnel token is a Docker secret, and a second unknown connector raises an alert. Cloudflare handles volumetric DDoS,
+managed rules and edge rate limits; the origin WAF handles detection, deception and per-app limits.
+The Cloudflare API is used read-only by default; exporting confirmed IPs to a Cloudflare list is a
+per-push owner action (MFA step-up, scoped token, audited), never automatic.
+
+**Rejected.** Published 443 restricted to Cloudflare ranges as the default (kept as the fallback with
+Authenticated Origin Pulls): more exposure and firewall upkeep. Automatic blocking at Cloudflare:
+contradicts ADR-015 and reveals detection.
+
+## ADR-017: Management plane only over WireGuard (2026-12-07)
+
+**Status:** Proposed.
+
+**Decision.** Kernel WireGuard on the host (`wg0`, `10.66.0.0/24`, UDP 51820 is the only inbound port).
+`mgmt-gateway` publishes `10.66.0.1:443` and routes to `waf-panel`, `infra-admin`, Grafana and each
+app's admin UI (each on its own `admin-<n>` network, never shared with the public gateway). SSH
+listens on `10.66.0.1`. Clients use a split tunnel (`AllowedIPs 10.66.0.1/32`), generate their own
+keys and get a per-peer PresharedKey. The infra admin panel reaches Docker only through a reviewed
+`infra-status` sidecar, the sole client of `docker-socket-proxy`, which returns container state and
+stats without `Env`, logs or files (the proxy's own flags would expose every secret); restarts go
+through an allow-list that excludes the edge, data stores and the proxy, behind a flag that defaults
+to off; pulls, deploys and rollbacks stay owner runbook steps. Panel names are `.internal`, served
+with a name-constrained private CA whose key is kept offline. Panels use TOTP, RBAC, CSRF, CSP, an append-only audit log and MFA step-up for mode
+changes, rule promotion, allowlists, anti-DDoS changes and Cloudflare actions.
+
+**Why.** Admin surfaces never touch the internet; WireGuard is small, fast and has no listening TCP
+service to probe. Host WireGuard avoids giving a container `NET_ADMIN`.
+
+**Rejected.** Cloudflare Access for the panels (puts the management plane behind the same provider
+as the public plane — kept as an option); a WireGuard container with `network_mode: host` (forbidden
+by the Docker standard).

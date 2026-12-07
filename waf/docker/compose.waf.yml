@@ -26,7 +26,7 @@ services:
         limits:
           cpus: "1.0"
           memory: 256m
-    pids_limit: 256
+          pids: 256                      # here, not pids_limit: Compose v5 rejects both forms together
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/waf-health"]
       interval: 15s

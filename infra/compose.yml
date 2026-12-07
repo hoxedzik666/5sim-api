@@ -1,0 +1,728 @@
+# PROPOSED — not deployed; see .docs/architecture/INFRA_V2.md
+#
+# Target topology of infrastructure v2 (INFRA_V2 sections 2.1, 2.2, 5, 8) as one Compose skeleton.
+# Statically audited only (`python3 ai-engineering/bin/aie compose audit infra/compose.yml`); it has
+# never been started. Relative paths resolve from this directory (infra/).
+#
+# Secrets:
+#  - Hub app processes keep env_file ../.env (unchanged app contract; never read by agents).
+#  - Everything else uses Compose file secrets from infra/secrets/<name> (gitignored, created by the
+#    owner, never by an agent). They appear as /run/secrets/<name> and never in the container Env.
+#    Images that support *_FILE get the path through that variable; the new images (waf-panel,
+#    infra-admin, infra-status) read /run/secrets/<name> directly by convention.
+# Interpolation (${VAR}) for non-secret values comes from the shell or `--env-file` (infra/README.md):
+# HUB_TAG, WAF_TAG, PANEL_TAG, POSTGRES_DB, POSTGRES_USER, optional WAF_MODE, WG_ADDR,
+# INFRA_ALLOW_RESTARTS, HUB_PG_VOLUME, HUB_BACKUPS_VOLUME.
+#
+# DATA SAFETY: the hub database volume is the existing one (external, see `volumes:`). Never run this
+# stack's `db` and the current stack's `db` at the same time: two PostgreSQL servers on one data
+# directory corrupt it. Owner runbook: scripts/backup.sh, stop the old stack, then start this one.
+
+name: platform
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+# Baseline for every service (docker-infrastructure.md section 2). Services override only what differs.
+x-hardening: &hardening
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  logging: *logging
+  # pid limits live in deploy.resources.limits.pids: Compose v5 rejects pids_limit next to
+  # deploy.resources.limits (unset limits.pids counts as a conflicting value).
+
+# Delivery Hub processes: one image, different commands (same pattern as ../docker-compose.yml).
+x-app: &app
+  <<: *hardening
+  image: operations-hub:${HUB_TAG:?set HUB_TAG to the released image tag}
+  pull_policy: never            # local image; never fall back to a registry pull
+  env_file: ../.env             # app secrets (incl. the DB/Redis passwords the app uses)
+  environment: &app-env
+    POSTGRES_HOST: db
+    REDIS_HOST: redis
+    FLASK_ENV: production
+  # read_only root filesystem: gunicorn/RQ write only to /tmp (tmpfs) and the volumes below.
+  # Not yet proven on the running app (Telethon, pg_dump temp files) - verify in rollout phase 2.
+  deploy:
+    resources:
+      limits:
+        cpus: "1.0"
+        memory: 512m
+        pids: 256
+  labels:
+    platform.plane: application
+    platform.app: hub
+  depends_on: &app-deps
+    migrate:
+      condition: service_completed_successfully
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+# Panel-family images (do not exist yet): non-root uid 10001, local only.
+x-panel: &panel
+  <<: *hardening
+  pull_policy: never
+  user: "10001:10001"
+  deploy:
+    resources:
+      limits:
+        cpus: "0.5"
+        memory: 256m
+        pids: 256
+  labels:
+    platform.plane: management
+
+x-panel-health: &panel-health
+  test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status == 200 else 1)"]
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  start_period: 20s
+
+x-redis-health: &redis-health
+  # Password from the secret file via REDISCLI_AUTH: not in argv, not in the container Env.
+  # Each redis service mounts exactly one *_redis_password secret file.
+  test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/*_redis_password)\" redis-cli ping | grep -q PONG"]
+  interval: 10s
+  timeout: 5s
+  retries: 10
+
+x-pg-health: &pg-health
+  test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+  interval: 10s
+  timeout: 5s
+  retries: 10
+
+services:
+  # ================================================================ edge / public plane
+  cloudflared:
+    <<: *hardening
+    image: cloudflare/cloudflared:2025.4.0   # placeholder pin: confirm the tag and switch to a digest
+    # Token-run (remotely managed) tunnel: ingress lives in the Cloudflare dashboard and must mirror
+    # cloudflared/config.yml.example. Token from a Docker secret (INFRA_V2 5, threat model H6);
+    # `--token-file` needs a cloudflared release that has it - verify on the pinned tag.
+    # Metrics/readiness listen on the container's loopback only. Image user: distroless nonroot.
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:2000", "run", "--token-file", "/run/secrets/tunnel_token"]
+    secrets: [tunnel_token]
+    networks:
+      edge:
+        # Fixed address: the gateway trusts CF-Connecting-IP only from this /32 (gateway/realip.conf).
+        ipv4_address: 172.30.0.10
+    healthcheck:
+      # `cloudflared tunnel ready` queries /ready on the metrics server (exit 0 = connected to the
+      # edge). Subcommand availability depends on the cloudflared version: verify on the pinned tag.
+      test: ["CMD", "cloudflared", "tunnel", "--metrics", "127.0.0.1:2000", "ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128m
+          pids: 128
+    labels:
+      platform.plane: public
+    depends_on:
+      waf-gateway:
+        condition: service_healthy
+
+  waf-gateway:
+    <<: *hardening
+    build:
+      context: ..                         # the Dockerfile copies waf/ from the repository root
+      dockerfile: waf/docker/Dockerfile
+    image: waf-gateway:${WAF_TAG:?set WAF_TAG}
+    environment:
+      WAF_MODE: ${WAF_MODE:-monitor}      # monitor until the owner decides otherwise (INFRA_V2 9)
+    # No signing key here: the gateway only verifies config snapshots with the Ed25519 PUBLIC key
+    # baked into its image (6.9). Later (phase 3): its own Redis ACL user as a secret.
+    # User `nobody` from the image. Config overrides, all read-only:
+    #  - realip.conf: trust CF-Connecting-IP only from cloudflared's fixed address (replaces the v1
+    #    10/8 + 172.16/12 recursive-XFF file, threat model C3)
+    #  - waf.conf:    replaces the image's v1 server block; includes limits.conf and apps.d/*.conf
+    volumes:
+      - ./gateway/realip.conf:/etc/openresty/waf/conf/realip.conf:ro
+      - ./gateway/waf.conf:/etc/openresty/waf/conf/waf.conf:ro
+      - ./gateway:/etc/openresty/infra:ro
+    networks:
+      edge:
+        ipv4_address: 172.30.0.20
+      app-hub-public: {}
+      waf-gw: {}                         # only waf-redis; never waf-db, panels or infra-admin
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/waf-health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256m
+          pids: 256
+    labels:
+      platform.plane: public
+    depends_on:
+      # nginx resolves `upstream` host names at start: shop must exist and be healthy first.
+      # waf-redis is deliberately not a dependency: the gateway must fail open without it (6.11).
+      shop:
+        condition: service_healthy
+
+  # ================================================================ application plane: hub
+  migrate:
+    <<: *app
+    command: ["flask", "db", "upgrade"]
+    restart: "no"
+    networks: [data-hub]
+    healthcheck:
+      disable: true                       # one-shot job; completion is the signal
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  shop:
+    <<: *app
+    environment:
+      <<: *app-env
+      HUB_ROLE: shop
+      # Exactly one proxy hop in front (waf-gateway), which overwrites X-Forwarded-*.
+      TRUSTED_PROXIES: "1"
+    networks: [app-hub-public, data-hub]  # no egress (shop routes make no outbound calls)
+    # Same check as the image HEALTHCHECK (GET /healthz on 127.0.0.1:5000), restated for clarity.
+    healthcheck: &hub-http-health
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  web:
+    <<: *app
+    # Hub admin UI. Reached only through mgmt-gateway (hub-admin.internal) on admin-hub; never on
+    # app-hub-public or mgmt (threat model C2). TRUSTED_PROXIES comes from ../.env and must be 1.
+    # egress-hub: the admin UI calls 5SIM synchronously (app/modules/integrations.py:397) and sends
+    # test webhooks; outbound only - nothing on egress-hub can reach web inbound from outside.
+    networks: [admin-hub, data-hub, egress-hub]
+    volumes:
+      - hub_backups:/app/backups
+      - ../sessions:/app/sessions         # encrypted Telegram session backups (ADR-011)
+    healthcheck: *hub-http-health
+
+  worker:
+    <<: *app
+    command: ["flask", "jobs", "worker"]
+    networks: [data-hub, egress-hub]      # signed webhooks, Telegram, 5SIM (outbound only)
+    volumes:
+      - hub_backups:/app/backups
+      - ../sessions:/app/sessions
+    healthcheck:
+      disable: true                       # no HTTP listener; the image check would always fail
+
+  worker-telegram:
+    # Not in INFRA_V2 2.1 but present in ../docker-compose.yml (queue `telegram`); kept so the
+    # telegram queue is still drained after the move. Same networks as worker.
+    <<: *app
+    command: ["flask", "jobs", "worker", "--queue", "telegram"]
+    networks: [data-hub, egress-hub]
+    volumes:
+      - hub_backups:/app/backups
+      - ../sessions:/app/sessions
+    healthcheck:
+      disable: true                       # no HTTP listener
+
+  scheduler:
+    <<: *app
+    command: ["flask", "jobs", "scheduler"]
+    networks: [data-hub]                  # only enqueues jobs; no egress
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256m
+          pids: 256
+    healthcheck:
+      disable: true                       # no HTTP listener
+
+  # ================================================================ data plane: hub
+  db:
+    <<: *hardening
+    image: postgres:16-alpine
+    user: "70:70"                         # postgres uid/gid in the alpine image; skips the root entrypoint path
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      # Read by the image entrypoint only when initialising an empty volume. Must equal the
+      # POSTGRES_PASSWORD in ../.env that the app uses (two copies until the app supports *_FILE).
+      POSTGRES_PASSWORD_FILE: /run/secrets/hub_db_password
+    secrets: [hub_db_password]
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /var/run/postgresql:size=1m,mode=1777
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [data-hub]
+    healthcheck: *pg-health
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+          pids: 256
+    labels:
+      platform.plane: data
+      platform.app: hub
+
+  redis:
+    <<: *hardening
+    image: redis:7-alpine
+    user: "999:1000"                      # redis uid/gid in the alpine image (verify on the pinned tag)
+    secrets: [hub_redis_password]
+    # The password goes into a config file on tmpfs: not in argv (ps) and not in Env. Must equal
+    # REDIS_PASSWORD in ../.env (two copies until the app supports *_FILE).
+    command: ["sh", "-c", "umask 077; printf 'requirepass %s\\n' \"$$(cat /run/secrets/hub_redis_password)\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes"]
+    volumes:
+      - redis_data:/data
+    networks: [data-hub]
+    healthcheck: *redis-health
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 256
+    labels:
+      platform.plane: data
+      platform.app: hub
+
+  # ================================================================ WAF control plane
+  waf-redis:
+    <<: *hardening
+    image: redis:7-alpine
+    user: "999:1000"
+    secrets: [waf_redis_password]
+    # TODO (6.9): replace requirepass with an ACL file - gateway may read waf:config:* and write
+    # waf:events / waf:payload:* / waf:rep:*; only the panel writes waf:config:*.
+    command: ["sh", "-c", "umask 077; printf 'requirepass %s\\n' \"$$(cat /run/secrets/waf_redis_password)\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes --maxmemory 200mb --maxmemory-policy noeviction"]
+    volumes:
+      - waf_redis_data:/data              # rebuildable (events stream, reputation, payload cache)
+    networks: [waf-gw, waf-control]       # bridge between the gateway and the control plane; Redis ACLs
+    #                                          limit the gateway to waf:config:* (read) and its write keys
+    healthcheck: *redis-health
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 256
+    labels:
+      platform.plane: waf-control
+
+  waf-db:
+    <<: *hardening
+    image: postgres:16-alpine
+    user: "70:70"
+    environment:
+      POSTGRES_DB: waf
+      POSTGRES_USER: waf
+      POSTGRES_PASSWORD_FILE: /run/secrets/waf_db_password
+      # Roles for infra-admin (own schema) and grafana (read-only, aggregate views) are created by
+      # a reviewed init/migration step of the panel - TODO, not in this skeleton.
+    secrets: [waf_db_password]
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /var/run/postgresql:size=1m,mode=1777
+    volumes:
+      - waf_db_data:/var/lib/postgresql/data   # must be backed up (panel config, audit, events)
+    networks: [waf-control]
+    healthcheck: *pg-health
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+          pids: 256
+    labels:
+      platform.plane: waf-control
+
+  event-sink:
+    <<: *panel
+    image: waf-panel:${PANEL_TAG:?set PANEL_TAG}   # image does not exist yet (panels not implemented)
+    command: ["python", "-m", "waf_panel.event_sink"]   # TODO: entry point defined with the panel
+    environment:
+      WAF_DB_HOST: waf-db
+      WAF_REDIS_HOST: waf-redis
+    secrets: [waf_db_password, waf_redis_password]
+    networks: [waf-control]
+    healthcheck:
+      # INFRA_V2 says "process check", which is meaningless in a container (PID 1 gone = exit).
+      # TODO: a heartbeat check (age of the last consumed stream id) once the worker exists.
+      disable: true
+    labels:
+      platform.plane: waf-control
+    depends_on:
+      waf-db:
+        condition: service_healthy
+      waf-redis:
+        condition: service_healthy
+
+  cf-exporter:
+    # Optional (`--profile cloudflare`). The only service that reaches the Cloudflare API (5);
+    # read-only token by default.
+    <<: *panel
+    profiles: ["cloudflare"]
+    image: waf-panel:${PANEL_TAG:?set PANEL_TAG}
+    command: ["python", "-m", "waf_panel.cf_export"]    # TODO: entry point defined with the panel
+    environment:
+      WAF_DB_HOST: waf-db
+      WAF_REDIS_HOST: waf-redis
+    # TODO(owner, security review): own waf-db roles per service - cf-exporter read-only on the
+    # confirmed-IP view, event-sink insert-only on events, waf-panel without superuser; one secret each.
+    secrets: [cf_api_token, waf_db_password, waf_redis_password]
+    networks: [waf-control, egress-cf]
+    healthcheck:
+      disable: true                       # periodic worker, no listener; TODO heartbeat as event-sink
+    labels:
+      platform.plane: waf-control
+    depends_on:
+      waf-db:
+        condition: service_healthy
+      waf-redis:
+        condition: service_healthy
+
+  # ================================================================ management plane
+  waf-panel:
+    <<: *panel
+    image: waf-panel:${PANEL_TAG:?set PANEL_TAG}   # image does not exist yet
+    environment:
+      WAF_DB_HOST: waf-db
+      WAF_REDIS_HOST: waf-redis
+      TRUSTED_PROXIES: "1"                         # one hop: mgmt-gateway
+    # waf_config_signing_key = Ed25519 private key for config snapshots; this service only (6.9).
+    secrets: [waf_db_password, waf_redis_password, waf_config_signing_key, waf_panel_secret_key]
+    networks: [mgmt, waf-control]                  # no egress: Cloudflare calls go via cf-exporter
+    healthcheck: *panel-health
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512m
+          pids: 256
+    depends_on:
+      waf-db:
+        condition: service_healthy
+      waf-redis:
+        condition: service_healthy
+
+  infra-admin:
+    <<: *panel
+    image: infra-admin:${PANEL_TAG:?set PANEL_TAG}  # image does not exist yet
+    environment:
+      INFRA_STATUS_URL: http://infra-status:8000    # never the Docker API (threat model C1)
+      WAF_DB_HOST: waf-db                           # own schema and role in waf-db
+      TRUSTED_PROXIES: "1"
+    secrets: [infra_admin_db_password, infra_admin_secret_key]
+    networks: [mgmt, status, waf-control]
+    healthcheck: *panel-health
+    depends_on:
+      infra-status:
+        condition: service_healthy
+      waf-db:
+        condition: service_healthy
+
+  infra-status:
+    # Small reviewed sidecar (2.1): the only client of socket-proxy. Exposes container name, plane,
+    # state, health, image tag, restart count and stats - never Env, label values, logs or files.
+    # Restarts (if INFRA_ALLOW_RESTARTS=1) only via its allow-list, which never contains cloudflared,
+    # socket-proxy, infra-status, db*, waf-redis or waf-db.
+    <<: *panel
+    image: infra-status:${PANEL_TAG:?set PANEL_TAG}  # image does not exist yet
+    environment:
+      DOCKER_HOST: tcp://socket-proxy:2375
+      INFRA_ALLOW_RESTARTS: ${INFRA_ALLOW_RESTARTS:-0}
+    networks: [status, socket]
+    healthcheck: *panel-health
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128m
+          pids: 64
+    depends_on:
+      socket-proxy:
+        condition: service_healthy
+
+  socket-proxy:
+    # The ONLY container that sees the Docker socket, reachable only by infra-status (network
+    # `socket`). `aie compose audit` reports this mount as critical by design; the exception is the
+    # owner's decision (infra/README.md). `:ro` on a socket does NOT make the API read-only; the
+    # HAProxy ACLs below are the control, and CONTAINERS=1 still allows every GET under /containers
+    # (Env, logs, archive, export) - which is why infra-admin never talks to it.
+    <<: *hardening
+    image: tecnativa/docker-socket-proxy:0.3.0   # placeholder pin: confirm the tag and switch to a digest
+    # Runs as root inside (root-owned socket, HAProxy setup); cap_drop ALL and no-new-privileges
+    # still apply and the only network is internal.
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      NETWORKS: "1"
+      INFO: "1"
+      PING: "1"
+      VERSION: "1"
+      EVENTS: "0"
+      POST: "0"
+      # Owner decision, default off (11 #4). In 0.3.x ALLOW_RESTARTS covers restart/stop/kill of ANY
+      # container; infra-status' allow-list is the narrower control.
+      ALLOW_RESTARTS: ${INFRA_ALLOW_RESTARTS:-0}
+      ALLOW_START: "0"
+      ALLOW_STOP: "0"
+      EXEC: "0"
+      BUILD: "0"
+      COMMIT: "0"
+      VOLUMES: "0"
+      # SECRETS (Swarm secrets API) stays at the image default 0; not repeated here.
+      CONFIGS: "0"
+      SERVICES: "0"
+      TASKS: "0"
+      NODES: "0"
+      SWARM: "0"
+      PLUGINS: "0"
+      SYSTEM: "0"
+      AUTH: "0"
+      DISTRIBUTION: "0"
+      SESSION: "0"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /run:size=8m,mode=1777          # HAProxy runtime files; read_only support to verify on the tag
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [socket]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:2375/_ping || exit 1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64m
+          pids: 64
+    labels:
+      platform.plane: management
+
+  mgmt-gateway:
+    # Same image as waf-gateway with the management config (plain nginx, no Lua WAF yet; see
+    # mgmt/nginx.conf). TLS from the private, name-constrained (.internal) CA (3, threat model H5).
+    <<: *hardening
+    image: waf-gateway:${WAF_TAG:?set WAF_TAG}
+    pull_policy: never
+    volumes:
+      - ./mgmt/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - ./mgmt/tls:/etc/openresty/mgmt-tls:ro     # server cert + key; not in the repository
+    # Published ONLY on the WireGuard address; no port 80. Docker cannot publish a port from a
+    # container attached to internal networks only, so mgmt-ingress (non-internal, this service
+    # alone) carries the publish. Host nftables drops forwarded traffic to 10.66.0.1 unless it
+    # arrives on wg0 and drops this network's egress (host/nftables.conf.example). Needs Docker
+    # "userland-proxy": false so the peer's 10.66.0.x address reaches nginx' allow lists.
+    ports:
+      - "${WG_ADDR:-10.66.0.1}:443:8443"
+    networks: [mgmt-ingress, mgmt, admin-hub]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/waf-health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128m
+          pids: 128
+    labels:
+      platform.plane: management
+    # No depends_on on purpose: upstreams are resolved lazily (resolver 127.0.0.11), so the admin
+    # path does not wait for, or fail with, any single panel. Needs the host's wg0 up (systemd drop-in).
+
+  grafana:
+    # Optional (`--profile observability`). Read-only datasource role on aggregate views in waf-db;
+    # no Redis credentials (threat model M6).
+    <<: *hardening
+    profiles: ["observability"]
+    image: grafana/grafana:11.6.0        # placeholder pin: confirm the tag and switch to a digest
+    # Image default user 472 (non-root).
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SERVER_ROOT_URL: https://grafana.internal/
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    secrets: [grafana_admin_password, grafana_db_password]
+    volumes:
+      - grafana_data:/var/lib/grafana
+    networks: [mgmt, waf-control]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 256
+    labels:
+      platform.plane: management
+    depends_on:
+      waf-db:
+        condition: service_healthy
+
+# File secrets: owner creates them (one value per file, no trailing newline for tokens).
+# Compose (non-Swarm) bind-mounts the file as-is: keep infra/secrets/ mode 0700 on the host and make
+# each file readable by the container's uid (see infra/README.md).
+secrets:
+  tunnel_token:
+    file: ./secrets/tunnel_token
+  hub_db_password:
+    file: ./secrets/hub_db_password
+  hub_redis_password:
+    file: ./secrets/hub_redis_password
+  waf_db_password:
+    file: ./secrets/waf_db_password
+  waf_redis_password:
+    file: ./secrets/waf_redis_password
+  waf_config_signing_key:
+    file: ./secrets/waf_config_signing_key   # Ed25519 private key (PEM); panel only
+  waf_panel_secret_key:
+    file: ./secrets/waf_panel_secret_key
+  infra_admin_db_password:
+    file: ./secrets/infra_admin_db_password
+  infra_admin_secret_key:
+    file: ./secrets/infra_admin_secret_key
+  cf_api_token:
+    file: ./secrets/cf_api_token
+  grafana_admin_password:
+    file: ./secrets/grafana_admin_password
+  grafana_db_password:
+    file: ./secrets/grafana_db_password
+
+# Fixed subnets (INFRA_V2 2.2). Bridge names are fixed so the host firewall can match interfaces.
+networks:
+  edge:
+    internal: false                      # cloudflared needs egress to Cloudflare
+    driver_opts:
+      com.docker.network.bridge.name: br-edge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  app-hub-public:
+    internal: true                       # waf-gateway <-> shop only
+    driver_opts:
+      com.docker.network.bridge.name: br-hub-pub
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+  admin-hub:
+    internal: true                       # mgmt-gateway <-> web only
+    driver_opts:
+      com.docker.network.bridge.name: br-hub-adm
+    ipam:
+      config:
+        - subnet: 172.30.13.0/24
+  data-hub:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-hub-data
+    ipam:
+      config:
+        - subnet: 172.30.11.0/24
+  egress-hub:
+    internal: false                      # outbound webhooks, Telegram, 5SIM
+    driver_opts:
+      com.docker.network.bridge.name: br-hub-egr
+    ipam:
+      config:
+        - subnet: 172.30.12.0/24
+  waf-control:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-waf-ctl
+    ipam:
+      config:
+        - subnet: 172.30.2.0/24
+  waf-gw:
+    internal: true                       # threat review: the public gateway must not share a network
+    driver_opts:                         # with waf-db, waf-panel or infra-admin
+      com.docker.network.bridge.name: br-waf-gw
+    ipam:
+      config:
+        - subnet: 172.30.8.0/24
+  mgmt:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-mgmt
+    ipam:
+      config:
+        - subnet: 172.30.3.0/24
+  socket:
+    internal: true                       # infra-status <-> socket-proxy only
+    driver_opts:
+      com.docker.network.bridge.name: br-socket
+    ipam:
+      config:
+        - subnet: 172.30.4.0/24
+  status:
+    internal: true                       # infra-admin <-> infra-status only
+    driver_opts:
+      com.docker.network.bridge.name: br-status
+    ipam:
+      config:
+        - subnet: 172.30.5.0/24
+  egress-cf:
+    internal: false                      # cf-exporter -> Cloudflare API (host firewall may narrow)
+    driver_opts:
+      com.docker.network.bridge.name: br-egress-cf
+    ipam:
+      config:
+        - subnet: 172.30.6.0/24
+  # Not in INFRA_V2 2.2: a port cannot be published from internal-only networks (see mgmt-gateway).
+  mgmt-ingress:
+    internal: false
+    driver_opts:
+      com.docker.network.bridge.name: br-mgmt-in
+    ipam:
+      config:
+        - subnet: 172.30.7.0/24
+
+volumes:
+  # Existing hub data from the current stack (project "5sim-api"). external: Compose never creates
+  # an empty replacement by accident; it fails if the volume is missing.
+  postgres_data:
+    external: true
+    name: ${HUB_PG_VOLUME:-5sim-api_postgres_data}
+  hub_backups:
+    external: true
+    name: ${HUB_BACKUPS_VOLUME:-5sim-api_hub_backups}
+  # New: the current redis runs as root and its AOF files are root-owned; this stack runs redis as
+  # uid 999, so it starts on a fresh volume (queued RQ jobs are not carried over - drain first).
+  redis_data:
+  waf_redis_data:
+  waf_db_data:
+  grafana_data:

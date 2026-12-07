@@ -1,0 +1,89 @@
+#!/usr/sbin/nft -f
+# PROPOSED — not deployed; see .docs/architecture/INFRA_V2.md (section 8, threat model M1).
+# Host firewall for the single platform host. Owner step: review, copy to /etc/nftables.conf (or an
+# included file), test from a console session (not only over SSH), then enable nftables.service.
+#
+# DO NOT add `flush ruleset`: Debian's stock /etc/nftables.conf starts with it, and it also wipes
+# the rules Docker installs (iptables-nft tables `ip filter` / `ip nat`, chains DOCKER, DOCKER-USER,
+# DOCKER-ISOLATION-*). Containers then lose connectivity until Docker restarts. This file only
+# replaces its own table (`inet platform`), idempotently.
+#
+# How this coexists with Docker: Docker keeps managing its own iptables(-nft) chains. A packet must
+# pass EVERY base chain on a hook; `drop` here is final, `accept` here does not override Docker's
+# chains. So these chains only ever narrow what Docker allows. (DOCKER-USER would be the iptables
+# way to do the same; using a separate nft table keeps the rules in one reviewable file.)
+#
+# Published ports: Docker DNATs a published port in PREROUTING, so the packet goes through FORWARD,
+# not INPUT. mgmt-gateway publishes only ${WG_ADDR}:443 = 10.66.0.1:443; the forward rule below makes
+# sure that address is reachable only from wg0 (otherwise an L2 neighbour could send packets for
+# 10.66.0.1 to the public interface and Docker's DNAT would accept them).
+#
+# Related host settings (owner, outside this file):
+#  - /etc/docker/daemon.json: {"userland-proxy": false, "ip": "127.0.0.1"}
+#      userland-proxy false: published ports use iptables DNAT only, so mgmt-gateway sees the WireGuard
+#      peer's 10.66.0.x source (needed for the per-peer `allow` lines in infra/mgmt/nginx.conf).
+#      "ip": "127.0.0.1": a port published without an address binds to loopback, not 0.0.0.0.
+#  - sysctl: net.ipv4.conf.all.rp_filter=1 and net.ipv4.conf.default.rp_filter=1 (strict reverse-path
+#    filtering: packets claiming a 10.66.0.x or 172.30.x source on the public interface are dropped).
+#  - sshd: ListenAddress 10.66.0.1, keys only.
+#  - Docker bridge names are fixed in infra/compose.yml (br-edge, br-mgmt-in, ...) so they can be
+#    matched here. Public interface name: replace "eth0" if different.
+
+define WG_IF      = "wg0"
+define WG_ADDR    = 10.66.0.1
+define CLOUDFLARED = 172.30.0.10
+
+table inet platform
+delete table inet platform
+
+table inet platform {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+        iif "lo" accept
+
+        # WireGuard handshake/data. WireGuard does not answer unauthenticated packets.
+        udp dport 51820 accept
+
+        # Management over WireGuard only: SSH, and 443 for anything listening on the host itself
+        # (the Docker-published 443 is handled in the forward chain, see the header).
+        iifname $WG_IF tcp dport { 22, 443 } accept
+
+        # ICMP: needed error types always, echo rate limited.
+        ip protocol icmp icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        ip protocol icmp icmp type echo-request limit rate 5/second burst 10 packets accept
+        # ICMPv6: neighbour discovery and PMTU are required for IPv6 to work at all.
+        meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+        meta l4proto ipv6-icmp icmpv6 type echo-request limit rate 5/second burst 10 packets accept
+
+        # Everything else (including 80/443 on the public interface): policy drop.
+    }
+
+    chain forward {
+        # Before Docker's filter chains (priority filter = 0).
+        type filter hook forward priority -10; policy accept;
+
+        # M1: new connections to the management address only from wg0. `ct direction original`
+        # keeps the replies of allowed connections (which have the same original daddr but leave
+        # through the Docker bridge) from being dropped by this rule.
+        ct direction original iifname != $WG_IF ct original ip daddr $WG_ADDR drop
+
+        # WireGuard peers reach only mgmt-gateway (via the DNAT above), never other Docker networks
+        # or the internet through the host (Docker enables ip_forward globally).
+        ct direction original iifname $WG_IF oifname != "br-mgmt-in" drop
+
+        # mgmt-ingress exists only to carry the publish; mgmt-gateway never initiates traffic out.
+        ct direction original iifname "br-mgmt-in" drop
+
+        # edge is non-internal for cloudflared alone: waf-gateway (and anything else on edge) may not
+        # open connections out of the network.
+        ct direction original iifname "br-edge" oifname != "br-edge" ip saddr != $CLOUDFLARED drop
+
+        # Optional (owner): narrow egress-cf (cf-exporter) to Cloudflare's API and egress-hub to the
+        # webhook/Telegram/5SIM destinations. Needs maintained address sets; not done here.
+    }
+
+    # No output restrictions: the host itself may reach the internet (updates, Docker pulls).
+}

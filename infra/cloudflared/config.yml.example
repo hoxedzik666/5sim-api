@@ -1,0 +1,35 @@
+# PROPOSED — not deployed; see .docs/architecture/INFRA_V2.md (section 5, ADR-016).
+#
+# Cloudflare Tunnel ingress for the public plane. The reviewable source of truth for the tunnel's
+# routes. No secrets in this file: the tunnel token is a Docker secret (infra/secrets/tunnel_token,
+# mounted at /run/secrets/tunnel_token, `run --token-file`), never an env literal or a file here.
+#
+# IMPORTANT - how this file is used:
+#  - infra/compose.yml runs a token-based (remotely managed) tunnel. For those, cloudflared takes
+#    its ingress from the Cloudflare dashboard (Zero Trust > Networks > Tunnels > Public hostnames)
+#    and ignores local ingress rules. The owner configures the dashboard to match this file exactly.
+#  - Locally managed alternative (owner decision): add `tunnel: <TUNNEL_UUID>` and
+#    `credentials-file: /run/secrets/tunnel_credentials` (JSON as a Docker secret), mount this file
+#    read-only and start cloudflared with `--config /etc/cloudflared/config.yml tunnel run`. Then
+#    this file is applied verbatim.
+#
+# Rules are matched top to bottom; the last rule must be a catch-all.
+
+# tunnel: <TUNNEL_UUID>
+# credentials-file: /run/secrets/tunnel_credentials
+
+ingress:
+  # hub (apps.json id "hub"). Plain HTTP inside the Docker `edge` network; TLS ends at Cloudflare
+  # (SSL mode Full (strict) for the tunnel). waf-gateway trusts CF-Connecting-IP only because this
+  # connection comes from cloudflared's fixed address 172.30.0.10.
+  - hostname: shop.example.com
+    service: http://waf-gateway:8080
+    originRequest:
+      connectTimeout: 5s
+      keepAliveTimeout: 60s
+      # Keep the public Host header; the gateway routes by it (apps.d/hub.conf server_name).
+      # Do not set httpHostHeader.
+
+  # Everything else, including hostnames that are not routed here: 404 from cloudflared itself,
+  # nothing reaches the origin. Management names (*.internal) are never published via the tunnel.
+  - service: http_status:404

@@ -5,7 +5,8 @@ local here = (arg[0]:match("^(.*)/tests/[^/]+$") or ".")
 package.path = here .. "/lua/?.lua;" .. here .. "/tests/?.lua;" .. package.path
 
 local SUITES = { "test_json", "test_normalize", "test_rules", "test_scoring", "test_core", "test_ratelimit",
-                 "test_event", "test_fixtures" }
+                 "test_event", "test_fixtures", "test_payload_cache", "test_reputation", "test_deception",
+                 "test_apps" }
 
 local t = {}
 function t.eq(a, b, msg)

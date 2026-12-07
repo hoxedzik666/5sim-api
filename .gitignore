@@ -10,6 +10,7 @@ instance/
 sessions/
 appdb_dump_*.sql
 backups/
+infra/secrets/
 *.session
 *.session-journal
 .backup-*/
