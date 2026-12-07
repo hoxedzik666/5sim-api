@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./sessions/**)",
+      "Read(./backups/**)",
+      "Read(./appdb_dump_*.sql)"
+    ],
+    "ask": [
+      "Bash(docker rm *)",
+      "Bash(docker rmi *)",
+      "Bash(docker kill *)",
+      "Bash(docker stop *)",
+      "Bash(docker restart *)",
+      "Bash(docker volume rm *)",
+      "Bash(docker network rm *)",
+      "Bash(docker system prune)",
+      "Bash(docker system prune *)",
+      "Bash(docker volume prune)",
+      "Bash(docker volume prune *)",
+      "Bash(docker image prune)",
+      "Bash(docker image prune *)",
+      "Bash(docker container prune)",
+      "Bash(docker container prune *)",
+      "Bash(docker network prune)",
+      "Bash(docker network prune *)",
+      "Bash(docker builder prune *)",
+      "Bash(docker compose down)",
+      "Bash(docker compose down *)",
+      "Bash(docker compose rm *)",
+      "Bash(docker compose stop *)",
+      "Bash(docker compose restart *)",
+      "Bash(docker compose kill *)",
+      "Bash(docker compose * down *)",
+      "Bash(docker compose * down)",
+      "Bash(docker compose * rm *)",
+      "Bash(docker compose * stop *)",
+      "Bash(docker compose * restart *)",
+      "Bash(psql *)",
+      "Bash(dropdb *)",
+      "Bash(flask db downgrade *)",
+      "Bash(iptables *)",
+      "Bash(ufw *)",
+      "Bash(nft *)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(git reset --hard *)"
+    ],
+    "allow": [
+      "Bash(python3 ai-engineering/bin/aie *)",
+      "Bash(luajit waf/tests/run.lua)",
+      "Bash(lua5.1 waf/tests/run.lua)"
+    ]
+  }
+}

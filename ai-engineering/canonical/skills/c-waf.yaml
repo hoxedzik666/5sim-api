@@ -1,0 +1,266 @@
+group: waf
+skills:
+  - name: waf-architecture
+    title: WAF architecture
+    description: Design and extend the central WAF - data plane modules (core, inspectors, rules, detectors, scoring, actions, logging, storage, admin API), the control plane, monitor/challenge/enforce modes and the rule lifecycle. Use before adding a module, changing contracts between modules or planning the control plane.
+    when:
+      - A feature does not fit the current module split.
+      - Designing the control plane (rules manager, event storage, payload database, analytics, admin panel).
+      - Changing modes, decisions or the rule/event formats.
+    tools: [aie list, aie waf rules-validate, aie waf score-test, aie nginx lint]
+    procedure:
+      - Read ai-engineering/canonical/standards/waf-architecture.md and waf/lua/waf/core.lua.
+      - "State the change as data flow: request table -> targets -> transforms -> detectors -> matches -> score -> recommendation -> mode -> action -> event."
+      - Pick the module that owns each new step; keep ngx-only code in the adapter.
+      - Define contracts (Lua table shapes, JSON schemas) with a version field and how old data is handled.
+      - Write the ADR with options, decision, consequences, test plan and rollback; hand implementation tasks out.
+    practices:
+      - "Start every new capability in monitor mode; blocking is a later, separate decision."
+      - "Separate scores: score_total for analysis, enforceable score from validated rules only."
+      - "Control plane writes, data plane reads: rules reach workers by file reload or versioned pull, never by request."
+    limits:
+      - The admin panel and control plane are not implemented yet; designs must say what exists versus what is proposed.
+    checklist:
+      - Data flow and owning modules written down.
+      - Contracts versioned.
+      - Failure mode per module defined (fail-open default).
+      - Test and rollback plan in the ADR.
+    done_when:
+      - An ADR exists and implementers can start without guessing interfaces.
+    examples:
+      - "Adding body inspection: new target `body` already exists in inspectors; decision = adapter reads body only when a loaded rule targets it, capped at max_body; ADR records memory cost and default off."
+    related: [request-lifecycle, risk-scoring, waf-event-schema, threat-modeling]
+
+  - name: waf-rule-development
+    title: WAF rule development
+    description: Write a WAF rule end to end - evidence, attack and benign fixtures, rule JSON (id, version, stage, category, targets, transforms, operator, score), validation, score test and false-positive report. Use for every new or changed rule in waf/rules.
+    when:
+      - A new attack pattern needs coverage.
+      - A rule misses a variant (bypass) or fires on legitimate traffic.
+    tools: [aie waf fixtures add, aie waf fixtures validate, aie waf rules-validate, aie waf score-test, aie waf fp-report, aie waf analyze]
+    procedure:
+      - Capture a sanitized sample as a request JSON and confirm the current behaviour with `aie waf analyze sample.json`.
+      - Add it as an attack fixture (`aie waf fixtures add --name ... --request sample.json --expect WAF-NNNN`) and add the closest legitimate near-miss to benign.json.
+      - Write the rule with a new id, version 1, stage experimental, narrow targets, transforms that undo encodings, contains_any or pattern before regex, a score matching confidence.
+      - Run rules-validate, score-test and fp-report until all are clean.
+      - For a logic change to an existing rule bump `version` and keep the old fixtures passing.
+    practices:
+      - Normalise first, match second - urldecode_multi, html_entity_decode, remove_nulls, lowercase, compress_ws as needed.
+      - "Target choice matters: args for parameters, uri for paths, user_agent or header:name for headers; `headers` skips authorization and cookie."
+      - One idea per rule; several weak rules add up through scoring instead of one complex rule.
+    limits:
+      - "`regex` rules run only in OpenResty and are skipped in unit tests - give them integration coverage."
+      - Never set stage validated yourself; promotion needs the owner's approval in reviewed_by.
+    checklist:
+      - Attack fixture and benign near-miss added.
+      - rules-validate, score-test, fp-report clean.
+      - id new, version correct, stage experimental.
+    done_when:
+      - The rule catches every attack fixture variant and no benign case.
+    examples:
+      - |
+        ```json
+        {"id": "WAF-1701", "version": 1, "stage": "experimental", "category": "lfi",
+         "description": "Stream wrappers used for file inclusion", "targets": ["args"],
+         "transforms": ["urldecode_multi", "lowercase"], "operator": "contains_any",
+         "values": ["php://", "file://", "phar://"], "score": 10}
+        ```
+    related: [http-request-inspection, false-positive-analysis, waf-regression-testing, risk-scoring]
+
+  - name: http-request-inspection
+    title: HTTP request inspection
+    description: Choose what part of an HTTP request to inspect and how to normalise it - method, path, query args and names, headers, user agent, body - including encodings, duplicates and parser differentials between the WAF and the upstream. Use when designing targets or transforms, or analysing a bypass.
+    when:
+      - Deciding targets for a rule.
+      - A payload got past the WAF through encoding, duplication or an unusual location.
+    tools: [aie waf analyze, aie waf score-test]
+    procedure:
+      - "Identify where the upstream reads the value (query, path segment, header, JSON body) - inspect the same place."
+      - "List encodings the upstream undoes: percent (single and double), plus as space, HTML entities, Unicode, case, null bytes, path dot-segments and backslashes."
+      - Map them to transforms (urldecode_multi, html_entity_decode, lowercase, remove_nulls, normalize_path).
+      - Check duplicates - repeated args arrive as arrays and every value is inspected; header values likewise.
+      - Prove with fixtures that each encoding variant is caught.
+    practices:
+      - Inspect decoded values but log only rule ids, never the values.
+      - Bound work - values over normalize.MAX_LEN are truncated; very long payloads past that limit are a known blind spot to cover with size limits in nginx.
+    limits:
+      - Bodies are not inspected by default (inspect_body off); JSON body parsing is not implemented.
+    checklist:
+      - Target matches the upstream's read location.
+      - Every relevant encoding has a transform and a fixture.
+      - "Inspection bounds (MAX_VALUES, MAX_LEN) respected and sensitive headers excluded."
+    done_when:
+      - Variant fixtures pass and the remaining blind spots are written down.
+    examples:
+      - "`/static/..%2f..%2fetc%2fpasswd` - nginx $uri decodes differently from request_uri; the adapter inspects request_uri with urldecode_multi so the traversal rule sees ../."
+    related: [waf-rule-development, attack-pattern-classification, request-lifecycle]
+
+  - name: attack-pattern-classification
+    title: Attack pattern classification
+    description: Classify suspicious requests and WAF events into categories (sqli, xss, traversal, rce, lfi, scanner, protocol, honeypot, bot, policy) and intents (opportunistic scan, targeted probe, false positive) with a confidence level. Use when analysing events or deciding a rule category.
+    when:
+      - Triaging WAF events or access-log anomalies.
+      - Choosing the category and score of a new rule.
+    tools: [aie waf events, aie logs analyze, aie waf analyze]
+    procedure:
+      - Summarise events by rule, category, path and client with `aie waf events FILE --show 20`.
+      - "Tell scans from targeted probes: scans hit many unrelated paths with known tool user agents; probes vary payloads against few paths."
+      - Look for false-positive shapes - normal browsers, logged-in panel paths, values that read as natural language.
+      - Assign category and confidence (low, medium, high) with the evidence for each group.
+    practices:
+      - Use the project's category list from waf/lua/waf/rules.lua; propose a new category only with an ADR.
+      - Keep client addresses inside the report; aggregate before sharing.
+    limits:
+      - Classification is defensive analysis only - no attribution claims, no contact with sources.
+    checklist:
+      - Every group has category, intent, confidence and evidence.
+      - False positives separated from attacks.
+      - "Source traffic was local or owner-authorized; no external probing."
+    done_when:
+      - Each group maps to a recommended action (rule, tuning, rate limit, none).
+    examples:
+      - "120 events from one address hitting /wp-login.php, /.env, /phpmyadmin with a Go user agent: opportunistic scanner, honeypot category, high confidence, action: keep logging, consider rate limit."
+    related: [waf-event-schema, risk-scoring, honeypot-design, log-analysis]
+
+  - name: risk-scoring
+    title: Risk scoring
+    description: Assign and combine rule scores - confidence-based weights, per-category caps, behaviour bonus, thresholds for challenge and block, and the guarantee that experimental rules never affect enforcement. Use when choosing a rule score, tuning thresholds or explaining a decision.
+    when:
+      - Setting the score of a new rule.
+      - Changing thresholds, caps or the behaviour bonus.
+      - Explaining why a request got a given action.
+    tools: [aie waf analyze, aie waf score-test, aie waf fp-report]
+    procedure:
+      - "Rate the signal: weak or common (3-5), strong single indicator (10), near-certain or honeypot (20)."
+      - Check combination effects - which other rules usually co-fire, and whether a category cap (category_caps) should bound them.
+      - Replay fixtures in each mode (`aie waf score-test --mode enforce`) and inspect score vs score_total.
+      - When changing thresholds, show how many benign and attack cases move between allow, challenge and block.
+    practices:
+      - "Thresholds start conservative (challenge 10, block 20) and move only with evidence."
+      - Caps stop noisy categories (scanner user agents) from blocking alone.
+    limits:
+      - "Only validated rules count toward enforcement; experimental scores are analysis data (score_total)."
+    checklist:
+      - Score justified by confidence.
+      - Mode replay done.
+      - Benign impact quantified.
+    done_when:
+      - The decision for each fixture is explainable from the scores.
+    examples:
+      - "WAF-1401 scanner UA scores 5 with a scanner cap of 10: a scanner UA alone never blocks, but with a SQLi match (10) it reaches 15 - challenge, not block."
+    related: [waf-architecture, false-positive-analysis, waf-rule-development]
+
+  - name: false-positive-analysis
+    title: False-positive analysis
+    description: Find and fix rules that fire on legitimate traffic - fp-report over benign fixtures and authorized samples, root cause per match (target, transform, value), and the narrowest fix with a regression fixture. Use before promoting a rule and whenever users report blocks.
+    when:
+      - Before a rule moves from experimental to validated.
+      - A legitimate request was logged, challenged or blocked.
+    tools: [aie waf fp-report, aie waf analyze, aie waf fixtures add, aie waf fixtures validate]
+    procedure:
+      - Run `aie waf fp-report` (benign fixtures) and, with the owner's data, `--samples FILE --allow-outside`.
+      - For each matching rule open the cases and find the exact value and transform that matched with `aie waf analyze`.
+      - "Choose the narrowest fix: tighter value, different target, extra transform, lower score, or keep experimental."
+      - Add the legitimate request to benign.json so the false positive cannot return.
+      - Re-run fp-report and score-test.
+    practices:
+      - Prefer precision fixes over global allowlists.
+      - Record the false-positive rate (fp_rate) before and after in the report.
+    limits:
+      - Real traffic samples stay outside the repository; commit only synthetic equivalents.
+    checklist:
+      - Every false positive has a cause and a fix or an accepted-risk note.
+      - Benign fixture added.
+      - fp-report clean.
+    done_when:
+      - fp_rate is zero on fixtures and acceptable on authorized samples.
+    examples:
+      - "\"price <= 10\" matched an XSS rule with value \"<\" - fix: match `<script` and event-handler markers, not bare angle brackets; add the price filter to benign.json."
+    related: [risk-scoring, waf-rule-development, waf-regression-testing]
+
+  - name: waf-event-schema
+    title: WAF event schema
+    description: Produce, consume and evolve WAF events (schema 1) - fields, types, privacy rules (no header values, cookies, query strings or bodies), log transport via waf_event lines, and validation with aie waf events. Use when emitting, parsing, storing or changing events.
+    when:
+      - Changing waf/lua/waf/event.lua or the log phase.
+      - Building dashboards, alerts or storage on events.
+    tools: [aie waf events, aie waf format-event]
+    procedure:
+      - Read ai-engineering/canonical/standards/waf-event-schema.md (field list and types).
+      - "Emit through event.build; the adapter writes `waf_event {json}` at WARN for requests with matches or rate limiting."
+      - Validate output with `aie waf events LOG --show 5` - it flags missing fields, wrong types, query strings in path and extra fields.
+      - "For a new field: add it to the standard, event.lua, the aie validator (EVENT_FIELDS) and tests together; bump schema only for breaking changes."
+    practices:
+      - Rule ids and scores identify what happened; payload values never leave the gateway.
+      - Empty arrays must encode as [] (array metatable) so consumers keep stable types.
+    limits:
+      - Client IP is personal data; retention and access for event storage need an owner decision.
+    checklist:
+      - Standard, emitter, validator and tests changed together.
+      - No sensitive field added.
+      - "Schema version bumped when a field changes meaning or is removed."
+    done_when:
+      - "`aie waf events` reports zero invalid events on a sample log."
+    examples:
+      - |
+        ```json
+        {"schema":1,"ts":1765101000.1,"request_id":"9f2c","client_ip":"198.51.100.10","host":"shop.example",
+         "method":"GET","path":"/products","mode":"monitor","action":"log","recommended":"challenge",
+         "score":10,"score_total":10,"ruleset_version":"2026.12.07-1","ratelimited":false,"skipped":[],
+         "matches":[{"id":"WAF-1001","category":"sqli","score":10,"stage":"validated","target":"args"}],"status":200}
+        ```
+    related: [log-analysis, prometheus-metrics, attack-pattern-classification]
+
+  - name: honeypot-design
+    title: Honeypot and deception design
+    description: Design defensive decoys - honeypot paths, parameters and tokens that legitimate users never touch - to detect scanners and probes with near-zero false positives, scored and logged by the WAF. Use when adding deception signals or reviewing honeypot hits.
+    when:
+      - Adding decoy paths for software the stack does not run.
+      - Deciding how honeypot hits affect scoring or rate limits.
+    tools: [aie waf fixtures add, aie waf fixtures validate, aie waf score-test, aie waf events]
+    procedure:
+      - "Pick decoys no real client requests: CMS or PHP paths on a Python stack (/wp-login.php, /xmlrpc.php), secret files (/.env, /.git/), unused admin consoles."
+      - Confirm with access logs that legitimate traffic never hits them, then add them to the honeypot rule with normalize_path.
+      - Score high (they are near-certain signals) but keep the rule experimental until logs confirm zero false positives.
+      - Feed hits into behaviour scoring (flagged counter) so later requests from the same client carry a bonus.
+    practices:
+      - Respond like a normal 404 from the upstream; do not reveal the decoy.
+      - Review hits weekly in `aie waf events` and retire decoys that legitimate tools touch.
+    limits:
+      - Deception is for detection only - no counter-attacks, no tarpits that harm third parties, no traffic sent to sources.
+    checklist:
+      - Decoys verified unused by legitimate traffic.
+      - Fixtures include obfuscated variants (dot segments, encoding).
+      - Hits visible in events.
+    done_when:
+      - Honeypot hits are detected in fixtures and produce events without touching real users.
+    examples:
+      - "`/static/./..//.%65nv` normalises to `/.env` and hits WAF-1501 (and the traversal rule)."
+    related: [attack-pattern-classification, risk-scoring, waf-rule-development]
+
+  - name: waf-regression-testing
+    title: WAF regression testing
+    description: Keep the WAF from regressing - every rule and engine change runs the Lua unit suite, the attack/benign fixture score test and the false-positive report; every bug becomes a fixture or unit test. Use on every change under waf/.
+    when:
+      - Any change to rules, transforms, detectors, scoring or the adapter.
+      - A bypass or false positive was reported.
+    tools: [aie test lua, aie waf score-test, aie waf fp-report, aie waf rules-validate]
+    procedure:
+      - Turn the report into a test first - attack fixture for a bypass, benign fixture for a false positive, unit test for engine bugs.
+      - Run `aie test lua`, `aie waf rules-validate`, `aie waf score-test`, `aie waf fp-report`.
+      - Run score-test in each mode where decisions matter (`--mode enforce`).
+      - Record results (cases, failures, fp_rate) in the report.
+    practices:
+      - Fixtures are synthetic and named after the behaviour (`xss-entity-encoded`).
+      - Expected rule ids are exact - extra matches are regressions too.
+    limits:
+      - Regex rules are skipped outside OpenResty; cover them in the image's integration test.
+    checklist:
+      - New fixture or unit test for the change.
+      - All four commands green.
+      - "Results reported with the exact commands that ran."
+    done_when:
+      - The suite fails without the change and passes with it.
+    examples:
+      - "A double-encoded SQLi bypass becomes fixture `sqli-tautology-double-encoded` expecting WAF-1001 and WAF-1002."
+    related: [waf-testing, regression-testing, false-positive-analysis]

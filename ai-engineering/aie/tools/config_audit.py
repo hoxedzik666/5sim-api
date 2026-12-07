@@ -1,0 +1,68 @@
+"""``aie config audit``: one command for every static configuration check in the repository.
+
+Compose files, Dockerfiles, the WAF nginx configuration, the WAF ruleset and the WAF Lua code. Each
+part is skipped with a note when its input or required binary is missing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+
+from ..common import REPO_ROOT, AieError, Report, emit
+from . import compose_audit, dockerfile_audit, lua_check, nginx_lint, waf_cli
+
+COMPOSE = ["docker-compose.yml", "docker-compose.dev.yml", "waf/docker/compose.waf.yml"]
+DOCKERFILES = ["Dockerfile", "waf/docker/Dockerfile"]
+NGINX = ["waf/conf/nginx.conf"]
+RULES = ["waf/rules/core.json"]
+LUA_DIRS = ["waf/lua"]
+
+
+def run_all() -> list[Report]:
+    reports: list[Report] = []
+    for rel in COMPOSE:
+        if (REPO_ROOT / rel).exists():
+            reports.append(compose_audit.audit(REPO_ROOT / rel))
+    for rel in DOCKERFILES:
+        if (REPO_ROOT / rel).exists():
+            reports.append(dockerfile_audit.audit(REPO_ROOT / rel))
+    for rel in NGINX:
+        if (REPO_ROOT / rel).exists():
+            reports.append(nginx_lint.lint(REPO_ROOT / rel))
+    for rel in RULES:
+        if (REPO_ROOT / rel).exists():
+            try:
+                reports.append(waf_cli.rules_validate(REPO_ROOT / rel))
+            except AieError as exc:
+                skipped = Report("waf rules-validate", rel)
+                skipped.notes.append(f"skipped: {exc}")
+                reports.append(skipped)
+    lua = Report("lua check", ", ".join(LUA_DIRS))
+    for rel in LUA_DIRS:
+        for f in sorted((REPO_ROOT / rel).rglob("*.lua")):
+            lua_check.check_file(f, lua, set())
+    reports.append(lua)
+    return reports
+
+
+def register(sub: argparse._SubParsersAction) -> None:
+    from ..cli import add_output_args
+
+    p = sub.add_parser("config", help="repository-wide configuration audit")
+    csub = p.add_subparsers(dest="config_cmd", required=True)
+    q = csub.add_parser("audit", help="compose, Dockerfile, nginx, WAF rules and Lua checks in one run")
+    add_output_args(q)
+    q.set_defaults(func=cmd_audit)
+
+
+def cmd_audit(a: argparse.Namespace) -> int:
+    reports = run_all()
+    if a.format == "json":
+        emit(json.dumps([r.to_dict() for r in reports], indent=2))
+    else:
+        emit("\n\n".join(r.render() for r in reports))
+    failed = [r for r in reports if r.failed(a.fail_on)]
+    emit(f"\n{len(reports)} checks, {sum(len(r.findings) for r in reports)} findings, "
+         f"{len(failed)} at or above {a.fail_on}")
+    return 1 if failed else 0

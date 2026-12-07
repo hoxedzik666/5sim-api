@@ -1,0 +1,244 @@
+group: devops
+skills:
+  - name: infrastructure-as-code
+    title: Infrastructure as code
+    description: Keep every piece of infrastructure in versioned, reviewable files - compose files and overlays, nginx config, Dockerfiles, CI workflows, scripts - with no hand-made changes on hosts and a validation step for each file type. Use when infrastructure changes or drifts from the repository.
+    when:
+      - Someone changed a host or container by hand.
+      - A new environment or service is added.
+    tools: [aie config audit, aie compose audit --validate, aie nginx lint]
+    procedure:
+      - Find the file that owns the setting (compose, overlay, nginx include, Dockerfile, script); create one if the setting lives only on a host.
+      - Make the change in the file, keeping overlays small (dev and WAF overlays override, the base stays production-safe).
+      - Validate with the matching tool and run `aie config audit` for the whole picture.
+      - Document behaviour changes in the owner manual (.docs/instructions.md) or waf/README.md.
+    practices:
+      - One source of truth per setting; no copies across files.
+      - Environment-specific values come from env files, not edited copies of compose files.
+    limits:
+      - Do not apply changes to production hosts; deployment is the owner's step.
+    checklist:
+      - Change lives in a versioned file.
+      - Validator for that file type run.
+      - Docs updated for behaviour changes.
+    done_when:
+      - The repository alone can reproduce the environment and audits pass.
+    examples:
+      - "A hand-edited nginx.conf on the server set client_max_body_size 50m; moved it into waf/conf/waf.conf with a comment and a lint run."
+    related: [docker-deployment, ci-cd, operational-readiness]
+
+  - name: docker-deployment
+    title: Docker deployment
+    description: Plan and review deployments of the Compose stack - build, migrate, start order with health conditions, rollback image, backup before schema changes, smoke checks - as a reviewed runbook the owner executes. Use when preparing a release or changing how the stack starts.
+    when:
+      - Preparing a release or a new service rollout.
+      - Changing start order, migrations or healthchecks.
+    tools: [aie compose audit --validate, aie dockerfile audit, aie diag services, aie docker report]
+    procedure:
+      - Validate files - `aie compose audit --validate` and `aie dockerfile audit`.
+      - "Write the runbook: backup (`scripts/backup.sh`), build, migrate (one-shot, service_completed_successfully), start with health conditions, smoke checks (/healthz, /readyz, login page, WAF health)."
+      - Note the rollback (previous image tag, restore check with `scripts/restore_test.sh`).
+      - On a local or staging stack run the runbook and record each step's result.
+    practices:
+      - Tag images with the git SHA; keep the previous tag available for rollback.
+      - WAF goes out in monitor mode first after any rule or config change.
+    limits:
+      - Agents do not deploy to production or run destructive commands (down -v, prune, restores over live data).
+    checklist:
+      - Backup and rollback steps present.
+      - Health-gated start order.
+      - Smoke checks listed with expected results.
+    done_when:
+      - The runbook ran on a non-production stack, or each step is marked not run with the reason.
+    examples:
+      - "Release with a migration: backup.sh, build web+worker, `migrate` service runs alembic upgrade and exits 0, web and worker start after service_completed_successfully, smoke checks green."
+    related: [infrastructure-deployment-review, backup-recovery, operational-readiness]
+
+  - name: ci-cd
+    title: CI pipelines
+    description: Build and review CI for the project - lint, types, tests, WAF Lua suite, rule validation, agent-system drift check, config audit - with pinned actions, least-privilege tokens and no secrets in logs. Use when editing .github/workflows or adding a quality gate.
+    when:
+      - Adding a check to CI or changing .github/workflows.
+      - A failure should be caught before review instead of after deploy.
+    tools: [aie check, aie test, aie config audit, aie waf rules-validate]
+    procedure:
+      - Read .github/workflows/ci.yml and list the existing jobs and triggers.
+      - Add the smallest job that runs the new gate (for example `python3 ai-engineering/bin/aie check` and `aie test all`).
+      - "Set `permissions: contents: read` unless a job needs more; pin third-party actions to a release or commit SHA."
+      - Run the same commands locally first and confirm they pass.
+    practices:
+      - Fast gates first; fail early.
+      - CI installs only what the job needs (lua5.1 or luajit for the WAF suite).
+    limits:
+      - CI must not deploy or reach production; no secrets in pull-request jobs from forks.
+    checklist:
+      - Commands pass locally.
+      - Least-privilege permissions.
+      - Actions pinned.
+    done_when:
+      - The job runs green on the branch, or local runs are recorded and CI is pending.
+    examples:
+      - "Job `ai-engineering`: apt-get install luajit, pip install pyyaml pytest, `aie check`, `aie test all`, `aie config audit --fail-on high`."
+    related: [regression-testing, dependency-audit, infrastructure-as-code]
+
+  - name: backup-recovery
+    title: Backup and recovery
+    description: Make backups restorable - what is backed up (Postgres, Redis if needed, configs, certificates), where, how often, encryption, retention and a tested restore into a scratch database - without touching live data. Use before destructive or schema changes and when validating the backup process.
+    when:
+      - Before any destructive or schema-changing step.
+      - Periodic proof that backups restore.
+    tools: [aie docker volumes, aie compose audit]
+    procedure:
+      - Inventory state - named volumes (`aie docker volumes`), bind mounts, external secrets - and mark which are backed up.
+      - Run `bash scripts/backup.sh` before risky steps (the project rule) and note the file name, never its contents.
+      - Restore into a scratch database with `bash scripts/restore_test.sh` (never over live data) and check row counts or a health query.
+      - Record RPO/RTO achieved and gaps (unbacked volumes, unencrypted copies).
+    practices:
+      - "Follow the 3-2-1 idea: copies in more than one place, one off-host."
+      - Backups are sensitive data; never print or commit them (backups/ and appdb_dump_*.sql).
+    limits:
+      - Restores over live databases need explicit owner approval.
+    checklist:
+      - Every stateful volume classified.
+      - Backup taken before the risky step.
+      - Restore tested into scratch.
+    done_when:
+      - A restore test result and the backup inventory are in the report.
+    examples:
+      - "Before adding a NOT NULL column: backup.sh, restore_test.sh into appdb_restore_check, migration tested there first."
+    related: [infrastructure-backup-validation, docker-volumes, docker-deployment]
+
+  - name: log-analysis
+    title: Log analysis
+    description: Turn gateway, WAF and container logs into findings - status and latency distributions, Lua and upstream errors, WAF event summaries, error signatures over time - with sensitive data stripped. Use when investigating errors, attacks or performance from logs.
+    when:
+      - Investigating errors, slowness or suspicious traffic.
+      - Checking a change in production-like logs for new error signatures.
+    tools: [aie logs analyze, aie waf events, aie docker logs]
+    procedure:
+      - Get the logs for a fixed window (file or `aie docker logs <svc> --since 1h --tail 2000`).
+      - "Run `aie logs analyze --kind access|error` for distributions and signatures, and `aie waf events` for rule hits, actions and schema problems."
+      - Compare with a baseline window; list new or growing signatures.
+      - Link findings to request ids and to code or rules.
+    practices:
+      - Query strings, cookies and auth headers are stripped or redacted by the tools; keep it that way in your report.
+      - Count before you conclude; one log line is an anecdote.
+    limits:
+      - Logs outside the repository need --allow-outside and must be authorized; never read sessions/ or backups/.
+    checklist:
+      - Window and baseline defined.
+      - Signatures counted.
+      - No sensitive values in the report.
+    done_when:
+      - Findings list signature, count, window and the likely source.
+    examples:
+      - "Error log shows 120 `upstream timed out` in 10 minutes, all on /d/*/claim; app worker saturated - handed to performance analysis."
+    related: [incident-analysis, waf-event-schema, prometheus-metrics]
+
+  - name: prometheus-metrics
+    title: Prometheus-style metrics
+    description: Define useful metrics for the gateway and WAF - requests by status and action, rule hits, evaluation time histogram, errors, rate-limit hits - with bounded label cardinality and no sensitive labels. Use when adding metrics or designing what to measure.
+    when:
+      - Adding observability to the WAF or gateway.
+      - Logs are being used for numbers a metric should provide.
+    tools: [aie logs analyze, aie waf events]
+    procedure:
+      - "List the questions metrics must answer (Is the WAF blocking? Is it slow? Is it failing open?)."
+      - "Define each metric: name with unit suffix (`waf_eval_seconds`), type (counter, histogram), labels from a fixed set (mode, action, rule_id, category)."
+      - Choose collection (an exporter reading shared dict counters on a loopback-only endpoint, or log-derived metrics) and document it in monitoring/.
+      - Verify locally that values change when fixtures are replayed.
+    practices:
+      - Never use client IP, path or user agent as a label (unbounded and sensitive).
+      - Counters for events, histograms for durations; avoid gauges for things that should be rates.
+    limits:
+      - No metrics stack runs in this repository yet; metric endpoints are proposals until implemented and tested.
+    checklist:
+      - Each metric answers a named question.
+      - Labels bounded and non-sensitive.
+      - Collection path documented.
+    done_when:
+      - The metric list is in the observability standard and at least one metric is verified locally, or marked proposed.
+    examples:
+      - "`waf_requests_total{mode,action}`, `waf_rule_hits_total{rule_id}`, `waf_eval_seconds` histogram with buckets 0.0005-0.05, `waf_eval_errors_total`."
+    related: [grafana-dashboards, alerting, log-analysis]
+
+  - name: grafana-dashboards
+    title: Dashboards
+    description: Design dashboards that answer operational questions for the gateway and WAF - traffic and actions by mode, top rules, latency percentiles, errors and fail-open count - kept as versioned JSON next to the metrics they use. Use when building or reviewing dashboards.
+    when:
+      - Metrics exist and need a view for operators.
+      - A dashboard is noisy or misses the signal used in incidents.
+    tools: [aie waf events, aie logs analyze]
+    procedure:
+      - Start from the questions (from prometheus-metrics) and give each a panel.
+      - "Top row: request rate, error rate, p99 latency, WAF action split; second row: top rules, fail-open/eval errors, rate-limit hits."
+      - Store the dashboard JSON in monitoring/dashboards/ with the datasource as a variable.
+      - Check every panel against data from a local replay before calling it done.
+    practices:
+      - Rates and percentiles, not raw counters.
+      - Link panels to the runbook for the alert they relate to.
+    limits:
+      - Without a running Grafana the dashboard is proposed, not verified.
+    checklist:
+      - Each panel maps to a question.
+      - JSON versioned.
+      - Panels checked against data or marked unverified.
+    done_when:
+      - The dashboard file exists and its verification status is stated.
+    examples:
+      - "Panel `WAF would-block (monitor)`: rate of events with recommended block while mode is monitor - the number to watch before switching to enforce."
+    related: [prometheus-metrics, alerting, log-analysis]
+
+  - name: alerting
+    title: Alerting
+    description: Write alerts that fire on user impact or real risk - WAF failing open, evaluation errors, block-rate spikes, upstream 5xx, certificate expiry, container restarts - each with a threshold, duration, severity and runbook. Use when adding or tuning alerts.
+    when:
+      - A new failure mode needs paging or a ticket.
+      - Alerts are noisy or missed an incident.
+    tools: [aie logs analyze, aie waf events, aie docker health]
+    procedure:
+      - List failure modes from incidents and the threat model; keep only those needing human action.
+      - "For each: condition, `for` duration, severity (page or ticket), runbook link, owner."
+      - Back-test the threshold on historical logs with `aie logs analyze` where available.
+      - Store rules in monitoring/alerts/ and note which are proposed vs active.
+    practices:
+      - Alert on symptoms (5xx, latency, fail-open) before causes.
+      - Every page has a runbook with the first three commands to run.
+    limits:
+      - Alert delivery (Telegram, e-mail) uses the owner's channels; never send alerts to third parties.
+    checklist:
+      - Each alert has duration, severity, runbook and owner.
+      - Threshold back-tested or marked untested.
+      - No alert without a required action.
+    done_when:
+      - Alert rules are versioned with test status per rule.
+    examples:
+      - "`WafEvalErrors`: rate(waf_eval_errors_total[5m]) > 0 for 10m, severity page, runbook openresty-debugging - the WAF is failing open."
+    related: [prometheus-metrics, incident-analysis, operational-readiness]
+
+  - name: operational-readiness
+    title: Operational readiness review
+    description: Decide whether a service or WAF change is ready to run - health checks, limits, logs, metrics, alerts, runbooks, backups, rollback, security review and monitor-mode soak - with evidence for each item. Use before go-live or before switching the WAF to enforce.
+    when:
+      - A new service or major change is about to go live.
+      - Switching WAF mode from monitor to challenge or enforce.
+    tools: [aie config audit, aie docker report, aie waf fp-report, aie waf score-test, aie diag report]
+    procedure:
+      - Walk the checklist below and attach evidence (command output, file, link) per item.
+      - For WAF mode changes require a monitor-mode soak with the false-positive report reviewed and rules promoted to validated with reviewed_by.
+      - List gaps with owner decisions (accept, fix before go-live).
+      - Give a go/no-go recommendation; the owner decides.
+    practices:
+      - Readiness is evidence, not intent; missing evidence is a gap.
+      - Re-run the review after any gap is fixed.
+    limits:
+      - The agent recommends; it does not flip production modes or deploy.
+    checklist:
+      - Health, limits, logs, metrics and alerts in place.
+      - Backup, rollback and runbook tested.
+      - Security review done; WAF soak and FP review done for mode changes.
+    done_when:
+      - A readiness table with evidence and a go/no-go recommendation exists.
+    examples:
+      - "Enforce switch: 7 days monitor, fp-report shows WAF-1401 firing on a partner crawler - rule kept experimental, others validated, enforce approved by the owner for validated rules only."
+    related: [docker-deployment, alerting, infrastructure-deployment-review]

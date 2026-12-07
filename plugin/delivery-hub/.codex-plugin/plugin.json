@@ -1,0 +1,21 @@
+{
+  "name": "delivery-hub",
+  "version": "0.1.0",
+  "description": "Run the 5sim Delivery Hub day to day: stock, one-time delivery links and complaints, buyer instructions for PGP-protected files, and webhook receivers that verify the hub's signature.",
+  "author": { "name": "5sim-api owner" },
+  "keywords": ["delivery", "pgp", "webhook", "digital-goods"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Delivery Hub",
+    "shortDescription": "Stock, delivery links, buyer instructions and webhook receivers",
+    "longDescription": "Skills for the owner and operators of the 5sim Delivery Hub. No MCP servers, hooks or credentials; the skills never ask for keys, passphrases or link addresses.",
+    "developerName": "5sim-api owner",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "defaultPrompt": [
+      "How do I sell a PGP bundle through a one-time link?",
+      "Write PL and EN buyer instructions for this product",
+      "Build a receiver that verifies the hub's webhook signature"
+    ]
+  }
+}

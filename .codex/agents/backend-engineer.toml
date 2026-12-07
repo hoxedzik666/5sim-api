@@ -1,3 +1,4 @@
+# Generated from ai-engineering/canonical by `aie sync`; edit the canonical source, not this file.
 name = "backend-engineer"
 description = "Focused implementation agent for Delivery Hub backend changes in the app/ Python package (config, models, common, modules, jobs, services), Alembic migrations and tests. Use for a bounded backend slice the main session hands over; never in parallel with another agent editing the same files."
 developer_instructions = '''

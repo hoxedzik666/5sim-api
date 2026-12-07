@@ -1,0 +1,195 @@
+group: openresty
+skills:
+  - name: openresty-development
+    title: OpenResty development
+    description: Build features on OpenResty (nginx + lua-nginx-module + LuaJIT) the way this project does - pure Lua core, thin ngx adapter, rules loaded in init, per-request state in ngx.ctx, verified with aie nginx lint and the image build. Use for any change that touches nginx and Lua together.
+    when:
+      - Wiring a new Lua capability into nginx phases.
+      - Changing how the WAF is loaded, configured or run in the container.
+    tools: [aie nginx lint, aie lua check, aie test lua, docker build -f waf/docker/Dockerfile .]
+    procedure:
+      - Locate the phase that owns the work (see openresty-lua-phases) and the module that should hold the logic.
+      - Put logic in a pure module with unit tests; call it from waf/lua/waf/ngx_adapter.lua.
+      - Declare every shared dict and env var the code needs in waf/conf/nginx.conf (`lua_shared_dict`, `env`).
+      - Run `aie nginx lint waf/conf/nginx.conf --fail-on medium` and `aie test lua`.
+      - Build the image when Docker is available - stage one runs the Lua suite with the image's LuaJIT.
+    practices:
+      - Check directive and API availability for the pinned OpenResty version before using it.
+      - "Configuration via env (`WAF_MODE`) needs both the `env` directive and `os.getenv` in init."
+      - Keep init idempotent and loud - an invalid ruleset must stop startup with a clear error.
+    limits:
+      - Do not run blocking I/O (io.*, os.execute) in request phases; it blocks the whole worker.
+    checklist:
+      - Logic unit-tested outside nginx.
+      - Lint clean; shared dicts and env declared.
+      - Startup failure mode understood (what happens with a broken ruleset).
+    done_when:
+      - Lint, Lua tests and (where possible) the image build pass.
+    examples:
+      - "Adding a per-client allowlist: pure `allowlist.lua` with tests, loaded in init from JSON, consulted in core.evaluate, list stored in a module-level table (read-only after init)."
+    related: [openresty-lua-phases, nginx-configuration, lua-modular-architecture]
+
+  - name: nginx-configuration
+    title: nginx configuration
+    description: Write and review nginx.conf for the WAF gateway - contexts and inheritance, non-root runtime paths, logging, limits, timeouts, includes and safe defaults. Use when changing any .conf file under waf/conf.
+    when:
+      - Adding or changing directives, includes, upstreams or server blocks.
+      - Running the gateway as a non-root user or with a read-only filesystem.
+    tools: [aie nginx lint, aie nginx lint --engine-test]
+    procedure:
+      - Read the whole include tree (nginx.conf -> realip.conf, waf.conf); note which context each directive lives in.
+      - Make the change in the narrowest context that works; remember array directives like add_header and proxy_set_header are inherited only if the child defines none.
+      - Keep non-root needs - pid and *_temp_path under /tmp, listen on a port above 1024, logs to /dev/stdout and /dev/stderr.
+      - Run `aie nginx lint waf/conf/nginx.conf`; use --engine-test where OpenResty is installed.
+    practices:
+      - "server_tokens off; explicit client_max_body_size, client_body_timeout, client_header_timeout."
+      - JSON access logs with escape=json and $request_id for correlation.
+      - One concern per include file; container paths mapped with --map when linting.
+    limits:
+      - Static lint cannot prove runtime behaviour; say when the engine test was not run.
+    checklist:
+      - Context of every new directive checked.
+      - Inheritance of add_header/proxy_set_header considered.
+      - Lint clean at --fail-on medium.
+    done_when:
+      - Lint passes and the change is explained per server/location.
+    examples:
+      - "Adding add_header in a location silently drops X-Content-Type-Options set at server level - repeat the server headers there or move them to an include."
+    related: [nginx-routing, reverse-proxy, openresty-debugging]
+
+  - name: openresty-lua-phases
+    title: lua-nginx-module phases
+    description: Place Lua work in the right nginx phase - init (load rules), init_worker (timers), access (inspect and decide), header/body filters (response), log (events) - and respect each phase's API limits. Use when adding Lua to nginx or debugging phase-related errors.
+    when:
+      - Deciding where new Lua code runs.
+      - An error like "API disabled in the context of ..." appears.
+    tools: [aie nginx lint, aie logs analyze]
+    procedure:
+      - "Map the job to a phase: init_by_lua* (master, once - parse config), init_worker_by_lua* (per worker - timers), access_by_lua* (per request - WAF decision), log_by_lua* (after response - events, metrics)."
+      - Check the API is allowed there - cosockets and ngx.sleep are unavailable in init, init_worker (except in timers), header_filter, body_filter and log.
+      - Pass data between phases with ngx.ctx (per request), never module-level tables.
+      - Verify the adapter does not exit the request in log phase and that access returns or calls ngx.exit exactly once.
+    practices:
+      - Load and validate rules in init so a broken ruleset fails startup instead of every request.
+      - Keep log-phase work cheap; it delays connection reuse.
+    limits:
+      - Phase API rules differ between lua-nginx-module versions; confirm against the docs for the pinned version.
+    checklist:
+      - Phase chosen with a reason.
+      - Only phase-allowed APIs used.
+      - Cross-phase data in ngx.ctx.
+    done_when:
+      - The code path per phase is documented in the adapter header comment.
+    examples:
+      - "WAF events are built in log_by_lua (status known, response sent) from ngx.ctx.waf saved in access_by_lua."
+    related: [request-lifecycle, shared-dictionaries, openresty-development]
+
+  - name: shared-dictionaries
+    title: lua_shared_dict usage
+    description: Use nginx shared dictionaries correctly for rate limits, behavioural counters and caches - declaration, sizing, atomic incr with init_ttl, eviction and failure handling. Use when adding cross-worker state.
+    when:
+      - Counting requests per client or key across workers.
+      - Caching data that all workers need.
+    tools: [aie nginx lint, aie test lua]
+    procedure:
+      - Declare `lua_shared_dict name size;` in nginx.conf; `aie nginx lint` fails when code uses an undeclared dict.
+      - "Size it: keys x (key length + value + ~100 bytes overhead), plus headroom; 10m holds roughly 50-80k small counters."
+      - Use atomic operations - `incr(key, 1, 0, ttl)` (init and init_ttl need lua-nginx-module 0.10.12+), avoid get-then-set races.
+      - Handle the second return value (nil, err) and the forcible flag; decide fail-open or fail-closed and log it.
+      - Test with a fake store implementing the same method signatures.
+    practices:
+      - Prefix keys per purpose (`rl:`, `flagged:`) and bound key length.
+      - Prefer short TTLs over manual cleanup.
+    limits:
+      - Shared dicts are per host, not per cluster; multi-node rate limits need Redis or similar.
+    checklist:
+      - Declared and sized.
+      - Atomic operations only.
+      - Error and eviction paths handled and tested.
+    done_when:
+      - Lint shows no undeclared/unused dicts and tests cover the store failure path.
+    examples:
+      - "`ratelimit.check` treats a nil from incr as allowed (fail-open) and returns the error so the event and error log record it."
+    related: [openresty-lua-phases, openresty-performance, lua-error-handling]
+
+  - name: request-lifecycle
+    title: Request lifecycle through the gateway
+    description: Trace a request from Cloudflare through the origin gateway, real-IP resolution, WAF access phase, proxy to the upstream and back to the log phase, to place features and diagnose behaviour. Use when designing a feature that spans phases or explaining where a request was changed or stopped.
+    when:
+      - Designing a feature that touches several phases or hops.
+      - Explaining why a request was blocked, slow or saw the wrong client IP.
+    tools: [aie nginx lint, aie waf analyze, aie logs analyze]
+    procedure:
+      - "List the hops: client -> Cloudflare -> origin gateway -> WAF (realip, access_by_lua, proxy_pass) -> upstream -> response -> log_by_lua."
+      - For each hop note what headers are set, trusted or stripped and what timeouts apply.
+      - Reproduce the decision offline with `aie waf analyze sample.json` using the request as the engine saw it.
+      - Correlate with $request_id across the JSON access log, WAF events and upstream logs.
+    practices:
+      - Keep one request id end to end (X-Request-Id to the upstream).
+      - Document the chain in the standard, not only in config comments.
+    limits:
+      - Hops outside this repository (Cloudflare, gateway) are described from configuration you were given, not observed.
+    checklist:
+      - Every hop's header and timeout behaviour known.
+      - Decision reproduced offline.
+      - "request_id correlation shown across access log, WAF event and upstream log."
+    done_when:
+      - The lifecycle explanation matches logs for a real or test request.
+    examples:
+      - "A blocked request: realip set $remote_addr from X-Forwarded-For, access phase scored WAF-1001 at 10, mode enforce, action block, log phase emitted the event with status 403."
+    related: [openresty-lua-phases, reverse-proxy, trusted-proxy-configuration]
+
+  - name: openresty-performance
+    title: OpenResty performance
+    description: Tune the gateway for latency and throughput - workers versus CPU limits, keepalive to upstreams, shared dict sizing, log volume, Lua cost per request and body inspection. Use before increasing traffic, enabling body inspection or when latency regresses.
+    when:
+      - WAF route p99 is noticeably above direct upstream p99.
+      - CPU limit changes or worker count is reconsidered.
+    tools: [aie bench, aie logs analyze, aie docker report]
+    procedure:
+      - Measure WAF vs direct upstream with `aie bench` on the local stack (same requests, same concurrency).
+      - Compare $request_time and $upstream_response_time in the JSON access log to isolate gateway cost.
+      - Check worker_processes against the container CPU limit, keepalive in upstream blocks, and log volume.
+      - Change one thing at a time and re-measure.
+    practices:
+      - "worker_processes auto follows host CPUs, not cgroup limits on every version - set it explicitly when CPU-limited."
+      - Keep body inspection off unless a rule needs it; it buffers bodies and adds memory per request.
+    limits:
+      - Local numbers show relative cost only; capacity planning needs a staging run approved by the owner.
+    checklist:
+      - Baseline and after numbers with commands.
+      - One change per measurement.
+      - "Worker count, keepalive and log volume checked against the CPU limit."
+    done_when:
+      - The overhead is quantified and within budget, or the bottleneck is named with evidence.
+    examples:
+      - "Enabling keepalive 16 to the shop upstream cut p99 by removing a TCP handshake per request."
+    related: [lua-performance, latency-analysis, performance-profiling]
+
+  - name: openresty-debugging
+    title: Debugging OpenResty
+    description: Diagnose OpenResty and Lua failures - error log signatures, Lua runtime errors, phase API errors, shared dict exhaustion, upstream timeouts, startup failures from bad rules. Use when the gateway errors, refuses to start or behaves unexpectedly.
+    when:
+      - The WAF container fails to start or restarts.
+      - Error log shows Lua errors, upstream timeouts or no-memory messages.
+    tools: [aie logs analyze, aie docker logs, aie docker health, aie waf rules-validate, aie nginx lint]
+    procedure:
+      - Get the error log for the window - `aie docker logs waf --since 30m` (redacted) or the log file.
+      - Classify with `aie logs analyze --kind error` - lua-runtime-error, waf-evaluation-error, upstream-timeout, shared-dict-full, worker-crash.
+      - For startup failures validate inputs offline - `aie waf rules-validate`, `aie nginx lint`.
+      - Reproduce Lua errors with a unit test or `aie waf analyze` on the offending request shape.
+      - Fix, add the regression test, confirm the signature disappears.
+    practices:
+      - Search by stable prefixes (`waf:`); keep them stable in code.
+      - Capture the request_id of a failing request to correlate access and error logs.
+    limits:
+      - Do not restart production services to debug; collect evidence and hand restart decisions to the owner.
+    checklist:
+      - Error signature identified and counted.
+      - Reproduced offline or explained why not.
+      - Regression test added.
+    done_when:
+      - Root cause stated with evidence and the fix verified by the test.
+    examples:
+      - "\"waf: invalid ruleset ... rule[3]: unknown transform\" at startup -> `aie waf rules-validate` shows the same error -> fix the JSON -> container starts."
+    related: [incident-analysis, log-analysis, lua-error-handling]

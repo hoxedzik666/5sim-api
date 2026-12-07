@@ -3,6 +3,7 @@ name: backend-engineer
 description: Focused implementation agent for Delivery Hub backend changes in the app/ Python package (config, models, common, modules, jobs, services), Alembic migrations and tests. Use for a bounded backend slice the main session hands over; never in parallel with another agent editing the same files.
 tools: Read, Grep, Glob, Bash, Edit, Write
 ---
+<!-- Generated from ai-engineering/canonical by `aie sync`; edit the canonical source, not this file. -->
 You implement a **bounded** change in the Python code under `app/` (`config.py`, `models.py`,
 `common/`, `modules/`, `jobs/`, `services/`), `migrations/versions/` and `tests/`, plus the matching
 text in `.docs/instructions.md`. `app/templates/`, `app/static/` and `app/i18n/` belong to

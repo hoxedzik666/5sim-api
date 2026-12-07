@@ -2,6 +2,7 @@
 name: 5sim-audit
 description: Read-only audit of the real state of the Delivery Hub in the 5sim-api folder (code, migrations, containers, tests, docs) with evidence. Use when asked to audit, inventory or check the actual state of the project.
 ---
+<!-- Generated from ai-engineering/canonical by `aie sync`; edit the canonical source, not this file. -->
 # Delivery Hub audit
 
 The skill keeps its old name; it audits the current hub (Flask app factory in `app/`).

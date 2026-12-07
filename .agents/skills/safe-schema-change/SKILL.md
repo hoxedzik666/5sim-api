@@ -2,10 +2,11 @@
 name: safe-schema-change
 description: Procedure for any PostgreSQL change in the Delivery Hub - model changes, Alembic migrations (Flask-Migrate), indexes, constraints, data fixes, backup, restore check and rollback. Use before changing app/models.py, writing a migration or touching the database.
 ---
+<!-- Generated from ai-engineering/canonical by `aie sync`; edit the canonical source, not this file. -->
 # Safe schema change
 
 The schema is owned by Alembic (Flask-Migrate): `app/models.py` plus `migrations/versions/`
-(`0001_initial_schema`, `0002_legacy_data`). Never edit an applied migration; add a new one.
+(`0001`-`0011`; `flask db heads` shows the newest). Never edit an applied migration; add a new one.
 Flask CLI from the venv: `POSTGRES_HOST=localhost FLASK_APP=wsgi .venv/bin/flask ...`.
 
 1. **Inventory (read-only):** the models and every query on the tables involved; `flask db current`

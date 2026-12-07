@@ -1,0 +1,200 @@
+group: lua
+skills:
+  - name: lua-development
+    title: Lua development for the WAF
+    description: Write idiomatic, safe Lua 5.1/LuaJIT for the WAF engine in waf/lua - locals only, module tables, explicit error values, bounded loops, no runtime code loading. Use whenever you add or change Lua code.
+    when:
+      - Adding a function or module under waf/lua/waf/.
+      - Fixing a bug in the WAF engine or its tools (waf/tools/*.lua).
+      - Reviewing Lua written by another agent.
+    tools: [aie lua check, aie test lua, luajit waf/tests/run.lua]
+    procedure:
+      - Read the module and its test file (waf/tests/test_<module>.lua) end to end before editing.
+      - Write the test that shows the new behaviour or the bug, run `luajit waf/tests/run.lua`, see it fail.
+      - "Implement: `local M = {}` module table, `local` for every variable and function, `return M` at the end."
+      - Run `aie lua check waf/lua` and both interpreters (`luajit` and `lua5.1`) on the test runner.
+      - Re-read the diff for globals, unbounded loops over request data and string building in loops.
+    practices:
+      - "Lua 5.1 compatibility: no goto, no integer division `//`, no `utf8` library; LuaJIT extensions only behind a check."
+      - Cache library functions in locals in hot modules (`local find = string.find`) only when profiling shows it matters.
+      - "Use `string.find(s, needle, 1, true)` for literal search; Lua patterns treat `.%-+*?[^$()` specially."
+      - Keep modules small and single-purpose; pass dependencies (stores, config) as arguments for testability.
+    limits:
+      - No `ngx.*` outside waf/lua/waf/ngx_adapter.lua - the core must run under plain LuaJIT.
+      - No `load`, `loadstring`, `dofile`, `os.execute`, `io.popen` in engine code (`aie lua check` flags them).
+    checklist:
+      - Test written first and passing under luajit and lua5.1.
+      - "`aie lua check waf/lua` reports no findings."
+      - No module-level mutable state that leaks between requests.
+      - Malformed input (nil, number instead of string, huge string) has defined behaviour.
+    done_when:
+      - Tests and `aie lua check` are green and the diff contains only the intended change.
+    examples:
+      - |
+        ```lua
+        local M = {}
+        local find = string.find
+        function M.has_any(value, needles)
+          for i = 1, #needles do
+            if find(value, needles[i], 1, true) then return true end
+          end
+          return false
+        end
+        return M
+        ```
+    related: [lua-modular-architecture, lua-error-handling, lua-testing]
+
+  - name: lua-modular-architecture
+    title: Lua module architecture
+    description: Structure WAF Lua code as small, pure, dependency-injected modules (core, inspectors, normalize, detectors, rules, scoring, ratelimit, event, ngx_adapter) with one-way dependencies. Use when adding a module or moving responsibilities between modules.
+    when:
+      - A new capability does not fit an existing module's single responsibility.
+      - A module starts calling ngx APIs or reading global configuration.
+      - Circular requires or hidden coupling appear.
+    tools: [aie lua check, aie test lua]
+    procedure:
+      - "Draw the dependency direction: ngx_adapter -> core -> (inspectors, normalize, detectors, scoring, ratelimit, rules) and event; nothing points back to the adapter."
+      - Give the new module one job and a documented interface at the top of the file (inputs, outputs, errors).
+      - Inject side-effecting dependencies (shared dict stores, clocks, loggers) as arguments, never require them inside pure modules.
+      - Add `require` lines at the top only; no conditional requires in hot paths.
+      - Add the module's test file to the SUITES list in waf/tests/run.lua.
+    practices:
+      - "Prefer data over code: rules are JSON, not Lua functions."
+      - Expose constants (allowed operators, targets, transforms) as tables other modules and validators can read.
+      - Keep the adapter thin - it translates ngx data to a request table and decisions back to ngx actions.
+    limits:
+      - Do not split modules for their own sake; three tiny modules that always change together are one module.
+    checklist:
+      - Module header comment states purpose and interface.
+      - No new dependency on ngx from a pure module.
+      - New module has its own test suite registered in run.lua.
+    done_when:
+      - The change can be explained as "module X now does Y, called by Z" and tests cover the interface.
+    examples:
+      - "Rate limiting takes a store with `incr(key, value, init, init_ttl)`; tests pass a fake table, OpenResty passes `ngx.shared.waf_ratelimit`."
+    related: [lua-development, openresty-lua-phases, waf-architecture]
+
+  - name: lua-error-handling
+    title: Lua error handling and fail-open policy
+    description: Handle errors in WAF Lua predictably - nil-plus-error returns at boundaries, error() only for programmer mistakes, pcall around engine evaluation in the adapter, and a documented fail-open decision. Use when writing code that can fail on input, storage or configuration.
+    when:
+      - Parsing untrusted input (JSON, request data, configuration).
+      - Calling a shared dict, cosocket or anything that can return nil, err.
+      - Deciding what the WAF does when it cannot decide.
+    tools: [aie test lua, aie logs analyze]
+    procedure:
+      - Classify each failure - bad input (return nil, err), broken invariant (error()), external resource (nil, err plus log).
+      - At module boundaries return `nil, "module: message"`; never throw on user input.
+      - In the adapter wrap `core.evaluate` in `pcall`; on failure log at ERR with a stable prefix (`waf: evaluation error`) and pass the request.
+      - Test the error path explicitly (fake store returning nil, "no memory"; malformed JSON; unknown mode).
+    practices:
+      - Error messages name the module and the failing item, never the secret or payload value.
+      - Keep fail-open vs fail-closed as an explicit, documented decision per path (default fail-open for availability).
+      - "`aie logs analyze` looks for the stable prefixes - keep them stable."
+    limits:
+      - Do not swallow errors silently; every caught error is logged or returned.
+    checklist:
+      - Every external call checks its second return value.
+      - Error path has a unit test.
+      - Log line has a stable, searchable prefix.
+    done_when:
+      - No code path can raise an unhandled Lua error into nginx for bad input.
+    examples:
+      - |
+        ```lua
+        local count, err = store:incr(key, 1, 0, window)
+        if not count then return true, 0, err end  -- fail open, caller logs err
+        ```
+    related: [lua-development, openresty-debugging, log-analysis]
+
+  - name: lua-performance
+    title: Lua performance in the request path
+    description: Keep per-request Lua cheap - bounded input, literal finds, few allocations, no repeated transforms, LuaJIT-friendly code. Use when adding work to the request path or when the WAF adds measurable latency.
+    when:
+      - A new rule target, transform or detector runs on every request.
+      - Latency measurements show WAF overhead above the budget.
+      - Code uses string concatenation or table creation inside loops over request values.
+    tools: [aie bench, aie waf score-test, aie test lua]
+    procedure:
+      - Measure first - baseline with `aie bench` on the local stack and note p50/p99.
+      - "Count work per request: rules x targets x values x transforms; find the multiplier you are changing."
+      - Remove the cost - cap input (normalize.MAX_LEN), cache transformed values per target when several rules share transforms, prefer plain find.
+      - Re-measure with the same command and report both numbers.
+    practices:
+      - "Avoid `..` in loops; collect into a table and `table.concat` once."
+      - "Avoid closures and varargs in hot loops; LuaJIT cannot compile some of them (NYI)."
+      - "Avoid `pairs` order assumptions; sort keys only when order matters for determinism."
+    limits:
+      - No micro-optimisation without a measurement that shows the gain.
+    checklist:
+      - Before/after numbers from the same environment.
+      - Input sizes bounded.
+      - No new per-value allocation in the hottest loop.
+    done_when:
+      - The latency budget is met and the measurement is in the report.
+    examples:
+      - "Two rules both apply urldecode_multi+lowercase to every arg: computing the transformed args once per request halves transform cost."
+    related: [openresty-performance, performance-profiling, latency-analysis]
+
+  - name: lua-testing
+    title: Testing Lua modules
+    description: Test WAF Lua with the project runner (waf/tests/run.lua) - one suite per module, fakes instead of ngx, deterministic cases, both LuaJIT and Lua 5.1. Use whenever Lua code changes.
+    when:
+      - Any change under waf/lua or waf/tools.
+      - A bug report needs a reproducer.
+    tools: [aie test lua, luajit waf/tests/run.lua, lua5.1 waf/tests/run.lua]
+    procedure:
+      - Add cases to waf/tests/test_<module>.lua; each test is `function T.behaviour_name(t) ... end`.
+      - Use the helpers t.eq, t.ok, t.raises, t.contains; build inputs inline so each test reads on its own.
+      - Replace ngx dependencies with small fakes (store with incr/get; no ngx global).
+      - Run under both interpreters; a failure prints suite.test and the message.
+    practices:
+      - Name tests after the behaviour they protect (`experimental_cannot_block_in_enforce`).
+      - Keep fixtures for detection in waf/fixtures (shared with aie), unit inputs inline.
+    limits:
+      - Unit tests cannot exercise ngx.re (regex) - those rules are reported as skipped; cover them in integration tests in the OpenResty image.
+    checklist:
+      - New behaviour and its failure mode both tested.
+      - Suite registered in run.lua.
+      - Green under luajit and lua5.1.
+    done_when:
+      - "`aie test lua` passes and the new test fails without the change."
+    examples:
+      - |
+        ```lua
+        function T.ratelimit_turns_allow_into_challenge(t)
+          local d = core.evaluate(clean, rs, opts)  -- second request over limit
+          t.eq(d.action, "challenge")
+        end
+        ```
+    related: [lua-unit-testing, waf-testing, regression-testing]
+
+  - name: lua-security
+    title: Secure Lua for a WAF
+    description: Write Lua that cannot be turned against the gateway - no code execution from data, bounded processing of hostile input, no secret leakage in logs or events, safe pattern handling and no request-to-request state leaks. Use when writing or reviewing WAF Lua.
+    when:
+      - Code processes request data, rule data or configuration.
+      - Code writes logs, events or shared dict entries.
+      - Reviewing a Lua change for security.
+    tools: [aie lua check, aie waf events, aie test lua]
+    procedure:
+      - Trace each input from ngx to its sinks (detector, log, event, shared dict key).
+      - "Bound it: value length (normalize.MAX_LEN), value count (inspectors.MAX_VALUES), nesting depth (json decoder)."
+      - Check sinks - events carry ids and scores only; logs never print header values, cookies, query strings or bodies.
+      - Check patterns from rules are data matched with pcall(string.find), never compiled into code.
+      - Run `aie lua check` (globals, code loaders, shell calls).
+    practices:
+      - "Treat everything in a request as attacker-controlled, including header names and arg keys."
+      - "Shared dict keys built from client data need a prefix and length cap (`rl:` .. ip)."
+      - Lua patterns can backtrack; keep rule patterns anchored and simple, test them on long inputs.
+    limits:
+      - Detection logic is defensive only; never add code that contacts clients or third parties.
+    checklist:
+      - No global writes, no code loading, no shell.
+      - Inputs bounded before expensive work.
+      - No sensitive data reaches logs or events.
+    done_when:
+      - Reviewer can name the bound for every loop over request data and the sinks are clean.
+    examples:
+      - "A rule pattern `(a+)+$` on a 8 KB arg can stall a worker - reject it in review and prefer contains_any."
+    related: [owasp-review, waf-event-schema, lua-error-handling]

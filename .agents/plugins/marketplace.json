@@ -1,0 +1,12 @@
+{
+  "name": "5sim-api-local",
+  "interface": { "displayName": "5sim-api (local)" },
+  "plugins": [
+    {
+      "name": "delivery-hub",
+      "source": { "source": "local", "path": "./plugin/delivery-hub" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

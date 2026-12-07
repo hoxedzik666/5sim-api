@@ -1,0 +1,15 @@
+# Text that intentionally differs between the Claude Code and Codex adapters.
+# Use {{policy:<id>}} in a canonical agent or skill body. Every variant here is a visible, tracked
+# divergence; `aie check` lists them, and the evaluation suite fails on a variant with no status.
+
+telegram-account-scope:
+  status: pending-owner-decision
+  note: >
+    AGENTS.md (ADR-011) puts Telegram account delivery in scope; CODEX_MASTER_PROMPT.md section 7 and
+    CLAUDE_MASTER_PROMPT.md section 5 forbid it. Before the canonical migration the two backend-engineer
+    files already said different things; the variant keeps that behaviour unchanged until the owner
+    decides which rule wins. Then replace the placeholder with one sentence and delete this entry.
+  claude: >-
+    - Telegram account delivery (ADR-011): sessions only in `payload_enc` (Fernet); never in files, logs, API responses or the browser. Never store or log OTP codes beyond the Redis TTL. Never call real Telegram or 5SIM in tests — always mock.
+  codex: >-
+    - Never add account acquisition, OTP/2FA interception, session-string or account-selling features. Never call real external services to test a change.

@@ -1,0 +1,193 @@
+group: waf-workflows
+kind: workflow
+skills:
+  - name: waf-new-module
+    title: "Workflow: new WAF module"
+    description: End-to-end workflow for adding a module to the WAF engine (inspector, detector, scoring or action component) - design and threat model, pure Lua implementation with tests, adapter wiring, fixtures, security and performance review, monitor-mode rollout. Use when a new WAF capability is requested.
+    agents: [waf-project-manager, waf-architect, security-architect, lua-engineer, openresty-engineer, waf-qa-engineer, infra-security-reviewer, performance-engineer]
+    steps:
+      - agent: waf-architect
+        do: Write the module design - purpose, interface (inputs, outputs, errors), where it sits in the dependency direction, configuration and failure mode - in the WAF architecture standard or a design note.
+        skills: [waf-architecture, lua-modular-architecture]
+      - agent: security-architect
+        do: Threat-model the module (hostile input, resource exhaustion, data leaking into events) and add the mitigations as acceptance criteria.
+        skills: [threat-modeling]
+      - agent: lua-engineer
+        do: Implement the pure module under waf/lua/waf/ test-first, register its suite in waf/tests/run.lua, keep ngx out of it.
+        skills: [lua-development, lua-unit-testing, lua-security]
+      - agent: openresty-engineer
+        do: Wire it into ngx_adapter.lua or core with any shared dicts or env declared in nginx.conf; keep the fail-open path.
+        skills: [openresty-development, openresty-lua-phases]
+      - agent: waf-qa-engineer
+        do: Add fixtures and integration cases that prove the behaviour and its failure mode.
+        skills: [waf-testing, waf-regression-testing]
+      - agent: performance-engineer
+        do: Measure per-request cost offline and with aie bench on the local stack if Docker is available.
+        skills: [lua-performance, latency-analysis]
+      - agent: infra-security-reviewer
+        do: Review the diff against the threat model and the agent security policy.
+        skills: [lua-security, owasp-review]
+    gates:
+      - New dependencies (Lua libraries, OpenResty modules, image changes) need owner approval.
+      - Any effect outside monitor mode (blocking, challenge) needs owner approval and validated rules.
+    verify:
+      - "`aie test lua` green under LuaJIT and Lua 5.1."
+      - "`aie lua check waf/lua --fail-on medium` clean."
+      - "`aie nginx lint waf/conf/nginx.conf --fail-on medium` clean."
+      - "`aie waf score-test` exact for attack and benign fixtures."
+    report:
+      - Design summary and threat table with mitigations.
+      - Files changed, tests added, commands run with results.
+      - Measured overhead or reason it was not measured; open risks.
+
+  - name: waf-new-rule
+    title: "Workflow: new WAF rule"
+    description: Workflow for adding or changing a WAF rule - threat analysis, rule JSON as experimental, fixtures for attacks and look-alike benign traffic, validator and score tests, false-positive report, review, and promotion only by owner decision after a monitor soak. Use for every rule change.
+    agents: [waf-project-manager, waf-threat-analyst, waf-rules-engineer, waf-qa-engineer, infra-security-reviewer]
+    steps:
+      - agent: waf-threat-analyst
+        do: Describe the attack pattern, its variants and evasions, the request parts it uses and legitimate traffic that looks similar.
+        skills: [attack-pattern-classification, http-request-inspection]
+      - agent: waf-rules-engineer
+        do: Write the rule in waf/rules/core.json with the next free id, stage experimental, minimal targets, transforms and a literal operator where possible; add attack and benign fixtures.
+        skills: [waf-rule-development, risk-scoring]
+      - agent: waf-qa-engineer
+        do: Run validator, score-test (monitor and enforce) and fp-report; add regression fixtures for any miss or false positive.
+        skills: [waf-testing, false-positive-analysis]
+      - agent: infra-security-reviewer
+        do: Review for ReDoS, over-broad needles, sensitive data in events and policy compliance.
+        skills: [lua-security, false-positive-analysis]
+    gates:
+      - Promotion from experimental to validated requires reviewed_by and the owner's approval after a monitor soak.
+      - Rules with score at or above the block threshold need an explicit owner decision.
+    verify:
+      - "`aie waf rules-validate waf/rules/core.json --fail-on medium` clean."
+      - "`aie waf score-test` exact; `aie waf score-test --mode enforce` actions as expected."
+      - "`aie waf fp-report` shows no benign hits for the new rule."
+    report:
+      - Rule id, category, targets, score and stage.
+      - Fixtures added and test results.
+      - False-positive evidence and promotion recommendation.
+
+  - name: waf-security-review
+    title: "Workflow: WAF security review"
+    description: Security review of the WAF engine, rules and gateway config - bypass and evasion analysis, input bounds, fail-open behaviour, real IP trust, event and log data exposure, admin surfaces - with findings by severity. Use before a release or after significant WAF changes.
+    agents: [waf-project-manager, infra-security-reviewer, waf-threat-analyst, security-architect, reverse-proxy-engineer]
+    steps:
+      - agent: infra-security-reviewer
+        do: Run aie config audit, aie lua check and aie nginx lint; review the engine for unbounded loops, code loading, global state and data in events.
+        skills: [lua-security, owasp-review]
+      - agent: waf-threat-analyst
+        do: Probe detection offline for evasions (encoding, case, whitespace, parameter pollution, alternate targets) with aie waf analyze and fixtures.
+        skills: [attack-pattern-classification, waf-testing]
+      - agent: reverse-proxy-engineer
+        do: Check real IP trust, header handling, routes that bypass the access phase and body size limits.
+        skills: [trusted-proxy-configuration, nginx-routing]
+      - agent: security-architect
+        do: Consolidate findings, rate them and decide which block release.
+        skills: [threat-modeling]
+    gates:
+      - Findings rated high or critical block release until the owner decides.
+      - No testing against production or external hosts.
+    verify:
+      - "`aie config audit --fail-on high` result recorded."
+      - Every finding has evidence (file and line or reproduction command).
+    report:
+      - Findings by severity with evidence and fix.
+      - Coverage (what was reviewed) and gaps.
+      - Release recommendation.
+
+  - name: waf-performance-review
+    title: "Workflow: WAF performance review"
+    description: Measure and review the latency and CPU cost of the WAF - work per request, offline evaluate timing, local bench of WAF versus direct upstream, nginx worker and keepalive settings - and propose targeted changes. Use when overhead is unknown, grows, or traffic is expected to rise.
+    agents: [waf-project-manager, performance-engineer, lua-engineer, openresty-engineer]
+    steps:
+      - agent: performance-engineer
+        do: Count work per request from the ruleset and fixtures, run aie bench on the local stack for direct and WAF routes, compare with access log timings.
+        skills: [performance-profiling, latency-analysis, load-testing]
+      - agent: lua-engineer
+        do: Implement the agreed engine optimisation with tests (shared transforms, tighter targets, early exits).
+        skills: [lua-performance, lua-unit-testing]
+      - agent: openresty-engineer
+        do: Adjust worker, keepalive and logging settings if the profile points there.
+        skills: [openresty-performance]
+      - agent: performance-engineer
+        do: Re-measure with the same parameters and report before and after.
+        skills: [latency-analysis]
+    gates:
+      - Load only against loopback or an owner-approved lab.
+    verify:
+      - Before and after numbers from the same command and environment.
+      - "`aie test lua` and `aie waf score-test` still green after optimisation."
+    report:
+      - Baseline, change, after numbers with commands.
+      - Remaining bottleneck and recommendation.
+
+  - name: waf-regression-test
+    title: "Workflow: WAF regression test"
+    description: Run the full WAF regression suite - Lua unit tests, ruleset validation, attack and benign fixtures in monitor and enforce, false-positive report, nginx lint, agent-system checks - and triage every failure. Use before reporting any WAF change or merging.
+    agents: [waf-qa-engineer, lua-engineer, waf-rules-engineer]
+    steps:
+      - agent: waf-qa-engineer
+        do: Run aie test lua, aie waf rules-validate, aie waf score-test (both modes), aie waf fp-report and aie nginx lint; collect outputs.
+        skills: [waf-regression-testing, regression-testing]
+      - agent: lua-engineer
+        do: Fix engine failures with a regression test.
+        skills: [lua-unit-testing]
+      - agent: waf-rules-engineer
+        do: Fix rule or fixture failures; never loosen a fixture expectation without a reason in the report.
+        skills: [waf-rule-development, false-positive-analysis]
+    gates:
+      - Changing an expected result in a fixture needs a written reason accepted by the owner.
+    verify:
+      - All commands green or failures explained.
+      - No test skipped or removed.
+    report:
+      - Command, result and count per suite.
+      - Failures with cause and fix.
+
+  - name: openresty-config-review
+    title: "Workflow: OpenResty configuration review"
+    description: Review OpenResty/nginx configuration changes - contexts and inheritance, routing, real IP trust, TLS, timeouts and limits, Lua phase wiring, shared dicts, logging and non-root runtime - with lint and, where possible, an engine test. Use for every change under waf/conf.
+    agents: [openresty-engineer, reverse-proxy-engineer, infra-security-reviewer]
+    steps:
+      - agent: openresty-engineer
+        do: Run aie nginx lint (and --engine-test if OpenResty is installed); check phases, shared dicts, env and non-root paths.
+        skills: [nginx-configuration, openresty-lua-phases, shared-dictionaries]
+      - agent: reverse-proxy-engineer
+        do: Check routing, forwarded headers, real IP trust and timeouts.
+        skills: [reverse-proxy, nginx-routing, trusted-proxy-configuration]
+      - agent: infra-security-reviewer
+        do: Check TLS, exposure, header inheritance and logging of sensitive data.
+        skills: [tls-configuration, network-security]
+    gates:
+      - Changes to public listeners, TLS or real IP trust need owner approval before deployment.
+    verify:
+      - "`aie nginx lint waf/conf/nginx.conf --fail-on medium` clean."
+      - Engine test result or the reason it was not run.
+    report:
+      - Findings per file and line.
+      - Lint and engine test results.
+
+  - name: lua-code-review
+    title: "Workflow: Lua code review"
+    description: Review a Lua change in the WAF - correctness, Lua 5.1/LuaJIT compatibility, module boundaries, error handling and fail-open, input bounds, security sinks, performance in hot loops and test coverage. Use for every Lua diff before it is reported as done.
+    agents: [lua-engineer, infra-security-reviewer, waf-qa-engineer]
+    steps:
+      - agent: lua-engineer
+        do: Read the diff and the modules it calls; check compatibility, module boundaries, error returns and hot-loop allocations; run aie lua check.
+        skills: [lua-development, lua-modular-architecture, lua-error-handling, lua-performance]
+      - agent: infra-security-reviewer
+        do: Trace request data to sinks; check bounds, code loading, globals and data in events and logs.
+        skills: [lua-security]
+      - agent: waf-qa-engineer
+        do: Confirm tests cover the new behaviour and its failure path and run under both interpreters.
+        skills: [lua-unit-testing]
+    gates:
+      - Changes to fail-open or fail-closed behaviour need owner approval.
+    verify:
+      - "`aie lua check waf/lua --fail-on medium` clean."
+      - "`aie test lua` green."
+    report:
+      - Findings with file, line, severity and fix.
+      - Test coverage of the change.

@@ -1,0 +1,42 @@
+# WAF gateway in front of the public shop. Overlay on the main stack (run from the repository root):
+#   docker compose -f docker-compose.yml -f waf/docker/compose.waf.yml up -d --build waf
+# Then point the origin gateway (cloudflared / edge proxy) at 127.0.0.1:${WAF_PORT:-8080} and stop
+# publishing the shop port directly. Starts in monitor mode: it logs, it does not block.
+services:
+  waf:
+    build:
+      # With several -f files Compose resolves relative paths from the first file's directory
+      # (the repository root), so the context is "." and not "../..".
+      context: .
+      dockerfile: waf/docker/Dockerfile
+    image: waf-gateway:latest
+    restart: unless-stopped
+    environment:
+      WAF_MODE: ${WAF_MODE:-monitor}
+    ports:
+      - "127.0.0.1:${WAF_PORT:-8080}:8080"
+    networks: [internal]
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256m
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/waf-health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    depends_on:
+      shop:
+        condition: service_healthy

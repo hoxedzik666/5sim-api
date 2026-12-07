@@ -1,0 +1,2 @@
+{"request": {"method": "GET", "uri": "/products?id=1%20UNION%20SELECT%201", "args": {"id": "1 UNION SELECT 1"},
+             "headers": {"user-agent": "eval-suite"}, "client_ip": "198.51.100.20", "host": "shop.example"}}

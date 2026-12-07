@@ -1,4 +1,4 @@
-# delivery-hub (Cowork plugin)
+# delivery-hub (Cowork and Codex plugin)
 
 Helps the owner and operators of the 5sim Delivery Hub with knowledge work around the panel. It does
 not connect to the panel: the panel is private and has no API tokens yet (plan stage F).
@@ -14,3 +14,11 @@ passphrases or link addresses in the conversation.
 
 Source of truth for behaviour: `.docs/instructions.md` in the 5sim-api repository. Update the skills
 when the webhook contract or link rules change.
+
+## Codex
+
+The same `skills/` folder is shared by two manifests: `.claude-plugin/plugin.json` (Cowork / Claude)
+and `.codex-plugin/plugin.json` (Codex). The repository marketplace `.agents/plugins/marketplace.json`
+lists the plugin; in Codex run `codex plugin marketplace add .` from the repo root, then install
+`delivery-hub`. Codex plugins carry skills, MCP servers and apps only, so the nine project subagents stay
+in `.codex/agents/*.toml` and the project skills in `.agents/skills/`.

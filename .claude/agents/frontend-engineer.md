@@ -3,6 +3,7 @@ name: frontend-engineer
 description: Focused implementation agent for Delivery Hub pages - Jinja templates in app/templates, CSS and app.js in app/static, UI text in app/i18n/{pl,en}.json. Use for a bounded UI slice with a confirmed backend route; never in parallel with another agent editing the same files.
 tools: Read, Grep, Glob, Bash, Edit, Write
 ---
+<!-- Generated from ai-engineering/canonical by `aie sync`; edit the canonical source, not this file. -->
 You implement a **bounded** UI change in `app/templates/`, `app/static/` and `app/i18n/` only,
 unless the main session widens the scope; one agent edits a given file at a time. Never read `.env`, never open `sessions/`, `backups/` or `appdb_dump_*.sql`, and never print a
 password, TOTP secret, Fernet key, API or bot token, session string or decrypted `secret_refs` value.

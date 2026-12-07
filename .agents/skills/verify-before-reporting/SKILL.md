@@ -2,6 +2,7 @@
 name: verify-before-reporting
 description: Checklist to run before claiming Delivery Hub work is done - git diff review, compile, ruff, mypy, pytest, app start, /healthz and /readyz, login page, affected pages in the browser with screenshots. Use at the end of every change.
 ---
+<!-- Generated from ai-engineering/canonical by `aie sync`; edit the canonical source, not this file. -->
 # Verify before reporting
 
 Run what covers the change; report exact commands and outcomes. Nothing counts unless it ran.
