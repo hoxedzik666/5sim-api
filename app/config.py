@@ -45,6 +45,9 @@ def _redis_url() -> str:
     return f"redis://{auth}{os.getenv('REDIS_HOST', 'redis')}:{os.getenv('REDIS_PORT', '6379')}/0"
 
 
+HUB_ROLES = ("panel", "shop")
+
+
 class Config:
     APP_ENV = os.getenv("FLASK_ENV", "production")
     DEBUG = _bool("FLASK_DEBUG", False)
@@ -76,11 +79,19 @@ class Config:
     LOGIN_IP_MAX_ATTEMPTS = _int("LOGIN_IP_MAX_ATTEMPTS", 30)  # per client IP (shared behind NAT/proxy)
     LOGIN_WINDOW_SEC = 300
 
+    # Process role (stage 7, ADR-012). "panel": the owner's panel, API and buyer pages, as before.
+    # "shop": the public Client Hub only (catalogue, contact, /d/* buyer pages, health) - no panel,
+    # no /api/v1, no login: those routes do not exist in that process. One code base, two processes.
+    HUB_ROLE = os.getenv("HUB_ROLE", "panel").strip().lower()
+
     # Delivery links (ADR-009). PUBLIC_BASE_URL is the public address buyers see, e.g. https://shop.example.com
     PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
     DELIVERY_IP_MAX_REQUESTS = _int("DELIVERY_IP_MAX_REQUESTS", 60)  # per client IP per window, all /d/* requests
     DELIVERY_TOKEN_MAX_REQUESTS = _int("DELIVERY_TOKEN_MAX_REQUESTS", 30)  # per link per window
     DELIVERY_WINDOW_SEC = 300
+    # Client Hub (HUB_ROLE=shop): read-only pages, so a looser per-IP budget than /d/*.
+    SHOP_IP_MAX_REQUESTS = _int("SHOP_IP_MAX_REQUESTS", 120)
+    SHOP_WINDOW_SEC = 300
     # Machine link endpoint POST /api/v1/external/links (stage F): per client IP and per API token.
     API_TOKEN_IP_MAX_FAILURES = _int("API_TOKEN_IP_MAX_FAILURES", 20)  # failed token checks per client IP
     API_TOKEN_MAX_REQUESTS = _int("API_TOKEN_MAX_REQUESTS", 60)
@@ -109,10 +120,17 @@ class Config:
             raise RuntimeError("FLASK_SECRET_KEY is required — set it in .env")
         if self.DEBUG and self.APP_ENV == "production":
             raise RuntimeError("FLASK_DEBUG cannot be enabled in production (FLASK_ENV=production)")
+        if self.HUB_ROLE not in HUB_ROLES:
+            raise RuntimeError(f"HUB_ROLE must be one of {', '.join(HUB_ROLES)}")
+        if self.HUB_ROLE == "shop":
+            # The shop never signs anyone in; a separate cookie name keeps it from ever reading a
+            # panel session that a browser sends to the same host on another port.
+            self.SESSION_COOKIE_NAME = "hub_shop_session"
 
 
 class TestConfig(Config):
     TESTING = True
+    HUB_ROLE = "panel"  # tests build a "shop" app explicitly (tests/test_shop.py)
     APP_ENV = "testing"
     SECRET_KEY = "test-secret-key-0123456789abcdef0123456789"
     APP_ENCRYPTION_KEY = ""
@@ -124,4 +142,5 @@ class TestConfig(Config):
     )
     RQ_QUEUE = _queue_name(SQLALCHEMY_DATABASE_URI)
     BACKUP_DIR = "/nonexistent-backup-dir"
-    SESSIONS_DIR = "/nonexistent-sessions-dir"  # tests point this at a tmp_path when they need it
+    # Under a character device: no one can create it, not even root (tests point it at tmp_path when needed).
+    SESSIONS_DIR = "/dev/null/hub-sessions"

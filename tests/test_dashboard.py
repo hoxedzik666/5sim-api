@@ -103,10 +103,9 @@ def test_trend_has_14_zero_filled_days_bucketed_in_utc(app):
     assert by_day[date(2026, 3, 1)] == (0, 0)
 
 
-def test_trend_uses_fixed_number_of_queries(app):
-    pid = make_product(app)
+def _dashboard_statements(app, pid: int, links: int) -> tuple[list[str], dict]:
     with app.app_context():
-        for i in range(10):
+        for i in range(links):
             add_link(pid, created=NOW - timedelta(days=i), status="delivered", delivered=NOW - timedelta(days=i))
         db.session.commit()
         statements: list[str] = []
@@ -116,8 +115,18 @@ def test_trend_uses_fixed_number_of_queries(app):
             data = dashboard.dashboard_data(NOW)
         finally:
             event.remove(db.engine, "before_cursor_execute", listener)
-    assert len(statements) <= 8, statements
-    assert data["trend_max"] == 1
+    return statements, data
+
+
+def test_trend_uses_fixed_number_of_queries(app):
+    """The query count does not grow with the data (no N+1): one link and eleven more cost the same."""
+    pid = make_product(app)
+    few, _ = _dashboard_statements(app, pid, 1)
+    many, data = _dashboard_statements(app, pid, 10)
+    assert len(many) == len(few), many
+    # trend, KPIs, in-progress, 5SIM status and the five platform aggregates of `platform_stats`
+    assert len(many) <= 11, many
+    assert data["trend_max"] == 2
 
 
 # ── In progress ──────────────────────────────────────────────────────────────

@@ -18,6 +18,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    false,
     func,
     text,
     true,
@@ -250,6 +251,12 @@ class Product(TimestampMixin, Model):
     #: What the buyer pays, in USD. NULL means "not priced here"; the panel converts to XMR with
     #: the rate stored by the `price.refresh` job (migration 0010).
     price_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    #: Client Hub (stage 7, migration 0011): listed in the shop only when true (and active).
+    shop_visible: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    #: The product's offer page on XMRBazaar (https only). Empty: the shop shows "ask about availability".
+    offer_url: Mapped[str] = mapped_column(String(500), default="", server_default="")
+    #: What the shop card says about the product; separate from the post-purchase buyer instructions.
+    shop_description: Mapped[str] = mapped_column(Text, default="", server_default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 

@@ -19,7 +19,7 @@ psql_c postgres "CREATE DATABASE $scratch" >/dev/null
 docker exec -i "$CONTAINER" sh -c "pg_restore --no-owner -U \"\$POSTGRES_USER\" -d $scratch" < "$file"
 
 echo "Restored $file into $scratch:"
-for table in users projects resources integrations jobs audit_events alembic_version; do
+for table in users products stock_items delivery_links integrations jobs audit_events alembic_version; do
   printf '  %-16s %s\n' "$table" "$(psql_c "$scratch" "SELECT count(*) FROM $table")"
 done
 echo "Restore test passed; scratch database dropped."

@@ -32,7 +32,8 @@ def product_json(p: Product) -> dict:
     return {"id": p.id, "name": p.name, "kind": p.kind, "bundle_mode": p.bundle_mode, "buyer_title": p.buyer_title,
             "buyer_instructions": p.buyer_instructions, "default_ttl_h": p.default_ttl_h,
             "default_max_views": p.default_max_views, "is_active": p.is_active,
-            "price_usd": money(p.price_usd),
+            "price_usd": money(p.price_usd), "shop_visible": p.shop_visible, "offer_url": p.offer_url,
+            "shop_description": p.shop_description,
             "stock": delivery.stock_counts(p.id) if p.kind == "secret_bundle" else None,
             "created_at": iso(p.created_at), "updated_at": iso(p.updated_at)}
 
@@ -40,6 +41,9 @@ def product_json(p: Product) -> dict:
 def _product_save(obj: Product, data: dict, is_new: bool) -> None:
     if not is_new and "kind" in data and data["kind"] != obj.kind:
         raise ApiError("validation_error", "Validation failed", 422, fields={"kind": "immutable"})
+    if data.get("offer_url") and not data["offer_url"].startswith("https://"):
+        # The shop links buyers to this address: plain http would let anyone on the path swap the offer.
+        raise ApiError("validation_error", "Validation failed", 422, fields={"offer_url": "https_required"})
 
 
 #: Deleting a product that still has links or stock destroys stock secrets and buyer links:
@@ -104,6 +108,9 @@ products_spec = CrudSpec(
         "default_ttl_h": F("int", min_value=1, max_value=24 * 90, default=72),
         "default_max_views": F("int", min_value=1, max_value=100, default=3),
         "is_active": F("bool", default=True),
+        "shop_visible": F("bool", default=False),
+        "offer_url": F("url", max_len=500, default=""),
+        "shop_description": F("text", max_len=2000, default=""),
     },
     form=[FormField("name"), FormField("kind", "select", options.enum(options.PRODUCT_KINDS, "productkind"), help=True,
                                        translate_options=True),
@@ -112,9 +119,10 @@ products_spec = CrudSpec(
                     translate_options=True),
           FormField("buyer_title", help=True), FormField("buyer_instructions", "textarea", help=True),
           FormField("default_ttl_h", "number", help=True), FormField("default_max_views", "number", help=True),
-          FormField("is_active", "checkbox")],
-    columns=[Column("name", "link"), Column("kind", "enum:productkind"), Column("bundle_mode", "enum:bundlemode"),
-             Column("is_active", "bool"), Column("updated_at", "datetime")],
+          FormField("is_active", "checkbox"), FormField("shop_visible", "checkbox", help=True),
+          FormField("offer_url", help=True), FormField("shop_description", "textarea", help=True)],
+    columns=[Column("name", "link"), Column("kind", "enum:productkind"), Column("price_usd", "price"),
+             Column("bundle_mode", "enum:bundlemode"), Column("is_active", "bool"), Column("updated_at", "datetime")],
     filters=[Filter("kind", options.enum(options.PRODUCT_KINDS, "productkind"), True)],
     apply_filters=lambda q, a: q.where(Product.kind == a["kind"]) if a.get("kind") else q,
     order_by=Product.name, serialize=product_json, before_save=_product_save, delete_fn=_product_delete,

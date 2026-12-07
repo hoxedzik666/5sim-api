@@ -1,0 +1,10 @@
+{% extends "shop/_layout.html" %}
+{% block title %}{{ status }}{% endblock %}
+{% block content %}
+<div class="shop-empty">
+  <p class="stat-value">{{ status }}</p>
+  <h1>{{ t_or("errorpage." ~ code, t("errorpage.generic")) }}</h1>
+  <p>{{ t_or("errorpage." ~ code ~ ".text", t("errorpage.generic_text")) }}</p>
+  <a class="btn btn-primary" href="{{ url_for('shop.catalog') }}">{{ t("shop.back_to_catalog") }}</a>
+</div>
+{% endblock %}

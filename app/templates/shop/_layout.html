@@ -1,0 +1,41 @@
+{#- Client Hub layout (stage 7, ADR-012). Rendered only by the HUB_ROLE=shop process: no panel links,
+    no session-dependent globals (current_user, NAV, open_alerts), no forms. -#}
+{%- set shop_title = (texts["shop.title"] if texts is defined and texts["shop.title"] else t("public.brand")) -%}
+<!DOCTYPE html>
+<html lang="{{ lang() }}" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="same-origin">
+  <title>{% block title %}{{ t("shop.catalog") }}{% endblock %} · {{ shop_title }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+  <link rel="icon" href="data:,">
+  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+</head>
+<body class="public-body shop-body">
+  <a class="skip-link" href="#main">{{ t("a11y.skip") }}</a>
+  <header class="shop-header">
+    <div class="shop-header-inner">
+      <a class="shop-brand" href="{{ url_for('shop.catalog') }}">
+        <span class="brand-mark" aria-hidden="true">5S</span>
+        <span class="brand-name">{{ shop_title }}</span>
+      </a>
+      <nav class="shop-nav" aria-label="{{ t('shop.nav') }}">
+        {%- set here = request.endpoint %}
+        <a class="shop-nav-link{% if here == 'shop.catalog' %} is-active{% endif %}" href="{{ url_for('shop.catalog') }}"{% if here == 'shop.catalog' %} aria-current="page"{% endif %}>{{ t("shop.catalog") }}</a>
+        <a class="shop-nav-link{% if here == 'shop.contact' %} is-active{% endif %}" href="{{ url_for('shop.contact') }}"{% if here == 'shop.contact' %} aria-current="page"{% endif %}>{{ t("shop.contact") }}</a>
+        <a class="shop-nav-link" href="{{ url_for('shop.set_lang', code='en' if lang() == 'pl' else 'pl') }}" lang="{{ 'en' if lang() == 'pl' else 'pl' }}">{{ "English" if lang() == "pl" else "Polski" }}</a>
+      </nav>
+    </div>
+  </header>
+  <main class="shop-main" id="main">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="shop-footer">
+    <p>{{ t("shop.footer") }}</p>
+  </footer>
+  <span class="visually-hidden" id="copy-status" role="status" aria-live="polite"></span>
+</body>
+</html>

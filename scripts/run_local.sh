@@ -3,6 +3,7 @@
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db redis
 #   bash scripts/run_local.sh            # web on http://127.0.0.1:5000 + worker + scheduler
 #   bash scripts/run_local.sh web        # web only
+#   bash scripts/run_local.sh shop       # Client Hub only (HUB_ROLE=shop) on http://127.0.0.1:5001
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,6 +15,10 @@ export POSTGRES_HOST=localhost REDIS_HOST=localhost FLASK_APP=wsgi
 export FLASK_ENV="${FLASK_ENV:-development}" SESSION_COOKIE_SECURE="${SESSION_COOKIE_SECURE:-false}" LOG_FORMAT="${LOG_FORMAT:-text}"
 
 "$PY" -m flask db upgrade
+
+if [ "${1:-all}" = "shop" ]; then
+  HUB_ROLE=shop exec "$PY" -m flask run --host 127.0.0.1 --port "${SHOP_PORT:-5001}"
+fi
 
 if [ "${1:-all}" = "web" ]; then
   exec "$PY" -m flask run --host 127.0.0.1 --port "${WEB_PORT:-5000}"

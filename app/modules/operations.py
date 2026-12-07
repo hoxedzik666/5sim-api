@@ -7,12 +7,14 @@ from app.common import audit
 from app.common.auth import can, require
 from app.common.crud import Column, CrudSpec, FormField, get_or_404, iso, paginate, register
 from app.common.errors import ApiError, not_found
+from app.common.i18n import t, t_or
 from app.common.validation import F, validate
 from app.extensions import db
 from app.jobs import core as jobs
 from app.jobs.handlers import open_alert  # noqa: F401  (handlers register on import)
 from app.models import Job, Schedule
 from app.modules import api, ui
+from app.services import job_summary
 
 JOB_STATUSES = ("queued", "running", "succeeded", "failed", "cancelled")
 MANUAL_PARAMS = {"integration.test": "integration_id"}
@@ -35,15 +37,54 @@ def _job_or_404(job_id: int) -> Job:
     return job
 
 
+def _ui_job_query(args):
+    """The page list: `_job_query` plus the type group filter and system jobs hidden by default.
+
+    The JSON API keeps the plain `_job_query` (no hidden rows). System jobs show when asked for
+    (`system=1`), when the group is "system" or when one system type is picked explicitly.
+    """
+    query = _job_query(args)
+    group = args.get("group")
+    if group in job_summary.GROUPS and args.get("type") not in jobs.HANDLERS:
+        query = query.where(Job.type.in_(job_summary.types_in(group, jobs.HANDLERS)))
+    if _hides_system(args):
+        query = query.where(Job.type.not_in(job_summary.SYSTEM_TYPES))
+    return query
+
+
+def _hides_system(args) -> bool:
+    return (args.get("system") != "1" and args.get("group") != "system"
+            and args.get("type") not in job_summary.SYSTEM_TYPES)
+
+
+def _hidden_system_count(args) -> int:
+    """System jobs the current filters would show if they were not hidden (status, type, search apply)."""
+    if not _hides_system(args) or args.get("group") in job_summary.GROUPS:  # another group has none
+        return 0
+    hidden = _job_query(args).where(Job.type.in_(job_summary.SYSTEM_TYPES)).order_by(None).subquery()
+    return int(db.session.scalar(db.select(db.func.count()).select_from(hidden)) or 0)
+
+
 @ui.route("/jobs/")
 @require("view")
 def jobs_list():
     args = {k: v for k, v in request.args.items() if v}
     page = max(1, int(args.get("page", "1"))) if args.get("page", "1").isdigit() else 1
-    items, total = paginate(_job_query(args), page)
+    items, total = paginate(_ui_job_query(args), page)
     manual = sorted(h.type for h in jobs.HANDLERS.values() if h.manual and can(h.permission))
+    hidden_system = _hidden_system_count(args)
     return render_template("operations/jobs.html", items=items, total=total, page=page, args=args,
-                           statuses=JOB_STATUSES, types=sorted(jobs.HANDLERS), manual=manual)
+                           statuses=JOB_STATUSES, groups=list(job_summary.GROUPS), manual=manual,
+                           descriptions=job_summary.describe_many(list(items)), hidden_system=hidden_system)
+
+
+def _summary_rows(job: Job) -> list[tuple[str, object]]:
+    """The result summary as (label, value) rows; labels from `jobsum.<key>`, booleans as yes/no."""
+    rows: list[tuple[str, object]] = []
+    for key, value in job_summary.summarize(job):
+        shown = t("bool.true") if value is True else t("bool.false") if value is False else value
+        rows.append((t_or(f"jobsum.{key}", key), shown))
+    return rows
 
 
 @ui.route("/jobs/<int:job_id>")
@@ -60,7 +101,10 @@ def job_detail(job_id: int):
             awaiting = tg_state.awaiting(tg_state.read(get_redis(), job_id))
             awaiting_code = awaiting == "code"
             awaiting_2fa = awaiting == "password"
-    return render_template("operations/job_detail.html", job=job,
+    description = job_summary.describe_many([job])[job.id]
+    duration = (job.finished_at - job.started_at).total_seconds() if job.started_at and job.finished_at else None
+    return render_template("operations/job_detail.html", job=job, description=description, duration=duration,
+                           summary=_summary_rows(job), error_family=job_summary.error_family(job.error),
                            awaiting_code=awaiting_code, awaiting_2fa=awaiting_2fa)
 
 

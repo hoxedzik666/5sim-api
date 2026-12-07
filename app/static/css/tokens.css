@@ -255,6 +255,10 @@
   --layout-auth-card: 26rem;
   --layout-setup-card: 36rem;
 
+  /* Client Hub (stage 7, HUB_ROLE=shop) */
+  --layout-shop: 68rem;
+  --shop-card-min: 17rem;
+
   /* First-run setup wizard */
   --setup-step-dot: 1.75rem;
   --setup-step-line: var(--color-border-strong);

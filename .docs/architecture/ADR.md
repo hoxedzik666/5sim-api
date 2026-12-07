@@ -1,4 +1,4 @@
-# Architecture Decision Records — Operations Hub / Delivery Hub
+# Architecture Decision Records — Delivery Hub (formerly Operations Hub)
 
 Deciders: project owner (charli3vintage77). Date: 2026-12-06. All Accepted unless noted.
 
@@ -168,3 +168,81 @@ plus the `alerts.manage` and `channels.write` permissions and the `open_alert` /
 more: the next stages reuse `projects` for integration projects, and `alerts` +
 `notification_channels` + `alert.notify` as the notification system (feed in the panel, Telegram
 channel). Dropping and rebuilding them would be strictly more work and more risk.
+
+## ADR-012: Client Hub — one image, two processes (`HUB_ROLE`) (2026-12-07)
+
+**Status:** Accepted (production plan stage 7).
+
+**Context.** Buyers need a public catalogue, a contact page and the owner's public PGP key. The panel
+(login, `/api/v1`, settings, stock) must stay behind the VPN or an allowlist. Orders and escrow are
+handled on XMRBazaar (`.docs/xmrbazaar-integration-assessment.md` §3); the hub never calls it.
+
+**Decision.**
+- The same image and code run as a second process with `HUB_ROLE=shop` (compose service `shop`,
+  `127.0.0.1:${SHOP_PORT:-5001}`). `register_all` then registers **only** `health`, `public` (`/d/*`)
+  and `shop`; the panel blueprints, `/api/v1`, login and `/setup` do not exist in that process, so
+  they cannot be reached through the public hostname even if the proxy is misconfigured.
+  `Config.validate()` refuses any other role value.
+- The shop process uses its own session cookie (`hub_shop_session`), has no `hub_backups` or session
+  volumes, trusts one proxy hop (`SHOP_TRUSTED_PROXIES`, default 1, its port bound to 127.0.0.1) and
+  answers errors with `shop/error.html` (no panel navigation). It shares `.env` with the panel because
+  `/d/*` needs `APP_ENCRYPTION_KEY`; a least-privilege database role for it is a possible follow-up.
+- Read-only by design: products the owner marks `shop_visible` (and active) are listed with an
+  *available* flag only (never a count), the USD price with ≈XMR, and a link to the product's
+  XMRBazaar offer. All three product kinds can be listed: the stage 7 security review flagged public
+  listing of `telegram_account` products; the owner kept them listable (2026-12-07, ADR-011 risk
+  accepted). `offer_url` must be an absolute
+  `https://` URL without credentials; contact lines
+  become links only for https/http/mailto/xmpp or a Telegram `@handle`. The PGP key setting accepts
+  one armoured **public** key (a secret-key or secret-subkey packet anywhere in the block is refused)
+  and shows its v4/v6 fingerprint.
+- Both roles import the job handlers: a claim on `/d/*` enqueues `delivery.action` from the shop
+  process too.
+- Shop pages are rate-limited per client IP (`SHOP_IP_MAX_REQUESTS` per 5 minutes, fail-closed like
+  the other limits) and send `X-Robots-Tag: noindex` and `Cache-Control: no-cache`.
+
+**Alternatives rejected.** A separate code base or a static site generator (two deploys, drift in
+prices and availability); exposing the panel process with path-based proxy rules (one proxy mistake
+exposes `/login` and `/api/v1`).
+
+**Schema.** Migration `0011_client_hub` adds `products.shop_visible`, `offer_url`, `shop_description`
+(plan text said `0008`; numbers 0008–0010 were already used).
+
+## ADR-013: Platform reset — backup first, one transaction, one account left (2026-12-07)
+
+**Status:** Accepted (production plan stage 8, decision R2).
+
+**Decision.** `/settings/reset` (`settings.manage`) wipes the hub's data so the owner can start from
+zero without reinstalling.
+- Proof required, all at once: the account password, a fresh TOTP code (replay-protected: the step
+  is consumed only when every other check passed), the installation name typed exactly (the database
+  name) and an explicit checkbox, plus the confirmation dialog. Five attempts per user (counted before
+  checking, so parallel posts cannot exceed it) lock the form for 15 minutes (fail-closed when Redis is
+  down); refused attempts are audited as `platform.reset_denied` (field names only).
+- Refused (409) while a job is `running` or a delivery link is `claimed`/`handoff`.
+- `backup.create` runs first, synchronously in the request; if it does not succeed nothing is deleted
+  (`platform.reset_aborted` in the audit log).
+- The reset transaction then takes `LOCK TABLE … IN EXCLUSIVE MODE` on every affected table
+  (`lock_timeout` 5 s), checks the busy conditions again and compares the row counts with those taken
+  before the backup (jobs excluded): a job or handoff that started during `pg_dump`, or rows the backup
+  does not contain, abort with 409 and nothing deleted.
+- One transaction deletes product actions, links, stock, products, jobs, schedules, channels, alerts,
+  API tokens, integrations, `secret_refs`, non-default projects, every `app_settings` row and every
+  other user. The acting user keeps their password **and authenticator** (removing it would let anyone
+  who knows the password enrol their own first — security review of stage 8), must change the password
+  and every session ends (`session_version + 1`). `platform.last_reset` records when, by whom
+  and which backup.
+- Kept on purpose: `audit_events` (append-only trigger; the reset is recorded as `platform.reset`
+  with one flat count per table — `api_tokens` and `secret_refs` are recorded as `api_access` and
+  `stored_credentials` because the audit scrubber drops secret-looking keys; deleted users' events keep
+  `actor_label`), `roles`, the default project and files on disk (backups, encrypted session files).
+
+**Deviation from the plan.** No `setup.required` flag: forcing a new password on the remaining account
+gives the same "first run" without a second wizard path.
+
+**Accepted risk.** The backup runs inside the web request. gunicorn's gthread workers (`threads = 2`)
+keep heartbeating from their main loop, so the 60 s `timeout` does not cut the request: one web thread
+is held for the whole `pg_dump`, and a reverse proxy with a shorter read timeout shows the owner an error
+while the reset still completes (the audit log tells which). If the process dies mid-dump the backup
+job stays `running` and blocks the next reset until the owner cancels it on the Jobs page. Follow-up
+if this matters: run backup and reset as one worker job and poll it.

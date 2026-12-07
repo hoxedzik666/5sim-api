@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
@@ -156,6 +155,14 @@ def cell(spec, obj, column) -> Markup:
         return Markup('<a href="{}">{}</a>').format(url_for(endpoint, obj_id=value.id), label) if endpoint else escape(label)
     if kind == "money":
         return escape(fmt_money(value, getattr(obj, "currency", "")))
+    if kind == "price":  # a USD price plus its Monero equivalent, when a fresh rate is stored
+        if value is None:
+            return Markup('<span class="subtle">—</span>')
+        usd = Markup('<span class="mono-num">{}</span>').format(fmt_money(value, "USD"))
+        xmr = xmr_price(value)
+        if xmr is None:
+            return usd
+        return usd + Markup('<div class="subtle mono-num">{}</div>').format(t("price.approx_xmr", amount=xmr["amount"]))
     if kind == "interval":
         return escape(fmt_interval(value))
     if kind == "test":

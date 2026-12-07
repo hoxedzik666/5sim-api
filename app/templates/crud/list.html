@@ -37,11 +37,11 @@
   <table class="data">
     <caption class="visually-hidden">{{ t("entity." ~ spec.name ~ ".plural") }}</caption>
     <thead><tr>
-      {% for c in spec.columns %}<th scope="col"{% if c.kind in ("money",) %} class="num"{% endif %}>{{ t("field." ~ c.attr) }}</th>{% endfor %}
+      {% for c in spec.columns %}<th scope="col"{% if c.kind in ("money", "price") %} class="num"{% endif %}>{{ t("field." ~ c.attr) }}</th>{% endfor %}
     </tr></thead>
     <tbody>
     {% for obj in items %}
-      <tr>{% for c in spec.columns %}<td{% if c.kind in ("money",) %} class="num"{% endif %}>{{ cell(spec, obj, c) }}</td>{% endfor %}</tr>
+      <tr>{% for c in spec.columns %}<td{% if c.kind in ("money", "price") %} class="num"{% endif %}>{{ cell(spec, obj, c) }}</td>{% endfor %}</tr>
     {% endfor %}
     </tbody>
   </table>

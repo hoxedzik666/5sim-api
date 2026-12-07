@@ -6,10 +6,10 @@ import secrets as pysecrets
 from datetime import datetime, timedelta, timezone
 
 from flask import Response, current_app, flash, jsonify, redirect, render_template, request, session, url_for
-from flask_login import current_user
+from flask_login import current_user, logout_user
 
-from app.common import audit
-from app.common.auth import ROLES, hash_password, permissions_for, require, role
+from app.common import audit, crypto, ratelimit
+from app.common.auth import ROLES, hash_password, mark_step, permissions_for, require, role, totp_match_step, verify_password
 from app.common.crud import iso
 from app.common.errors import ApiError, not_found
 from app.common.exports import csv_safe
@@ -34,6 +34,12 @@ SETTINGS_SCHEMA = {
     "fivesim.default_country": F("str", max_len=40, default=""),
     "fivesim.default_operator": F("str", max_len=40, default="any"),
     "public.support_contact": F("str", max_len=200, default=""),
+    # Client Hub (stage 7) → app/services/shop.py. Public texts only: the PGP field takes a PUBLIC
+    # key (save_settings refuses a private one); none of these is a secret.
+    "shop.title": F("str", max_len=80, default=""),
+    "shop.intro": F("text", max_len=1000, default=""),
+    "shop.contact_links": F("text", max_len=2000, default=""),
+    "shop.pgp_public_key": F("text", max_len=20000, default=""),
 }
 
 
@@ -277,6 +283,17 @@ def get_settings() -> dict:
 
 def save_settings(payload) -> dict:
     data = validate(payload, SETTINGS_SCHEMA)
+    if "shop.pgp_public_key" in data:
+        from app.services import shop
+
+        key = shop.normalize_key(data["shop.pgp_public_key"])
+        if key:
+            try:
+                shop.pgp_public_key_info(key)
+            except ValueError as exc:
+                raise ApiError("validation_error", "Validation failed", 422,
+                               fields={"shop.pgp_public_key": str(exc)}) from None
+        data["shop.pgp_public_key"] = key
     for key, value in data.items():
         row = db.session.get(AppSetting, key)
         if row is None:
@@ -350,7 +367,9 @@ def settings_page():
             return redirect(url_for("ui.settings_page"))
         except ApiError as exc:
             db.session.rollback()
-            errors, values = exc.fields, payload
+            errors, values = exc.fields, dict(payload)
+            if errors.get("shop.pgp_public_key") == "pgp_private_key":
+                values["shop.pgp_public_key"] = ""  # never echo a secret key back into the page
     jobs_recent = db.session.scalars(db.select(jobs.Job).where(jobs.Job.type == "backup.create")
                                      .order_by(jobs.Job.id.desc()).limit(5)).all()
     return render_template("admin/settings.html", values=values, errors=errors, backups=_backups(),
@@ -365,6 +384,109 @@ def backup_now():
     db.session.commit()
     flash("flash.job_queued", "success")
     return redirect(url_for("ui.job_detail", job_id=job.id))
+
+
+# ── Platform reset (stage 8, ADR-013) ───────────────────────────────────────
+RESET_MAX_ATTEMPTS = 5  # form posts per account per window, counted before checking (fail closed)
+RESET_WINDOW_SEC = 900
+
+
+def _reset_checks(form, user: User) -> dict[str, str]:
+    """Every condition of the reset form; field → i18n error code. Empty means all passed.
+
+    The TOTP step is only consumed (replay protection) once everything else matched, so a typo in the
+    phrase does not burn the owner's current code.
+    """
+    from app.services import platform_reset
+
+    errors: dict[str, str] = {}
+    if not verify_password(user, form.get("password", "")):
+        errors["password"] = "reset_wrong_password"
+    if (form.get("phrase") or "").strip() != platform_reset.installation_name():
+        errors["phrase"] = "reset_phrase_mismatch"
+    if form.get("understand") != "1":
+        errors["understand"] = "required"
+    step = None
+    try:
+        secret = crypto.decrypt(user.mfa_secret_enc or "") if user.mfa_secret_enc else ""
+    except crypto.InvalidToken:
+        secret = ""
+    if secret:
+        step = totp_match_step(secret, (form.get("code") or "").replace(" ", ""))
+    if step is None:
+        errors["code"] = "reset_wrong_code"
+    if not errors and step is not None and not mark_step(user, step):
+        errors["code"] = "reset_code_used"
+    return errors
+
+
+@ui.route("/settings/reset", methods=["GET", "POST"])
+@require("settings.manage")
+def platform_reset_page():
+    """Danger zone: wipe the hub's data, keep only the signed-in account (with a backup first)."""
+    from app.services import platform_reset
+
+    user = db.session.get(User, current_user.id)
+    assert user is not None
+    errors: dict[str, str] = {}
+    status = 200
+    busy = platform_reset.busy_reason()
+    if request.method == "POST":
+        try:
+            allowed = ratelimit.hit(f"reset:{user.id}", limit=RESET_MAX_ATTEMPTS, window=RESET_WINDOW_SEC)
+        except ratelimit.LimiterUnavailable:
+            allowed, errors["form"], status = False, "reset_unavailable", 503
+        if allowed and not errors:
+            if busy:
+                errors["form"], status = busy, 409
+            else:
+                errors = _reset_checks(request.form, user)
+                status = 422 if errors else 200
+                if errors:  # field names only, never what was typed
+                    audit.record("platform.reset_denied", "platform", "", {"failed": sorted(errors)})
+                    db.session.commit()
+        elif not errors:
+            errors["form"], status = "reset_locked", 429
+        if not errors:
+            expected = platform_reset.preview(user)  # what the backup is about to contain
+            db.session.commit()  # the consumed TOTP step stays consumed whatever happens next
+            job, _ = jobs.create_job("backup.create", {"reason": "platform_reset"}, owner_id=user.id)
+            db.session.commit()
+            jobs.run_job(job.id)  # synchronously: no backup, no reset
+            db.session.expire_all()
+            backup = db.session.get(jobs.Job, job.id)
+            if backup is None or backup.status != "succeeded":
+                audit.record("platform.reset_aborted", "platform", "", {"reason": "backup_failed", "job_id": job.id})
+                db.session.commit()
+                errors["form"], status = "reset_backup_failed", 500
+            else:
+                backup_file = str((backup.result or {}).get("file", ""))
+                user = db.session.get(User, current_user.id)
+                assert user is not None
+                try:
+                    counts = platform_reset.reset_platform(user, backup_file, expected)
+                    audit.record("platform.reset", "platform", "", platform_reset.audit_details(backup_file, counts),
+                                 actor=user)
+                    db.session.commit()
+                except platform_reset.ResetBusy as exc:  # work started or data changed during the backup
+                    db.session.rollback()
+                    audit.record("platform.reset_aborted", "platform", "", {"reason": exc.reason, "backup": backup_file})
+                    db.session.commit()
+                    errors["form"], status = exc.reason, 409
+                except Exception:
+                    db.session.rollback()
+                    raise
+                if not errors:
+                    ratelimit.clear(f"reset:{user.id}")
+                    logout_user()
+                    session.clear()
+                    flash("flash.platform_reset", "success")
+                    return redirect(url_for("auth.login"))
+        busy = platform_reset.busy_reason()
+    last = db.session.get(AppSetting, platform_reset.LAST_RESET_KEY)
+    return render_template("admin/reset.html", counts=platform_reset.preview(user), errors=errors, busy=busy,
+                           phrase=platform_reset.installation_name(), last_reset=last.value if last else None,
+                           has_mfa=bool(user.mfa_secret_enc)), status
 
 
 @api.route("/settings")

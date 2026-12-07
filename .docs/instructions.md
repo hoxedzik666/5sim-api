@@ -15,6 +15,7 @@ API: `.docs/api/API_CONTRACT.md`. Data retention and ownership: `.docs/architect
 | Process | Command | Role |
 |---|---|---|
 | web | `gunicorn --config gunicorn.conf.py wsgi:app` (dev: `flask run`) | panel pages, `/api/v1` and the public buyer pages `/d/*` |
+| shop | the same command with `HUB_ROLE=shop` (dev: `bash scripts/run_local.sh shop`) | the public Client Hub: catalogue `/`, `/contact`, `/pgp.asc`, buyer pages `/d/*`, `/healthz`; no panel, no `/api/v1`, no login |
 | worker | `flask jobs worker` | runs background jobs from the RQ queue |
 | scheduler | `flask jobs scheduler` | every 30 s enqueues due schedules and system jobs (link expiry every 5 min, secret purge hourly, pruning daily) |
 | db | PostgreSQL 16 | all data, including the `jobs` table (source of truth for job state) |
@@ -56,25 +57,38 @@ The test database must exist once: `docker exec five_sim_api_db sh -c 'psql -U "
 
 ```bash
 python3 scripts/setup_env.py --profile production   # once: .env with generated secrets (mode 0600)
-docker compose up -d --build      # migrate (one-off) → web, worker, scheduler, db, redis
+docker compose up -d --build      # migrate (one-off) → web, shop, worker, scheduler, db, redis
 docker compose exec web flask setup code            # one-time code for the first-run wizard at /setup/
 ```
 
-- Only the web port is published, on `127.0.0.1:${WEB_PORT:-5000}`. Never expose PostgreSQL or Redis.
-- **Exposure.** Buyers must reach `/d/*` from the internet; the panel should not be public. Put a TLS
-  reverse proxy (Caddy/nginx) in front and make **only `/d/` and `/static/` public**; everything else
-  only through a VPN (WireGuard/Tailscale) or an IP allowlist. Add a rate limit at the proxy as well.
-  Example (Caddy):
+- Only the web (panel) port `127.0.0.1:${WEB_PORT:-5000}` and the shop port
+  `127.0.0.1:${SHOP_PORT:-5001}` are published. Never expose PostgreSQL or Redis.
+- **Exposure.** Buyers must reach the shop and `/d/*` from the internet; the panel should not be
+  public. The `shop` service (`HUB_ROLE=shop`, same image, database and Redis) registers only the
+  catalogue, the contact page, the buyer pages and `/healthz`/`/readyz`: the panel, `/api/v1`, login
+  and `/setup` do not exist in that process (every such URL is 404), so a proxy mistake cannot expose
+  them. Point the public domain at the shop port and keep the panel (web) behind a VPN
+  (WireGuard/Tailscale) or an IP allowlist. Add a rate limit at the proxy as well. Example (Caddy):
 
   ```
   shop.example.com {
-      @public path /d/* /static/*
-      handle @public { reverse_proxy 127.0.0.1:5000 }
-      handle { respond 404 }
+      reverse_proxy 127.0.0.1:5001
   }
   ```
-- Set `PUBLIC_BASE_URL` to the public address buyers see (e.g. `https://shop.example.com`); links are
-  built from it. Without it the panel's own address is used.
+
+  The shop process uses its own session cookie name (`hub_shop_session`) and never signs anyone in.
+  Its pages are rate limited per client IP (`SHOP_IP_MAX_REQUESTS`, default 120 per 5 minutes; without
+  Redis they answer 503) and carry `noindex`. The shop service trusts one proxy hop by default
+  (`SHOP_TRUSTED_PROXIES`, default 1; its port is bound to 127.0.0.1, so only your local proxy reaches
+  it) so the limits count buyers, not the proxy; the panel keeps its own `TRUSTED_PROXIES`. The shop
+  reads the same `.env` as the panel (it needs `APP_ENCRYPTION_KEY` to hand out goods on `/d/*`), so
+  protect the host as a whole. Cards show the product **name**: name shop products as buyers should
+  see them.
+  Without the shop service, the older setup still works: expose only `/d/` and `/static/` of the web
+  port.
+- Set `PUBLIC_BASE_URL` to the public address buyers see (the shop domain, e.g.
+  `https://shop.example.com`); delivery links are built from it. Without it the panel's own address
+  is used.
 - Buyer-page limits per 5 minutes: `DELIVERY_IP_MAX_REQUESTS` (default 60 per client IP) and
   `DELIVERY_TOKEN_MAX_REQUESTS` (default 30 per link). Without Redis the buyer pages answer 503.
 - Shop API (`POST /api/v1/external/links`, section 5 *API tokens*): `API_TOKEN_IP_MAX_FAILURES`
@@ -196,8 +210,13 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   `fivesim` integration exists: it shows the balance stored by that integration's last **Test**
   (the page itself never calls 5SIM); use **Test** to refresh it. `GET /api/v1/overview` also
   returns `kpis` and `trend` (days as ISO dates).
-- **Products** — name, type, text and instructions for the buyer, default validity (hours) and view
-  limit, active switch. **Delete**: a product with no links and no stock is deleted at once
+- **Products** — name, type, price in USD (optional), text and instructions for the buyer, default
+  validity (hours) and view limit, active switch. **Price:** the product list and page show the USD
+  price and, next to it, the Monero equivalent with the date of the rate (`≈ 0.2500 XMR`, "XMR rate
+  from …"). The rate comes from the system job `price.refresh` (every hour, CoinGecko, no key; an
+  active `coingecko` integration overrides the address) and is stored in `app_settings`
+  (`price.xmr_usd`). With no rate, or a rate older than 24 h, the panel shows the USD price and
+  "XMR rate unavailable" — never a guessed number. **Delete**: a product with no links and no stock is deleted at once
   (operator or admin). A product that still has links or stock can be deleted only by an **admin**,
   who must type the exact product name into the confirmation field (`confirm` in the form or in the
   JSON body of `DELETE /api/v1/products/<id>`); otherwise the hub answers 403
@@ -406,10 +425,33 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   Notification text is built from metadata only — a product name, a link id, a job type, a redacted
   job error. A delivery token, a stock payload or a bot token never reaches it, and
   `tests/test_notifications.py` enforces that.
+- **Shop (Client Hub)** — what the public `shop` process shows. Per product (product form, section
+  *Price and shop*): **Show in the shop** (off by default; inactive products never show), **XMRBazaar
+  offer link** (https only; without it the card shows *Ask about availability* linking to the contact
+  page, and the product page in the panel flags "No offer link") and **Shop description** (public;
+  not the post-purchase buyer instructions). The catalogue shows the name, description, USD price
+  with the dated XMR equivalent, and only *Available* / *Temporarily out of stock* — never stock
+  counts. Products without stock (*Actions only*) are always available; *PGP bundle* and *Telegram
+  account* products are available while they have stock. **Settings → Shop** holds the
+  shop name, introduction, contact channels (one per line `Label | address`; `https://`, `mailto:`,
+  `xmpp:` and Telegram `@handle` become links, anything else is plain text) and the owner's **public**
+  PGP key: the contact page shows it with its fingerprint (v4/v6 keys) and serves it at `/pgp.asc`.
+  A private key block, or a secret subkey hidden after the public key, is refused when saving (and
+  never shown back in the form). There are no accounts, carts or payments in the shop:
+  orders and escrow happen on XMRBazaar, and the hub never calls XMRBazaar.
 - **Jobs** — every background task with status, attempts, parameters, result and a redacted error.
   Failed jobs retry with backoff up to the job's limit. Configuration errors fail at once.
+  The list says in one sentence what each job did ("Post-delivery action: Konto PL · link #412";
+  phone numbers only as the last four digits) and filters by status and kind (*Sales*, *Telegram*,
+  *Integrations*, *System*). System jobs (`maintenance.prune`, `links.expire`, `stock.purge`,
+  `price.refresh`) are hidden unless **Show system jobs** is ticked or the *System* kind is picked;
+  the JSON API `GET /api/v1/jobs` still lists everything. *Start a job* sits under **Advanced**.
+  A job page shows a summary built from the result (`app/services/job_summary.py`, one formatter
+  per job type; an unknown type lists its plain result fields), the error with a hint what to do
+  for known causes (missing secret, blocked address, missing chat ID, deleted connection, Redis
+  down, timeout …) and the raw parameters and result as JSON under **Technical data**.
 - **Schedules** — run a manual job type every N minutes or once at a set time. System jobs (link
-  expiry, secret purge, pruning) run without a schedule.
+  expiry, secret purge, pruning, XMR rate refresh) run without a schedule.
 - **Audit log** — append-only record of sign-ins, changes, link events (created, opened, claimed,
   delivered, viewed, key downloaded, revoked, expired), action results, stock reveals and exports
   (a database trigger blocks edits and deletes). Secrets are never recorded.
@@ -428,6 +470,35 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   is posted as a hidden `0` followed by the box's `1`. **Platform status** shows yes/no for: sessions
   folder writable, `APP_ENCRYPTION_KEY` set, `FIVESIM_API_KEY` set, `TELEGRAM_API_ID` +
   `TELEGRAM_API_HASH` set, `PUBLIC_BASE_URL` set — never the values or paths.
+
+- **Platform reset** (*Settings → Danger zone → Reset the platform…*, `/settings/reset`, permission
+  `settings.manage`, ADR-013) — start from zero without reinstalling. The screen counts what would go;
+  the reset needs **all four**: your password, a **fresh** code from the authenticator app (a code
+  already used, e.g. for this sign-in, is refused), the installation name typed exactly (the database
+  name, shown under the field) and the *I understand* box, then the confirmation dialog. Five attempts
+  (any form post, counted before checking) lock the form for 15 minutes; every refused attempt is in
+  the audit log as `platform.reset_denied` with the names of the failed fields only. It refuses to run
+  (409) while a job is running or a buyer is in a Telegram handoff (link *claimed* or *handoff*).
+
+  Order: the hub first runs `backup.create` (the same `pg_dump` as *Back up now*, synchronously in the
+  web process). **If the backup fails, nothing is deleted** (audit `platform.reset_aborted`). Then, in one
+  transaction, it locks the affected tables against writes (waiting at most 5 s for other requests),
+  checks again that no job started and no handoff began during the backup and that no row was added or
+  removed meanwhile (the backup would miss it); if any of that fails it stops with 409 and deletes
+  nothing (`platform.reset_aborted` with the reason). Otherwise it deletes product actions, delivery
+  links, stock (with the encrypted secrets), products, jobs, schedules, notification channels, alerts,
+  API tokens, endpoints, stored secrets, projects other than the default `5sim-api`, every setting and
+  every **other** user. Kept: your account (password and authenticator unchanged, *must change
+  password* set, every session ended), roles, the default project and the **audit log** (append-only;
+  deleted users' events keep their e-mail as the label; the reset is recorded as `platform.reset` with
+  the backup file name and one count per table). Files on disk are not touched: backups in
+  `hub_backups` and encrypted session files in `SESSIONS_DIR`. After the reset you are signed out; sign
+  in with your password and authenticator code and choose a new password. To undo a reset, restore the
+  backup it took (section 6). On a large database the backup can outlast your reverse proxy's read
+  timeout: the browser then shows a proxy error while the reset still finishes on the server. Check the
+  audit log (`platform.reset` or `platform.reset_aborted`) before trying again; if the web process died
+  mid-backup, the `backup.create` job stays *running* and blocks the next attempt: cancel it on the Jobs
+  page.
 
 The Operations Hub modules are **gone** (December 2026, migration `0007`, owner-approved with a
 backup): resources, runbooks, monitors, monitor checks, usage records and budgets — tables, screens,

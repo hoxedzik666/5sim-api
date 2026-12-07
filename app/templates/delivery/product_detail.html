@@ -12,6 +12,30 @@
       <dl class="kv">
         <dt>{{ t("field.kind") }}</dt>
         <dd>{{ t("productkind." ~ obj.kind) }}</dd>
+        <dt>{{ t("field.price_usd") }}</dt>
+        <dd>
+          {%- if obj.price_usd is none %}<span class="subtle">{{ t("price.none") }}</span>
+          {%- else %}
+          <div class="mono-num">{{ fmt_money(obj.price_usd, "USD") }}</div>
+          {%- set xmr = xmr_price(obj.price_usd) %}
+          {%- if xmr %}
+          <div class="mono-num">{{ t("price.approx_xmr", amount=xmr.amount) }}</div>
+          <div class="subtle">{{ t("price.rate_as_of", when=fmt_dt(xmr.fetched_at)) }}</div>
+          {%- else %}
+          <div class="subtle">{{ t("price.unavailable") }}</div>
+          <div class="subtle">{{ t("price.unavailable_hint") }}</div>
+          {%- endif %}
+          {%- endif %}
+        </dd>
+        <dt>{{ t("product.shop") }}</dt>
+        <dd>
+          {%- if obj.shop_visible %}<div>{{ t("product.shop_visible") }}</div>
+            {%- if not obj.is_active %}<div class="subtle">{{ t("product.shop_inactive") }}</div>{% endif %}
+            {%- if obj.offer_url %}<div><a href="{{ obj.offer_url }}" rel="noopener noreferrer nofollow" target="_blank">{{ obj.offer_url }}</a></div>
+            {%- else %}<div><span class="badge badge-warning">{{ t("product.no_offer_link") }}</span></div>{% endif %}
+          {%- else %}<span class="subtle">{{ t("product.shop_hidden") }}</span>{% endif %}
+          {%- if obj.shop_description %}<div class="preserve-lines">{{ obj.shop_description }}</div>{% endif %}
+        </dd>
         <dt>{{ t("field.bundle_mode") }}</dt>
         <dd>{{ t("bundlemode." ~ obj.bundle_mode) if obj.kind == "secret_bundle" else "—" }}</dd>
         <dt>{{ t("field.buyer_title") }}</dt>
