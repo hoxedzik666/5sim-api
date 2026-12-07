@@ -77,6 +77,15 @@ def _no_redis_auth_probe(monkeypatch):
     monkeypatch.setattr(setup, "_probe_redis_auth", lambda url: "required")
 
 
+@pytest.fixture(autouse=True)
+def _redis_url_with_credentials(app, monkeypatch):
+    """A protected-Redis URL, so the /setup checks do not depend on the developer's `.env`.
+
+    Tests about a URL without credentials set their own with `monkeypatch.setitem`.
+    """
+    monkeypatch.setitem(app.config, "REDIS_URL", "redis://:test-only-redis-pass@redis:6379/0")
+
+
 @pytest.fixture
 def ctx(app):
     with app.test_request_context():

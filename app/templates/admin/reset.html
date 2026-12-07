@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("reset.title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("reset.title"), t("reset.lead"), t("nav.settings"), url_for('ui.settings_page')) %}{% endcall %}
+{% set labels = {"password": t("reset.password"), "code": t("reset.code"), "phrase": t("reset.phrase_label"), "understand": t("reset.understand")} %}
+{{ m.form_error(errors, labels) }}
+
+<div class="grid-2">
+  <section class="panel" aria-labelledby="reset-goes-heading">
+    <div class="panel-head"><h2 id="reset-goes-heading">{{ t("reset.goes") }}</h2></div>
+    <div class="panel-body">
+      <table class="data">
+        <caption class="visually-hidden">{{ t("reset.goes") }}</caption>
+        <thead><tr><th scope="col">{{ t("reset.what") }}</th><th scope="col" class="num">{{ t("reset.rows") }}</th></tr></thead>
+        <tbody>
+        {% for key, n in counts.items() %}
+          <tr><td>{{ t("reset.table." ~ key) }}</td><td class="num mono-num">{{ n }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel" aria-labelledby="reset-stays-heading">
+    <div class="panel-head"><h2 id="reset-stays-heading">{{ t("reset.stays") }}</h2></div>
+    <div class="panel-body">
+      <ul class="list-plain">
+        <li>{{ t("reset.stays_you") }}</li>
+        <li>{{ t("reset.stays_audit") }}</li>
+        <li>{{ t("reset.stays_roles") }}</li>
+        <li>{{ t("reset.stays_files") }}</li>
+      </ul>
+      <p class="inline-hint is-info"><i class="bi bi-database-check" aria-hidden="true"></i><span class="hint-body">{{ t("reset.backup_first") }}</span></p>
+      {% if last_reset %}<p class="subtle">{{ t("reset.last", when=last_reset.at[:16].replace("T", " ") ~ " UTC") }}</p>{% endif %}
+    </div>
+  </section>
+</div>
+
+<section class="danger-zone danger-zone-stack" aria-labelledby="danger-title">
+  <div class="danger-zone-text">
+    <h2 id="danger-title"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i> {{ t("reset.danger_title") }}</h2>
+    <p>{{ t("reset.danger_text") }}</p>
+    {% if busy %}
+    <p class="inline-hint is-warn" role="status"><i class="bi bi-hourglass-split" aria-hidden="true"></i><span class="hint-body">{{ t("error." ~ busy) }}</span></p>
+    {% endif %}
+    {% if not has_mfa %}
+    <p class="inline-hint is-warn" role="status"><i class="bi bi-shield-lock" aria-hidden="true"></i><span class="hint-body">{{ t("reset.needs_mfa") }}</span></p>
+    {% endif %}
+  </div>
+  {% if not busy and has_mfa %}
+  <form method="post" class="danger-form" data-confirm="{{ t('reset.confirm') }}" autocomplete="off">
+    {{ m.csrf() }}
+    {{ m.field("password", t("reset.password"), "", errors, "password", None, True, "current-password") }}
+    {{ m.field("code", t("reset.code"), "", errors, "text", None, True, "one-time-code", 'inputmode="numeric" pattern="[0-9 ]*" maxlength="7"') }}
+    {{ m.field("phrase", t("reset.phrase_label"), "", errors, "text", t("reset.phrase_help", phrase=phrase), True, "off", 'autocapitalize="off" spellcheck="false"') }}
+    <div class="field{% if errors.get('understand') %} has-error{% endif %}" data-field="understand">
+      <label class="check" for="f-understand"><input type="checkbox" id="f-understand" name="understand" value="1" required> <span>{{ t("reset.understand") }}</span></label>
+      {% if errors.get("understand") %}<div class="error" id="e-understand">{{ m.error_text(errors.get("understand")) }}</div>{% endif %}
+    </div>
+    <button type="submit" class="btn btn-danger"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i> {{ t("reset.submit") }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

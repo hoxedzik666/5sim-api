@@ -2,7 +2,8 @@
 {% import "_macros.html" as m %}
 {% block title %}{{ t("jobs.job") }} #{{ job.id }}{% endblock %}
 {% block content %}
-{% call m.page_head(t("jobs.job") ~ " #" ~ job.id ~ " · " ~ t("jobtype." ~ job.type), None, t("nav.jobs"), url_for('ui.jobs_list')) %}
+{% set headline = t("jobdesc." ~ description.key, **description.values) if description else t("jobtype." ~ job.type) %}
+{% call m.page_head(headline, t("jobs.job") ~ " #" ~ job.id ~ " · " ~ t("jobtype." ~ job.type), t("nav.jobs"), url_for('ui.jobs_list')) %}
   {% if job.status in ("queued", "running") and can("jobs.cancel") %}
     {{ m.post_button(url_for('ui.job_cancel_page', job_id=job.id), t("action.cancel_job"), "btn btn-danger", t("confirm.cancel_job")) }}
   {% endif %}
@@ -11,9 +12,26 @@
   {% endif %}
 {% endcall %}
 <div class="grid-3"{% if job.status in ("queued", "running") %} data-job-poll="{{ url_for('api.job_api', job_id=job.id) }}" data-job-status="{{ job.status }}"{% endif %}>
-  <section class="panel">
-    <div class="panel-head"><h2>{{ t("section.details") }}</h2>
+  <section class="panel" aria-labelledby="job-summary-heading">
+    <div class="panel-head"><h2 id="job-summary-heading">{{ t("jobs.summary") }}</h2>
       <span>{% if job.status in ("queued", "running") %}<span class="spinner" aria-hidden="true"></span> {% endif %}{{ badge(job.status) }}</span></div>
+    <div class="panel-body">
+      {{ m.kv([(t("field.duration"), ("%.1f s" | format(duration)) if duration is not none else None)] + summary) }}
+      {% if not summary %}
+        {% if job.status in ("queued", "running") %}<p class="muted"><span class="spinner" aria-hidden="true"></span> {{ t("jobs.waiting") }}</p>
+        {% elif job.status == "succeeded" %}<p class="muted">{{ t("jobs.no_summary") }}</p>{% endif %}
+      {% endif %}
+      {% if job.error %}
+      <h3 class="job-error-title">{{ t("field.error") }}</h3>
+      <div class="flash flash-error" role="alert">
+        <p>{{ t("joberr." ~ error_family) if error_family else t("joberr.generic") }}</p>
+        <p class="subtle">{{ job.error }}</p>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+  <section class="panel" aria-labelledby="job-details-heading">
+    <div class="panel-head"><h2 id="job-details-heading">{{ t("section.details") }}</h2></div>
     <div class="panel-body">
       {{ m.kv([
         (t("field.attempts"), job.attempts ~ "/" ~ job.max_attempts),
@@ -24,12 +42,7 @@
         (t("field.started_at"), fmt_dt(job.started_at, true) if job.started_at else None),
         (t("field.finished_at"), fmt_dt(job.finished_at, true) if job.finished_at else None),
       ]) }}
-      {% if job.error %}<h3 class="stack">{{ t("field.error") }}</h3><div class="flash flash-error">{{ job.error }}</div>{% endif %}
     </div>
-  </section>
-  <section class="panel">
-    <div class="panel-head"><h2>{{ t("field.params") }}</h2></div>
-    <div class="panel-body">{% if job.params %}<pre class="json">{{ job.params | tojson(indent=2) }}</pre>{% else %}<span class="subtle">—</span>{% endif %}</div>
   </section>
 </div>
 {% if awaiting_code or awaiting_2fa %}
@@ -57,12 +70,13 @@
   </div>
 </section>
 {% endif %}
-<section class="panel stack">
-  <div class="panel-head"><h2>{{ t("field.result") }}</h2></div>
-  <div class="panel-body">
-    {% if job.result %}<pre class="json">{{ job.result | tojson(indent=2) }}</pre>
-    {% elif job.status in ("queued", "running") %}<p class="muted"><span class="spinner" aria-hidden="true"></span> {{ t("jobs.waiting") }}</p>
-    {% else %}<span class="subtle">—</span>{% endif %}
+<details class="advanced">
+  <summary><span>{{ t("jobs.technical") }}</span> <span class="advanced-hint">{{ t("jobs.technical_hint") }}</span></summary>
+  <div class="advanced-body">
+    <h3>{{ t("field.params") }}</h3>
+    {% if job.params %}<pre class="json">{{ job.params | tojson(indent=2) }}</pre>{% else %}<p class="subtle">—</p>{% endif %}
+    <h3>{{ t("field.result") }}</h3>
+    {% if job.result %}<pre class="json">{{ job.result | tojson(indent=2) }}</pre>{% else %}<p class="subtle">—</p>{% endif %}
   </div>
-</section>
+</details>
 {% endblock %}

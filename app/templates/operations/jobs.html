@@ -4,10 +4,71 @@
 {% block content %}
 {% call m.page_head(t("nav.jobs"), t("jobs.lead")) %}{% endcall %}
 
+<form method="get" class="filters stack" role="search" aria-label="{{ t('list.filters') }}">
+  <div class="field">
+    <label class="visually-hidden" for="flt-status">{{ t("field.status") }}</label>
+    <select class="input" id="flt-status" name="status" data-autosubmit>
+      <option value="">{{ t("field.status") }}: {{ t("filter.all") }}</option>
+      {% for s in statuses %}<option value="{{ s }}"{% if args.get("status") == s %} selected{% endif %}>{{ t("status." ~ s) }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label class="visually-hidden" for="flt-group">{{ t("jobs.group") }}</label>
+    <select class="input" id="flt-group" name="group" data-autosubmit>
+      <option value="">{{ t("jobs.group") }}: {{ t("filter.all") }}</option>
+      {% for g in groups %}<option value="{{ g }}"{% if args.get("group") == g %} selected{% endif %}>{{ t("jobgroup." ~ g) }}</option>{% endfor %}
+    </select>
+  </div>
+  {% if args.get("type") %}
+  <input type="hidden" name="type" value="{{ args.get('type') }}">
+  {% endif %}
+  <div class="field">
+    <label class="check" for="flt-system"><input type="checkbox" id="flt-system" name="system" value="1" data-autosubmit{% if args.get("system") == "1" %} checked{% endif %}> <span>{{ t("jobs.show_system") }}</span></label>
+  </div>
+  <button type="submit" class="btn">{{ t("action.filter") }}</button>
+</form>
+{% if args.get("type") %}
+<p class="subtle">{{ t("jobs.type_filter", type=t("jobtype." ~ args.get("type"))) }}
+  <a href="{{ url_for('ui.jobs_list', status=args.get('status'), group=args.get('group'), system=args.get('system')) }}">{{ t("jobs.clear_type") }}</a></p>
+{% endif %}
+
+<div class="panel">
+{% if items %}
+  <div class="table-wrap"><table class="data">
+    <caption class="visually-hidden">{{ t("nav.jobs") }}</caption>
+    <thead><tr><th scope="col">#</th><th scope="col">{{ t("jobs.what") }}</th><th scope="col">{{ t("field.status") }}</th>
+      <th scope="col">{{ t("field.attempts") }}</th><th scope="col">{{ t("field.queued_at") }}</th><th scope="col">{{ t("field.duration") }}</th></tr></thead>
+    <tbody>
+    {% for j in items %}
+      {% set d = descriptions.get(j.id) %}
+      <tr>
+        <td><a href="{{ url_for('ui.job_detail', job_id=j.id) }}">#{{ j.id }}</a></td>
+        <td>
+          <a href="{{ url_for('ui.job_detail', job_id=j.id) }}">{{ t("jobdesc." ~ d.key, **d.values) if d else t("jobtype." ~ j.type) }}</a>
+          <div class="subtle">{{ t("jobtype." ~ j.type) }}</div>
+        </td>
+        <td>{{ badge(j.status) }}</td>
+        <td class="mono-num">{{ j.attempts }}/{{ j.max_attempts }}</td>
+        <td>{{ fmt_dt(j.queued_at) }}</td>
+        <td class="mono-num">{% if j.started_at and j.finished_at %}{{ "%.1f" | format((j.finished_at - j.started_at).total_seconds()) }} s{% else %}<span class="subtle">—</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {{ m.pagination(page, total) }}
+{% else %}
+  {{ m.empty(t("empty.jobs"), t("empty.jobs_text")) }}
+{% endif %}
+</div>
+{% if hidden_system %}
+<p class="subtle">{{ t("jobs.system_hidden", n=hidden_system) }}
+  <a href="{{ url_for('ui.jobs_list', system='1', status=args.get('status'), group=args.get('group'), type=args.get('type')) }}">{{ t("jobs.show_system") }}</a></p>
+{% endif %}
+
 {% if manual and can("jobs.run") %}
-<section class="panel">
-  <div class="panel-head"><h2>{{ t("jobs.run_title") }}</h2></div>
-  <div class="panel-body">
+<details class="advanced">
+  <summary><span>{{ t("jobs.advanced") }}</span> <span class="advanced-hint">{{ t("jobs.run_title") }}</span></summary>
+  <div class="advanced-body">
     <form method="post" action="{{ url_for('ui.job_run_page') }}" class="filters">
       {{ m.csrf() }}
       <div class="field">
@@ -24,48 +85,6 @@
     </form>
     <p class="subtle">{{ t("help.schedules.target_id") }}</p>
   </div>
-</section>
+</details>
 {% endif %}
-
-<form method="get" class="filters stack" role="search" aria-label="{{ t('list.filters') }}">
-  <div class="field">
-    <label class="visually-hidden" for="flt-status">{{ t("field.status") }}</label>
-    <select class="input" id="flt-status" name="status" data-autosubmit>
-      <option value="">{{ t("field.status") }}: {{ t("filter.all") }}</option>
-      {% for s in statuses %}<option value="{{ s }}"{% if args.get("status") == s %} selected{% endif %}>{{ t("status." ~ s) }}</option>{% endfor %}
-    </select>
-  </div>
-  <div class="field">
-    <label class="visually-hidden" for="flt-type">{{ t("field.job_type") }}</label>
-    <select class="input" id="flt-type" name="type" data-autosubmit>
-      <option value="">{{ t("field.job_type") }}: {{ t("filter.all") }}</option>
-      {% for jt in types %}<option value="{{ jt }}"{% if args.get("type") == jt %} selected{% endif %}>{{ t("jobtype." ~ jt) }}</option>{% endfor %}
-    </select>
-  </div>
-  <button type="submit" class="btn">{{ t("action.filter") }}</button>
-</form>
-
-<div class="panel">
-{% if items %}
-  <div class="table-wrap"><table class="data">
-    <thead><tr><th scope="col">#</th><th scope="col">{{ t("field.job_type") }}</th><th scope="col">{{ t("field.status") }}</th>
-      <th scope="col">{{ t("field.attempts") }}</th><th scope="col">{{ t("field.queued_at") }}</th><th scope="col">{{ t("field.duration") }}</th></tr></thead>
-    <tbody>
-    {% for j in items %}
-      <tr>
-        <td><a href="{{ url_for('ui.job_detail', job_id=j.id) }}">#{{ j.id }}</a></td>
-        <td>{{ t("jobtype." ~ j.type) }}</td>
-        <td>{{ badge(j.status) }}</td>
-        <td>{{ j.attempts }}/{{ j.max_attempts }}</td>
-        <td>{{ fmt_dt(j.queued_at) }}</td>
-        <td>{% if j.started_at and j.finished_at %}{{ "%.1f" | format((j.finished_at - j.started_at).total_seconds()) }} s{% else %}<span class="subtle">—</span>{% endif %}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table></div>
-  {{ m.pagination(page, total) }}
-{% else %}
-  {{ m.empty(t("empty.jobs"), t("empty.jobs_text")) }}
-{% endif %}
-</div>
 {% endblock %}

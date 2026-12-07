@@ -99,8 +99,8 @@
     });
   });
 
-  // Auto-submit filter selects: <select data-autosubmit>
-  document.querySelectorAll("select[data-autosubmit]").forEach(function (sel) {
+  // Auto-submit filters: <select data-autosubmit> and <input type="checkbox" data-autosubmit>
+  document.querySelectorAll("select[data-autosubmit], input[type=checkbox][data-autosubmit]").forEach(function (sel) {
     sel.addEventListener("change", function () { sel.form && sel.form.submit(); });
   });
 

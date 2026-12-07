@@ -1,5 +1,6 @@
-# Production stack. Only the web port is published, on 127.0.0.1: put it behind a VPN or a TLS
-# reverse proxy (see .docs/instructions.md). Local development: add docker-compose.dev.yml.
+# Production stack. Only the web (panel) and shop ports are published, on 127.0.0.1: put the panel
+# behind a VPN or allowlist and the shop behind a TLS reverse proxy (see .docs/instructions.md).
+# Local development: add docker-compose.dev.yml.
 x-app: &app
   build: .
   image: operations-hub:latest
@@ -33,6 +34,26 @@ services:
       # Encrypted Telegram session backups (ADR-011) land in ./sessions on the host. The container
       # user is uid 10001: give it write access once with `bash scripts/prepare_sessions_dir.sh`.
       - ./sessions:/app/sessions
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Client Hub (stage 7, ADR-012): the public shop on its own port, same image, database and Redis.
+  # HUB_ROLE=shop registers the catalogue, contact page and /d/* buyer pages only - no panel, no
+  # /api/v1, no login. Map the shop domain to this port in the reverse proxy; keep the panel (web)
+  # behind the VPN or an allowlist. No volumes: the shop reads no backups and no session files.
+  shop:
+    <<: *app
+    environment:
+      POSTGRES_HOST: db
+      REDIS_HOST: redis
+      FLASK_ENV: ${FLASK_ENV:-production}
+      HUB_ROLE: shop
+      # The shop sits behind the public reverse proxy (one hop): trust its X-Forwarded-For so the
+      # per-IP limits see buyers, not the proxy. The panel keeps its own TRUSTED_PROXIES from .env.
+      TRUSTED_PROXIES: ${SHOP_TRUSTED_PROXIES:-1}
+    ports:
+      - "127.0.0.1:${SHOP_PORT:-5001}:5000"
     depends_on:
       migrate:
         condition: service_completed_successfully

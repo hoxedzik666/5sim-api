@@ -29,7 +29,7 @@ class FormField:
 @dataclass
 class Column:
     attr: str
-    kind: str = "text"  # text, status, tags, datetime, bool, link, money, ref
+    kind: str = "text"  # text, status, tags, datetime, bool, link, money, price, ref
     getter: Callable[[Any], Any] | None = None
 
 

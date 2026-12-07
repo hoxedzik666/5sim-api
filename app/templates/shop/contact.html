@@ -1,0 +1,41 @@
+{% extends "shop/_layout.html" %}
+{% block title %}{{ t("shop.contact") }}{% endblock %}
+{% block content %}
+<section class="shop-hero" aria-labelledby="contact-heading">
+  <h1 id="contact-heading">{{ t("shop.contact") }}</h1>
+  <p class="shop-intro">{{ t("shop.contact_lead") }}</p>
+</section>
+
+<div class="shop-contact">
+  <section class="shop-panel" aria-labelledby="channels-heading">
+    <h2 id="channels-heading">{{ t("shop.channels") }}</h2>
+    {% if links %}
+    <dl class="kv">
+      {% for link in links %}
+      <dt>{{ link.label or t("shop.channel") }}</dt>
+      <dd>{% if link.href %}<a href="{{ link.href }}" rel="noopener noreferrer nofollow">{{ link.value }}</a>{% else %}{{ link.value }}{% endif %}</dd>
+      {% endfor %}
+    </dl>
+    {% else %}
+    <p class="muted">{{ t("shop.no_channels") }}</p>
+    {% endif %}
+  </section>
+
+  <section class="shop-panel" aria-labelledby="pgp-heading">
+    <h2 id="pgp-heading">{{ t("shop.pgp") }}</h2>
+    {% if pgp_key %}
+    <p class="muted">{{ t("shop.pgp_lead") }}</p>
+    {% if fingerprint %}
+    <p class="shop-fingerprint"><span class="subtle">{{ t("shop.fingerprint") }}</span><br><code class="mono-num">{{ fingerprint }}</code></p>
+    {% endif %}
+    <pre class="shop-pgp" id="pgp-key" tabindex="0">{{ pgp_key }}</pre>
+    <div class="public-actions">
+      <a class="btn btn-primary" href="{{ url_for('shop.pgp_key') }}" download>{{ t("shop.pgp_download") }}</a>
+      <button class="btn" type="button" data-copy="#pgp-key" data-copied="{{ t('action.copied') }}" hidden data-requires-js>{{ t("shop.pgp_copy") }}</button>
+    </div>
+    {% else %}
+    <p class="muted">{{ t("shop.no_pgp") }}</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

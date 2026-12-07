@@ -48,6 +48,9 @@ jobs run on a dedicated `telegram` queue and worker.
 ```
 
 - **web**: pages, `/api/v1`, public `/d/*`. Never calls external services inline.
+- **shop** (ADR-012): the same image with `HUB_ROLE=shop` — Client Hub catalogue, contact page,
+  public PGP key, `/d/*` and health only (no panel, no `/api/v1`, no login). The public domain points
+  here; the web (panel) stays behind the VPN or an allowlist.
 - **worker**: runs job handlers (`app/jobs/handlers.py`) inside `create_app()` context.
 - **scheduler**: enqueues system jobs and user schedules; a Postgres advisory lock prevents doubles.
 - Redis holds the queue and rate-limit counters only; Postgres is the source of truth.
@@ -77,13 +80,14 @@ migrations/          Alembic: 0001 schema, 0002 legacy data, 0003 delivery table
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `products` | name, kind (`secret_bundle`/`action_only`), bundle_mode (`pool`/`shared`), buyer_title, buyer_instructions, default_ttl_h (72), default_max_views (3), is_active | |
+| `products` | name, kind (`secret_bundle`/`action_only`/`telegram_account`), bundle_mode (`pool`/`shared`), buyer_title, buyer_instructions, default_ttl_h (72), default_max_views (3), is_active, price_usd, shop_visible, offer_url, shop_description | `shop_*`/`offer_url` from migration 0011 (Client Hub) |
 | `stock_items` | product_id, label, status (`available`/`reserved`/`delivered`/`disabled`/`failed`), payload_enc, meta jsonb, reserved_link_id, delivered_at, purge_after | `payload_enc` = Fernet(JSON `{key_asc, password, files_url}`), emptied after retention; index (product_id, status) |
 | `delivery_links` | product_id, stock_item_id, token_hash (unique), claim_hash, note, status, expires_at, max_views, views, claimed_at, delivered_at, result_enc | only SHA-256 of the 32-byte link token and of the claim token; `result_enc` = Fernet(JSON list of action results) |
 | `product_actions` | product_id, kind (`webhook`/`telegram_message`), integration_id, config jsonb (path, chat_id, text), position, enabled, show_result | secrets (HMAC key, bot token) live in the integration's `secret_ref` |
 
 Reused: `users`, `roles`, `secret_refs`, `integrations`, `jobs`, `schedules`, `audit_events`
-(append-only trigger), `app_settings` (`retention.delivered_secret_days`, default 14).
+(append-only trigger), `app_settings` (`retention.delivered_secret_days`, default 14; `shop.*` texts
+and public PGP key; `platform.last_reset` after a platform reset, ADR-013).
 
 Link states: `active → claimed → delivered`; terminal `expired`, `revoked`, `failed`.
 Stock states: `available → reserved (pool link created) → delivered (claimed)`; `reserved →

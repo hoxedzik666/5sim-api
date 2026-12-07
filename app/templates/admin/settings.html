@@ -17,6 +17,10 @@
   "fivesim.default_country": t("settings.fivesim_default_country"),
   "fivesim.default_operator": t("settings.fivesim_default_operator"),
   "public.support_contact": t("settings.support_contact"),
+  "shop.title": t("settings.shop_title"),
+  "shop.intro": t("settings.shop_intro"),
+  "shop.contact_links": t("settings.shop_contact_links"),
+  "shop.pgp_public_key": t("settings.shop_pgp"),
 } %}
 {{ m.form_error(errors, labels) }}
 {#- Rare Telegram fields stay collapsed until one has an error or a non-default value. -#}
@@ -56,6 +60,21 @@
     </div>
   </section>
 </div>
+
+<section class="panel stack" aria-labelledby="shop-settings-heading">
+  <div class="panel-head"><h2 id="shop-settings-heading">{{ t("settings.shop") }}</h2></div>
+  <div class="panel-body">
+    <p class="muted">{{ t("settings.shop_lead") }}</p>
+    <form method="post" class="form" {{ m.validate_attrs() }}>
+      {{ m.csrf() }}
+      {{ m.field("shop.title", t("settings.shop_title"), values.get("shop.title"), errors, attrs='maxlength="80"') }}
+      {{ m.field("shop.intro", t("settings.shop_intro"), values.get("shop.intro"), errors, "textarea", attrs='maxlength="1000" rows="3"') }}
+      {{ m.field("shop.contact_links", t("settings.shop_contact_links"), values.get("shop.contact_links"), errors, "textarea", t("settings.shop_contact_links_help"), attrs='maxlength="2000" rows="4" autocapitalize="off" spellcheck="false"') }}
+      {{ m.field("shop.pgp_public_key", t("settings.shop_pgp"), values.get("shop.pgp_public_key"), errors, "textarea", t("settings.shop_pgp_help"), attrs='maxlength="20000" rows="6" autocapitalize="off" spellcheck="false"') }}
+      {{ m.form_actions(t("action.save")) }}
+    </form>
+  </div>
+</section>
 
 <div class="grid-2 stack">
 <section class="panel" aria-labelledby="platform-heading">
@@ -103,5 +122,14 @@
     <ul class="list">{% for j in backup_jobs %}<li><a href="{{ url_for('ui.job_detail', job_id=j.id) }}">#{{ j.id }}</a><span>{{ badge(j.status) }} {{ fmt_dt(j.queued_at) }}</span></li>{% endfor %}</ul>
     {% endif %}
   </div>
+</section>
+
+{#- Platform reset (stage 8): only a link here; the reset page shows the impact and asks for proof. -#}
+<section class="danger-zone danger-zone-stack" aria-labelledby="reset-zone-title">
+  <div class="danger-zone-text">
+    <h2 id="reset-zone-title"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i> {{ t("reset.zone_title") }}</h2>
+    <p>{{ t("reset.zone_text") }}</p>
+  </div>
+  <a class="btn btn-danger" href="{{ url_for('ui.platform_reset_page') }}">{{ t("reset.open") }}</a>
 </section>
 {% endblock %}

@@ -9,6 +9,19 @@ stack w Dockerze działa na `127.0.0.1:5000`.
 Ten plik opisuje 11 celów właściciela przełożonych na 9 etapów wykonawczych. Zastępuje
 `.docs/stage-E-F-execution-plan.md` w części dotyczącej etapu E (uzasadnienie: §1.1).
 
+**Stan wykonania (2026-12-07):** etapy **1–9 wdrożone** w kodzie (niezacommitowane do decyzji
+właściciela); `ruff` i `mypy app` czyste, `pytest` zielony. Odstępstwa od tekstu planu:
+- etap 4/7: migracja to `0011_client_hub` (numery 0008–0010 zajęły wcześniejsze etapy) i dodaje też
+  `products.shop_description` (krótki opis w katalogu);
+- etap 5: `price.refresh` dołączony do zadań systemowych (ukrytych domyślnie na liście);
+- etap 7: przegląd bezpieczeństwa wskazał publiczne pokazywanie kont Telegram w katalogu; właściciel
+  zdecydował 2026-12-07, że konta mogą być w katalogu jak inne produkty (ryzyko jak w ADR-011);
+- etap 8: bez flagi `setup.required` — konto, które zostaje, zachowuje uwierzytelnianie (przegląd
+  bezpieczeństwa) i musi zmienić hasło; fraza potwierdzenia to nazwa bazy danych; zapis
+  `platform.last_reset` w ustawieniach; po backupie blokada tabel i ponowne sprawdzenie (ADR-013);
+- etap 9: ADR-012 i ADR-013 dopisane, `.env.example` uzupełniony, przeglądy `security-reviewer` i
+  `code-reviewer` wykonane, ich ustalenia poprawione.
+
 ---
 
 ## 0. Decyzje właściciela (zatwierdzone 2026-12-06)

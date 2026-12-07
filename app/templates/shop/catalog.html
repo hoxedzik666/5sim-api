@@ -1,0 +1,53 @@
+{% extends "shop/_layout.html" %}
+{% block title %}{{ t("shop.catalog") }}{% endblock %}
+{% block content %}
+<section class="shop-hero" aria-labelledby="shop-heading">
+  <h1 id="shop-heading">{{ t("shop.catalog_heading") }}</h1>
+  {% if texts["shop.intro"] %}<p class="shop-intro preserve-lines">{{ texts["shop.intro"] }}</p>
+  {% else %}<p class="shop-intro">{{ t("shop.catalog_lead") }}</p>{% endif %}
+</section>
+
+{% if items %}
+<ul class="shop-grid" role="list">
+  {% for item in items %}
+  {% set p = item.product %}
+  <li class="shop-card">
+    <div class="shop-card-head">
+      <h2 class="shop-card-title">{{ p.name }}</h2>
+      {% if item.available %}<span class="badge badge-success">{{ t("shop.available") }}</span>
+      {% else %}<span class="badge badge-warning">{{ t("shop.out_of_stock") }}</span>{% endif %}
+    </div>
+    {% if p.shop_description %}<p class="shop-card-text preserve-lines">{{ p.shop_description }}</p>{% endif %}
+    <div class="shop-price">
+      {% if p.price_usd is not none %}
+      <span class="shop-price-usd mono-num">{{ fmt_money(p.price_usd, "USD") }}</span>
+      {% set xmr = xmr_price(p.price_usd) %}
+      {% if xmr %}
+      <span class="shop-price-xmr mono-num">{{ t("price.approx_xmr", amount=xmr.amount) }}</span>
+      <span class="shop-price-note">{{ t("price.rate_as_of", when=fmt_dt(xmr.fetched_at)) }}</span>
+      {% else %}
+      <span class="shop-price-note">{{ t("shop.rate_unavailable") }}</span>
+      {% endif %}
+      {% else %}
+      <span class="shop-price-note">{{ t("shop.price_on_request") }}</span>
+      {% endif %}
+    </div>
+    <div class="shop-card-actions">
+      {% if item.offer_url %}
+      <a class="btn btn-primary" href="{{ item.offer_url }}" rel="noopener noreferrer nofollow" target="_blank">{{ t("shop.buy_on_xmrbazaar") }}<span class="visually-hidden"> ({{ t("shop.opens_new_tab") }})</span></a>
+      {% else %}
+      <a class="btn" href="{{ url_for('shop.contact') }}">{{ t("shop.ask_availability") }}</a>
+      {% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<div class="shop-empty">
+  <h2>{{ t("shop.empty") }}</h2>
+  <p>{{ t("shop.empty_text") }}</p>
+  {% if has_contact %}<a class="btn" href="{{ url_for('shop.contact') }}">{{ t("shop.contact") }}</a>{% endif %}
+</div>
+{% endif %}
+<p class="shop-note">{{ t("shop.payment_note") }}</p>
+{% endblock %}
