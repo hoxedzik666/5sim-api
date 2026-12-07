@@ -491,6 +491,14 @@ workflow before the owner runs it.
 
 ## 11. Risks and owner decisions
 
+**Owner decisions taken 2026-12-07** (binding; details and interfaces in `INFRA_V2_CONTRACTS.md` section 0):
+socket-proxy exception granted for `infra-status` (D1); restarts allowed with owner + step-up from an
+allow-list (D2); panels behind WireGuard + mTLS client certificates + TOTP (D3); Ed25519-signed config
+with a separate `waf-publisher` service as the only holder of the signing key (D4); retention 30 days
+events / 7 days payloads and full IPs (D5); Cloudflare export manual CSV only, `cf-exporter` removed
+(D6); charts in the WAF panel, no Grafana (D7); LFI decoy is a plain 404 (D8). The table below keeps
+the original defaults for reference.
+
 | # | Item | Default in this design |
 |---|---|---|
 | 1 | Deception instead of blocking: an exploit for a bug the WAF misses still reaches the app; deception only helps for what is detected | keep fixing apps; deception is not a patch |
