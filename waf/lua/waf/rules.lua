@@ -14,7 +14,8 @@ local M = {}
 M.SCHEMA = 1
 M.STAGES = { experimental = true, validated = true, disabled = true }
 M.CATEGORIES = { sqli = true, xss = true, traversal = true, rce = true, lfi = true, scanner = true,
-                 protocol = true, honeypot = true, bot = true, policy = true }
+                 protocol = true, honeypot = true, bot = true, policy = true,
+                 ["prompt-injection"] = true, ["open-redirect"] = true, expansion = true, fuzzing = true }
 M.DEFAULT_TRANSFORMS = { "urldecode_multi", "lowercase" }
 M.MIN_VALUE_LEN = 2
 

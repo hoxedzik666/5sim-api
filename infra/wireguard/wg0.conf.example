@@ -1,0 +1,36 @@
+# PROPOSED — not deployed; see .docs/architecture/INFRA_V2.md (section 8, ADR-017).
+# Host WireGuard interface for the management plane. Copy to /etc/wireguard/wg0.conf on the host
+# (root:root, mode 0600) and replace the <...> placeholders. Never commit the filled-in file.
+#
+# - Kernel WireGuard via wg-quick@wg0, not in a container (no NET_ADMIN in Docker).
+# - Split tunnel: peers reach only 10.66.0.1 (SSH on 22, mgmt-gateway on 443). No NAT, no
+#   forwarding to the internet or to Docker networks; host nftables enforces that
+#   (infra/host/nftables.conf.example).
+# - Keys: each client generates its own key pair on the device (`wg genkey | tee priv | wg pubkey`);
+#   the server only ever receives the public key. One PresharedKey per peer (`wg genpsk`), shared
+#   with that peer only over a trusted channel.
+# - The endpoint (host public IP) is NOT published in DNS: a UDP flood there bypasses Cloudflare.
+# - Status for infra-admin: only `wg show wg0 latest-handshakes` and `wg show wg0 transfer`; never
+#   `wg show wg0 dump` or `wg showconf` (they print the private key).
+
+[Interface]
+Address = 10.66.0.1/24
+ListenPort = 51820
+PrivateKey = <SERVER_PRIVATE_KEY>
+# No PostUp/PostDown iptables rules: the firewall lives in nftables, loaded before wg0 and Docker.
+
+# Peer list: keep in step with the per-peer `allow` lines in infra/mgmt/nginx.conf.
+# Adding or removing a peer is an owner runbook step. Lost device: `wg set wg0 peer <pubkey> remove`,
+# delete the block here, bump the user's session_version and reset their authenticator.
+
+[Peer]
+# owner laptop
+PublicKey = <PEER_LAPTOP_PUBLIC_KEY>
+PresharedKey = <PEER_LAPTOP_PRESHARED_KEY>
+AllowedIPs = 10.66.0.10/32
+
+# [Peer]
+# # owner phone
+# PublicKey = <PEER_PHONE_PUBLIC_KEY>
+# PresharedKey = <PEER_PHONE_PRESHARED_KEY>
+# AllowedIPs = 10.66.0.11/32

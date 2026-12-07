@@ -1,0 +1,10 @@
+# Owner-created material for infra/ that must never be committed (infra/secrets/ is in the root
+# .gitignore as well).
+secrets/
+mgmt/tls/
+.env
+*.env
+cloudflared/*.json
+cloudflared/config.yml
+wireguard/*.conf
+host/nftables.conf

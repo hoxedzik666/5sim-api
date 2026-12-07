@@ -52,6 +52,8 @@ count toward challenge or block in any mode. Switching away from monitor is an o
 | Docker image and overlay | written and audited statically; not built here (no Docker daemon); base image tag unverified |
 | Regex operator | works only in OpenResty (`ngx.re`); reported as skipped offline |
 | Challenge provider, admin API, control plane, metrics exporter | proposed, not implemented |
+| `waf.apps`, `waf.deception`, `waf.reputation`, `waf.payload_cache` (infra v2) | implemented as pure modules with unit tests (LuaJIT and Lua 5.1); **not wired** into `core`/`ngx_adapter` yet - integration points in `.docs/architecture/INFRA_V2.md` |
+| Rules for scanners, expansion (Exim/Log4j), open redirect, prompt injection (WAF-1003..2002) | `experimental`, covered by attack and benign fixtures; engine gaps: no `arg:NAME` target, no per-rule `apps` filter, non-standard methods rejected by fixture validation |
 
 ## Residual risks (open, for the owner)
 

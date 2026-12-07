@@ -27,7 +27,7 @@ a single flat `internal` network for all tiers.
 3. `cap_drop: [ALL]` and `security_opt: ["no-new-privileges:true"]`; add capabilities back one by one with a comment.
 4. Never: `privileged: true`, the Docker socket (`/var/run/docker.sock`) mounted, `network_mode: host`, `pid: host`, `ipc: host`.
 5. Healthcheck for every long-running service, or `healthcheck: disable: true` with a comment why; `depends_on` with `condition: service_healthy` / `service_completed_successfully`.
-6. Resource limits: memory, CPU and `pids_limit` (new services must have them; the base stack gap is tracked above).
+6. Resource limits: memory, CPU and pids (`deploy.resources.limits.pids`; Compose v5 rejects `pids_limit` next to `deploy.resources.limits`) (new services must have them; the base stack gap is tracked above).
 7. Logging with rotation (`json-file` with `max-size` and `max-file`, or the host's journald).
 8. `read_only: true` with `tmpfs` for writable paths where the software allows it.
 9. Secrets only via `env_file`/`${VAR}` or Docker secrets; never literals in compose, `ENV` or `ARG`.

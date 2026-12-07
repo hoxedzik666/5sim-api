@@ -1,0 +1,20 @@
+# PROPOSED — not deployed; see .docs/architecture/INFRA_V2.md (section 8, ADR-017).
+# WireGuard client (owner laptop). Generate the key pair ON THIS DEVICE; send only the public key to
+# the owner for the server's [Peer] block. Never commit the filled-in file.
+
+[Interface]
+PrivateKey = <CLIENT_PRIVATE_KEY>
+Address = 10.66.0.10/32
+# No DNS line: split tunnel. Resolve the management names with hosts-file entries on this device:
+#   10.66.0.1  waf.internal infra.internal hub-admin.internal grafana.internal
+# and trust the private CA root (name-constrained to .internal) in this device's browser/OS store.
+
+[Peer]
+PublicKey = <SERVER_PUBLIC_KEY>
+PresharedKey = <PEER_LAPTOP_PRESHARED_KEY>
+# Host public IP or a private DNS name. Not a public DNS record in the Cloudflare zone: that would
+# leak the origin address (INFRA_V2 8).
+Endpoint = <SERVER_PUBLIC_ADDRESS>:51820
+# Only the management address goes through the tunnel; all other traffic stays local.
+AllowedIPs = 10.66.0.1/32
+PersistentKeepalive = 25

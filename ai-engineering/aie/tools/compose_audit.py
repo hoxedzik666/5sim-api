@@ -31,6 +31,11 @@ def _env_items(env: Any) -> list[tuple[str, str | None]]:
     return []
 
 
+def _is_secret_file_ref(key: str, value: str) -> bool:
+    """`POSTGRES_PASSWORD_FILE=/run/secrets/db_password` points at a Docker secret: not a literal."""
+    return key.upper().endswith("_FILE") and re.fullmatch(r"/run/secrets/[A-Za-z0-9_.-]+", value) is not None
+
+
 def _ports(service: dict[str, Any]) -> list[tuple[str, str]]:
     """Return (host_ip, raw) for each published port. host_ip '' means all interfaces."""
     out = []
@@ -117,14 +122,15 @@ def audit(path: Path) -> Report:
         limits = ((svc.get("deploy") or {}).get("resources") or {}).get("limits")
         if not is_overlay and not limits and not svc.get("mem_limit"):
             rep.add("no-resource-limits", "low", "no memory/CPU limits", loc,
-                    "deploy.resources.limits (memory, cpus) and pids_limit")
+                    "deploy.resources.limits (memory, cpus, pids)")
         hc = svc.get("healthcheck")
         if isinstance(hc, dict) and hc.get("disable"):
             rep.notes.append(f"{name}: healthcheck disabled on purpose")
         elif not is_overlay and not hc and not _dockerfile_has_healthcheck(base, svc) and svc.get("restart") != "no":
             rep.add("no-healthcheck", "low", "no healthcheck in compose or the Dockerfile", loc)
         for key, value in _env_items(svc.get("environment")):
-            if SECRET_KEY.search(key) and value and not value.startswith("${") and "$$" not in value:
+            if SECRET_KEY.search(key) and value and not value.startswith("${") and "$$" not in value \
+                    and not _is_secret_file_ref(key, value):
                 rep.add("literal-secret", "high", f"environment {key} has a literal value", loc,
                         "use env_file, ${VAR} substitution or Docker secrets")
         if not is_overlay and not svc.get("read_only") and not is_data:

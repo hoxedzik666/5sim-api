@@ -454,3 +454,12 @@ def test_log_analyzer_strips_query_strings(tmp_path):
     assert res.returncode in (0, 1), res.stderr
     assert "secret-token-value" not in res.stdout
     assert Path(log).is_file()
+
+
+def test_compose_audit_accepts_docker_secret_file_refs_only(tmp_path):
+    f = tmp_path / "docker-compose.yml"
+    f.write_text("services:\n  db:\n    image: postgres:16\n    environment:\n"
+                 "      POSTGRES_PASSWORD_FILE: /run/secrets/db_password\n"
+                 "      API_TOKEN_FILE: /tmp/token\n      DB_PASSWORD: hunter2\n", encoding="utf-8")
+    flagged = {x.message.split()[1] for x in compose_audit.audit(f).findings if x.rule == "literal-secret"}
+    assert flagged == {"API_TOKEN_FILE", "DB_PASSWORD"}, flagged
