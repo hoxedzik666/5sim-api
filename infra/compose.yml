@@ -1,17 +1,21 @@
-# PROPOSED — not deployed; see .docs/architecture/INFRA_V2.md
+# PROPOSED — not deployed; see .docs/architecture/INFRA_V2.md and INFRA_V2_CONTRACTS.md (binding).
 #
-# Target topology of infrastructure v2 (INFRA_V2 sections 2.1, 2.2, 5, 8) as one Compose skeleton.
-# Statically audited only (`python3 ai-engineering/bin/aie compose audit infra/compose.yml`); it has
-# never been started. Relative paths resolve from this directory (infra/).
+# Target topology of infrastructure v2 (INFRA_V2 sections 2.1, 2.2, 5, 8; owner decisions D1-D8 in
+# INFRA_V2_CONTRACTS section 0) as one Compose file. Statically audited only
+# (`python3 ai-engineering/bin/aie compose audit infra/compose.yml`); it has never been started.
+# Relative paths resolve from this directory (infra/).
+#
+# Removed by owner decision: cf-exporter + egress-cf (D6, manual CSV export, no Cloudflare API token
+# anywhere) and grafana (D7, charts live in the WAF panel).
 #
 # Secrets:
 #  - Hub app processes keep env_file ../.env (unchanged app contract; never read by agents).
 #  - Everything else uses Compose file secrets from infra/secrets/<name> (gitignored, created by the
 #    owner, never by an agent). They appear as /run/secrets/<name> and never in the container Env.
-#    Images that support *_FILE get the path through that variable; the new images (waf-panel,
-#    infra-admin, infra-status) read /run/secrets/<name> directly by convention.
+#    Code gets the path through a `<NAME>_FILE` variable (contract section 2). One secret per
+#    service per credential: per-role waf-db passwords, per-user waf-redis passwords.
 # Interpolation (${VAR}) for non-secret values comes from the shell or `--env-file` (infra/README.md):
-# HUB_TAG, WAF_TAG, PANEL_TAG, POSTGRES_DB, POSTGRES_USER, optional WAF_MODE, WG_ADDR,
+# HUB_TAG, WAF_TAG, PANEL_TAG, POSTGRES_DB, POSTGRES_USER, WAF_KEY_ID, optional WAF_MODE, WG_ADDR,
 # INFRA_ALLOW_RESTARTS, HUB_PG_VOLUME, HUB_BACKUPS_VOLUME.
 #
 # DATA SAFETY: the hub database volume is the existing one (external, see `volumes:`). Never run this
@@ -67,9 +71,12 @@ x-app: &app
     redis:
       condition: service_healthy
 
-# Panel-family images (do not exist yet): non-root uid 10001, local only.
+# Panel family (contract section 1): ONE image `platform-panels` (panels/Dockerfile, build context =
+# repository root), different commands. Non-root uid/gid 10001, read-only root, /tmp tmpfs (from
+# x-hardening), local image only. Only panels-migrate carries `build:` so the image is built once.
 x-panel: &panel
   <<: *hardening
+  image: platform-panels:${PANEL_TAG:?set PANEL_TAG}
   pull_policy: never
   user: "10001:10001"
   deploy:
@@ -81,6 +88,7 @@ x-panel: &panel
   labels:
     platform.plane: management
 
+# Every panel HTTP service answers GET /healthz (200, no auth, no data) on 8000.
 x-panel-health: &panel-health
   test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status == 200 else 1)"]
   interval: 30s
@@ -88,10 +96,31 @@ x-panel-health: &panel-health
   retries: 3
   start_period: 20s
 
+# Heartbeat services (event-sink, waf-publisher) touch /tmp/heartbeat at least every 30 s; unhealthy
+# when the file is missing or older than 120 s (contract section 1). Python is in the image; no shell.
+x-heartbeat-health: &heartbeat-health
+  test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time() - os.stat('/tmp/heartbeat').st_mtime < 120 else 1)"]
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  start_period: 60s
+
+# Common waf-db / waf-redis coordinates for the panel family (contract section 2).
+x-waf-db-env: &waf-db-env
+  DB_HOST: waf-db
+  DB_NAME: waf
+
+# depends_on for every panel process that uses waf-db: the schema must be migrated first.
+x-panel-deps: &panel-deps
+  panels-migrate:
+    condition: service_completed_successfully
+  waf-db:
+    condition: service_healthy
+
 x-redis-health: &redis-health
-  # Password from the secret file via REDISCLI_AUTH: not in argv, not in the container Env.
-  # Each redis service mounts exactly one *_redis_password secret file.
-  test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/*_redis_password)\" redis-cli ping | grep -q PONG"]
+  # Hub redis only (waf-redis has its own ACL-user check below). Password from the secret file via
+  # REDISCLI_AUTH in the probe's own process: not in argv, not in the container Env.
+  test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/hub_redis_password)\" redis-cli ping | grep -q PONG"]
   interval: 10s
   timeout: 5s
   retries: 10
@@ -145,8 +174,14 @@ services:
     image: waf-gateway:${WAF_TAG:?set WAF_TAG}
     environment:
       WAF_MODE: ${WAF_MODE:-monitor}      # monitor until the owner decides otherwise (INFRA_V2 9)
-    # No signing key here: the gateway only verifies config snapshots with the Ed25519 PUBLIC key
-    # baked into its image (6.9). Later (phase 3): its own Redis ACL user as a secret.
+      # waf-redis ACL user `gateway` (contract section 4): GET waf:config:current, XADD to the two
+      # streams, PING - nothing else. The image's nginx.conf must pass these through with `env`.
+      WAF_REDIS_HOST: waf-redis
+      WAF_REDIS_USER: gateway
+      WAF_REDIS_PASSWORD_FILE: /run/secrets/waf_redis_gateway_password
+    secrets: [waf_redis_gateway_password]   # must be readable by uid 65534 (nobody)
+    # No signing key here: the gateway only verifies config snapshots with the Ed25519 PUBLIC keys
+    # baked into its image (D4, contract section 5).
     # User `nobody` from the image. Config overrides, all read-only:
     #  - realip.conf: trust CF-Connecting-IP only from cloudflared's fixed address (replaces the v1
     #    10/8 + 172.16/12 recursive-XFF file, threat model C3)
@@ -312,16 +347,29 @@ services:
   waf-redis:
     <<: *hardening
     image: redis:7-alpine
-    user: "999:1000"
-    secrets: [waf_redis_password]
-    # TODO (6.9): replace requirepass with an ACL file - gateway may read waf:config:* and write
-    # waf:events / waf:payload:* / waf:rep:*; only the panel writes waf:config:*.
-    command: ["sh", "-c", "umask 077; printf 'requirepass %s\\n' \"$$(cat /run/secrets/waf_redis_password)\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes --maxmemory 200mb --maxmemory-policy noeviction"]
+    user: "999:1000"                      # redis uid/gid in the alpine image (verify on the pinned tag)
+    # One secret per ACL user (contract section 4). infra/waf-redis/start.sh writes /tmp/users.acl
+    # (tmpfs, umask 077) with SHA-256 hashes of these files - never the clear passwords - and the
+    # `default` user off, then execs redis-server. Nothing secret in argv or in the container Env.
+    secrets:
+      - waf_redis_gateway_password
+      - waf_redis_publisher_password
+      - waf_redis_panel_password
+      - waf_redis_sink_password
+    command: ["sh", "/usr/local/etc/waf-redis/start.sh"]
     volumes:
-      - waf_redis_data:/data              # rebuildable (events stream, reputation, payload cache)
-    networks: [waf-gw, waf-control]       # bridge between the gateway and the control plane; Redis ACLs
-    #                                          limit the gateway to waf:config:* (read) and its write keys
-    healthcheck: *redis-health
+      - ./waf-redis/start.sh:/usr/local/etc/waf-redis/start.sh:ro
+      - waf_redis_data:/data              # rebuildable (config snapshot is re-published, streams drain)
+    networks: [waf-gw, waf-control]       # bridge between the gateway and the control plane; the ACL
+    #                                          users (not the network) decide which keys each client touches
+    healthcheck:
+      # Authenticates as the least-privileged user (`panel`) and sends PING. The password goes from the
+      # secret file through a pipe into redis-cli's stdin (AUTH line): not in argv, not in Env.
+      # printf is an ash builtin, so it never appears in a process list either.
+      test: ["CMD-SHELL", "{ printf 'AUTH panel '; cat /run/secrets/waf_redis_panel_password; printf '\\nPING\\n'; } | redis-cli --no-auth-warning 2>/dev/null | grep -qx PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     deploy:
       resources:
         limits:
@@ -337,16 +385,24 @@ services:
     user: "70:70"
     environment:
       POSTGRES_DB: waf
-      POSTGRES_USER: waf
+      POSTGRES_USER: waf                  # schema owner; used only by panels-migrate (contract 3)
       POSTGRES_PASSWORD_FILE: /run/secrets/waf_db_password
-      # Roles for infra-admin (own schema) and grafana (read-only, aggregate views) are created by
-      # a reviewed init/migration step of the panel - TODO, not in this skeleton.
-    secrets: [waf_db_password]
+    # waf_db_password for the superuser; the four role passwords are read by initdb/10-roles.sh
+    # (server-side pg_read_file, never via argv or logs) when the volume is initialised.
+    secrets:
+      - waf_db_password
+      - waf_panel_db_password
+      - waf_publisher_db_password
+      - event_sink_db_password
+      - infra_admin_db_password
     tmpfs:
       - /tmp:size=64m,mode=1777
       - /var/run/postgresql:size=1m,mode=1777
     volumes:
-      - waf_db_data:/var/lib/postgresql/data   # must be backed up (panel config, audit, events)
+      # DATA SAFETY: panel config, users, audit and events. Must be backed up (not yet in
+      # scripts/backup.sh - owner gap, infra/README.md). Init scripts run only on an EMPTY volume.
+      - waf_db_data:/var/lib/postgresql/data
+      - ./waf-db/initdb:/docker-entrypoint-initdb.d:ro
     networks: [waf-control]
     healthcheck: *pg-health
     deploy:
@@ -358,62 +414,96 @@ services:
     labels:
       platform.plane: waf-control
 
-  event-sink:
+  panels-migrate:
+    # One-shot (contract section 1): Alembic upgrade for schemas `waf` and `infra`, run as the
+    # schema owner `waf`, then grants per role (contract section 3). Every panel process that uses
+    # waf-db waits for it to complete. The only service with `build:` for the panels image.
     <<: *panel
-    image: waf-panel:${PANEL_TAG:?set PANEL_TAG}   # image does not exist yet (panels not implemented)
-    command: ["python", "-m", "waf_panel.event_sink"]   # TODO: entry point defined with the panel
+    build:
+      context: ..                         # repository root; the Dockerfile copies panels/ only
+      dockerfile: panels/Dockerfile
+    command: ["python", "-m", "panels.migrate"]
+    restart: "no"
     environment:
-      WAF_DB_HOST: waf-db
-      WAF_REDIS_HOST: waf-redis
-    secrets: [waf_db_password, waf_redis_password]
+      <<: *waf-db-env
+      DB_USER: waf
+      DB_PASSWORD_FILE: /run/secrets/waf_db_password
+    secrets: [waf_db_password]
     networks: [waf-control]
     healthcheck:
-      # INFRA_V2 says "process check", which is meaningless in a container (PID 1 gone = exit).
-      # TODO: a heartbeat check (age of the last consumed stream id) once the worker exists.
-      disable: true
+      disable: true                       # one-shot job; completion is the signal
     labels:
       platform.plane: waf-control
     depends_on:
       waf-db:
         condition: service_healthy
+
+  event-sink:
+    # Moves waf:events / waf:payloads into waf-db (consumer group `sink`) and runs retention (D5).
+    <<: *panel
+    command: ["python", "-m", "panels.waf_panel.event_sink"]
+    environment:
+      <<: *waf-db-env
+      DB_USER: event_sink
+      DB_PASSWORD_FILE: /run/secrets/event_sink_db_password
+      REDIS_HOST: waf-redis
+      REDIS_USER: sink
+      REDIS_PASSWORD_FILE: /run/secrets/waf_redis_sink_password
+    secrets: [event_sink_db_password, waf_redis_sink_password]
+    networks: [waf-control]
+    healthcheck: *heartbeat-health
+    labels:
+      platform.plane: waf-control
+    depends_on:
+      <<: *panel-deps
       waf-redis:
         condition: service_healthy
 
-  cf-exporter:
-    # Optional (`--profile cloudflare`). The only service that reaches the Cloudflare API (5);
-    # read-only token by default.
+  waf-publisher:
+    # D4: the ONLY holder of the Ed25519 config signing key. Reads published config from waf-db,
+    # signs the snapshot and SETs waf:config:current; re-signs every 24 h. No HTTP listener, no
+    # management network: nothing can reach it, it only connects out to waf-db and waf-redis.
     <<: *panel
-    profiles: ["cloudflare"]
-    image: waf-panel:${PANEL_TAG:?set PANEL_TAG}
-    command: ["python", "-m", "waf_panel.cf_export"]    # TODO: entry point defined with the panel
+    command: ["python", "-m", "panels.waf_panel.publisher"]
     environment:
-      WAF_DB_HOST: waf-db
-      WAF_REDIS_HOST: waf-redis
-    # TODO(owner, security review): own waf-db roles per service - cf-exporter read-only on the
-    # confirmed-IP view, event-sink insert-only on events, waf-panel without superuser; one secret each.
-    secrets: [cf_api_token, waf_db_password, waf_redis_password]
-    networks: [waf-control, egress-cf]
-    healthcheck:
-      disable: true                       # periodic worker, no listener; TODO heartbeat as event-sink
+      <<: *waf-db-env
+      DB_USER: waf_publisher
+      DB_PASSWORD_FILE: /run/secrets/waf_publisher_db_password
+      REDIS_HOST: waf-redis
+      REDIS_USER: publisher
+      REDIS_PASSWORD_FILE: /run/secrets/waf_redis_publisher_password
+      SIGNING_KEY_FILE: /run/secrets/waf_config_signing_key
+      # Must name a public key baked into the gateway image (waf/keys/<key_id>.pub).
+      WAF_KEY_ID: ${WAF_KEY_ID:?set WAF_KEY_ID to the id of the signing key}
+    secrets: [waf_publisher_db_password, waf_redis_publisher_password, waf_config_signing_key]
+    networks: [waf-control]
+    healthcheck: *heartbeat-health
     labels:
       platform.plane: waf-control
     depends_on:
-      waf-db:
-        condition: service_healthy
+      <<: *panel-deps
       waf-redis:
         condition: service_healthy
 
   # ================================================================ management plane
   waf-panel:
     <<: *panel
-    image: waf-panel:${PANEL_TAG:?set PANEL_TAG}   # image does not exist yet
+    command: ["gunicorn", "--config", "/app/panels/gunicorn.conf.py", "panels.waf_panel.wsgi:app"]
     environment:
-      WAF_DB_HOST: waf-db
-      WAF_REDIS_HOST: waf-redis
-      TRUSTED_PROXIES: "1"                         # one hop: mgmt-gateway
-    # waf_config_signing_key = Ed25519 private key for config snapshots; this service only (6.9).
-    secrets: [waf_db_password, waf_redis_password, waf_config_signing_key, waf_panel_secret_key]
-    networks: [mgmt, waf-control]                  # no egress: Cloudflare calls go via cf-exporter
+      <<: *waf-db-env
+      DB_USER: waf_panel
+      DB_PASSWORD_FILE: /run/secrets/waf_panel_db_password
+      REDIS_HOST: waf-redis
+      REDIS_USER: panel
+      REDIS_PASSWORD_FILE: /run/secrets/waf_redis_panel_password
+      SECRET_KEY_FILE: /run/secrets/waf_panel_secret_key
+      FERNET_KEY_FILE: /run/secrets/waf_panel_fernet_key
+      TRUSTED_PROXIES: "1"                # one hop: mgmt-gateway, which overwrites X-Forwarded-*
+      REQUIRE_CLIENT_CERT: "1"            # 403 without X-Client-Verify: SUCCESS (contract 7)
+      PANEL_BASE_URL: https://waf.internal
+    # No signing key (D4: waf-publisher only); no Redis write rights on the config (ACL `panel`).
+    secrets: [waf_panel_db_password, waf_redis_panel_password, waf_panel_secret_key, waf_panel_fernet_key]
+    networks: [mgmt, waf-control]         # no egress (D6: no Cloudflare API; CSV export only)
     healthcheck: *panel-health
     deploy:
       resources:
@@ -422,37 +512,55 @@ services:
           memory: 512m
           pids: 256
     depends_on:
-      waf-db:
-        condition: service_healthy
+      <<: *panel-deps
       waf-redis:
         condition: service_healthy
 
   infra-admin:
     <<: *panel
-    image: infra-admin:${PANEL_TAG:?set PANEL_TAG}  # image does not exist yet
+    command: ["gunicorn", "--config", "/app/panels/gunicorn.conf.py", "panels.infra_admin.wsgi:app"]
     environment:
-      INFRA_STATUS_URL: http://infra-status:8000    # never the Docker API (threat model C1)
-      WAF_DB_HOST: waf-db                           # own schema and role in waf-db
+      <<: *waf-db-env                     # own schema `infra` in waf-db, role infra_admin
+      DB_USER: infra_admin
+      DB_PASSWORD_FILE: /run/secrets/infra_admin_db_password
+      INFRA_STATUS_URL: http://infra-status:8000   # never the Docker API (threat model C1)
+      INFRA_STATUS_TOKEN_FILE: /run/secrets/infra_status_token
+      SECRET_KEY_FILE: /run/secrets/infra_admin_secret_key
+      FERNET_KEY_FILE: /run/secrets/infra_admin_fernet_key
       TRUSTED_PROXIES: "1"
-    secrets: [infra_admin_db_password, infra_admin_secret_key]
+      REQUIRE_CLIENT_CERT: "1"
+      PANEL_BASE_URL: https://infra.internal
+    secrets: [infra_admin_db_password, infra_status_token, infra_admin_secret_key, infra_admin_fernet_key]
+    # waf-control only for waf-db: infra-admin has no waf-redis ACL user (the `default` user is off).
     networks: [mgmt, status, waf-control]
     healthcheck: *panel-health
     depends_on:
+      <<: *panel-deps
       infra-status:
-        condition: service_healthy
-      waf-db:
         condition: service_healthy
 
   infra-status:
-    # Small reviewed sidecar (2.1): the only client of socket-proxy. Exposes container name, plane,
-    # state, health, image tag, restart count and stats - never Env, label values, logs or files.
-    # Restarts (if INFRA_ALLOW_RESTARTS=1) only via its allow-list, which never contains cloudflared,
-    # socket-proxy, infra-status, db*, waf-redis or waf-db.
+    # Small reviewed sidecar (D1, contract section 6): the only client of socket-proxy. Exposes
+    # container name, plane, state, health, image tag, restart count, stats, network membership and
+    # the host status files - never Env, command lines, mounts, other label values, logs or files.
+    # Restarts (D2): only the code allow-list (waf-gateway, shop, web, worker, worker-telegram,
+    # scheduler, waf-panel, event-sink, waf-publisher), only for this Compose project, and only when
+    # INFRA_ALLOW_RESTARTS=1. THIS allow-list is the narrow control: socket-proxy's ALLOW_RESTARTS
+    # permits stop/restart/kill of ANY container on the host (see socket-proxy below).
     <<: *panel
-    image: infra-status:${PANEL_TAG:?set PANEL_TAG}  # image does not exist yet
+    command: ["gunicorn", "--config", "/app/panels/gunicorn.conf.py", "panels.infra_status.wsgi:app"]
     environment:
-      DOCKER_HOST: tcp://socket-proxy:2375
-      INFRA_ALLOW_RESTARTS: ${INFRA_ALLOW_RESTARTS:-0}
+      DOCKER_PROXY_URL: http://socket-proxy:2375
+      INFRA_ALLOW_RESTARTS: ${INFRA_ALLOW_RESTARTS:-1}   # D2: allowed (owner + step-up in infra-admin); only "1" enables
+      # Optional narrowing (never widening) of the code allow-list, comma-separated service names:
+      INFRA_RESTART_ALLOW: ${INFRA_RESTART_ALLOW:-}
+      COMPOSE_PROJECT: platform           # must equal the top-level `name:`
+      HOST_STATUS_DIR: /host-status
+      INFRA_STATUS_TOKEN_FILE: /run/secrets/infra_status_token
+    secrets: [infra_status_token]
+    volumes:
+      # Written by infra/host/platform-status.sh (systemd timer, root:10001, 0750/0640). Read-only.
+      - /var/lib/platform/status:/host-status:ro
     networks: [status, socket]
     healthcheck: *panel-health
     deploy:
@@ -466,29 +574,34 @@ services:
         condition: service_healthy
 
   socket-proxy:
-    # The ONLY container that sees the Docker socket, reachable only by infra-status (network
-    # `socket`). `aie compose audit` reports this mount as critical by design; the exception is the
-    # owner's decision (infra/README.md). `:ro` on a socket does NOT make the API read-only; the
-    # HAProxy ACLs below are the control, and CONTAINERS=1 still allows every GET under /containers
-    # (Env, logs, archive, export) - which is why infra-admin never talks to it.
+    # D1: the owner granted an exception to docker-infrastructure.md 2.4 for THIS service only. The
+    # ONLY container that sees the Docker socket, reachable only by infra-status (internal network
+    # `socket`). `aie compose audit` reports the mount as critical by design. `:ro` on a socket does
+    # NOT make the API read-only; the HAProxy ACLs below are the control, and CONTAINERS=1 still
+    # allows every GET under /containers (Env, logs, archive, export) - which is why infra-admin
+    # never talks to it and infra-status filters every response.
     <<: *hardening
     image: tecnativa/docker-socket-proxy:0.3.0   # placeholder pin: confirm the tag and switch to a digest
     # Runs as root inside (root-owned socket, HAProxy setup); cap_drop ALL and no-new-privileges
     # still apply and the only network is internal.
     environment:
-      CONTAINERS: "1"
-      IMAGES: "1"
-      NETWORKS: "1"
-      INFO: "1"
+      CONTAINERS: "1"                     # GET /containers/json, /containers/{id}/json, stats
+      IMAGES: "0"                         # infra-status reports the image tag from the container
+      NETWORKS: "1"                       # GET /networks (contract 6 /v1/networks)
+      INFO: "0"
       PING: "1"
       VERSION: "1"
       EVENTS: "0"
+      # Upstream haproxy.cfg (tecnativa/docker-socket-proxy): `http-request deny unless METH_GET ||
+      # { env(POST) -m bool }` keeps every other write call closed with POST=0. The ALLOW_START /
+      # ALLOW_STOP / ALLOW_RESTARTS `allow` rules come BEFORE that deny line, so they work with
+      # POST=0. ALLOW_RESTARTS matches /containers/<any id or name>/(stop|restart|kill): it is NOT
+      # limited to this project or to restart. Verify on the pinned tag before phase 4 (README).
       POST: "0"
-      # Owner decision, default off (11 #4). In 0.3.x ALLOW_RESTARTS covers restart/stop/kill of ANY
-      # container; infra-status' allow-list is the narrower control.
-      ALLOW_RESTARTS: ${INFRA_ALLOW_RESTARTS:-0}
+      ALLOW_RESTARTS: ${INFRA_ALLOW_RESTARTS:-1}   # D2; same switch as infra-status
       ALLOW_START: "0"
       ALLOW_STOP: "0"
+      DELETE: "0"                         # newer releases only; ignored where unknown
       EXEC: "0"
       BUILD: "0"
       COMMIT: "0"
@@ -526,13 +639,15 @@ services:
 
   mgmt-gateway:
     # Same image as waf-gateway with the management config (plain nginx, no Lua WAF yet; see
-    # mgmt/nginx.conf). TLS from the private, name-constrained (.internal) CA (3, threat model H5).
+    # mgmt/nginx.conf). D3: TLS server certificate from the private, name-constrained (.internal)
+    # CA plus a REQUIRED client certificate (mTLS, separate client CA) - infra/pki/.
     <<: *hardening
     image: waf-gateway:${WAF_TAG:?set WAF_TAG}
     pull_policy: never
     volumes:
       - ./mgmt/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
-      - ./mgmt/tls:/etc/openresty/mgmt-tls:ro     # server cert + key; not in the repository
+      # server.crt, server.key (uid 65534 readable), client-ca.crt, client-ca.crl - not in git.
+      - ./mgmt/tls:/etc/openresty/mgmt-tls:ro
     # Published ONLY on the WireGuard address; no port 80. Docker cannot publish a port from a
     # container attached to internal networks only, so mgmt-ingress (non-internal, this service
     # alone) carries the publish. Host nftables drops forwarded traffic to 10.66.0.1 unless it
@@ -558,45 +673,9 @@ services:
     # No depends_on on purpose: upstreams are resolved lazily (resolver 127.0.0.11), so the admin
     # path does not wait for, or fail with, any single panel. Needs the host's wg0 up (systemd drop-in).
 
-  grafana:
-    # Optional (`--profile observability`). Read-only datasource role on aggregate views in waf-db;
-    # no Redis credentials (threat model M6).
-    <<: *hardening
-    profiles: ["observability"]
-    image: grafana/grafana:11.6.0        # placeholder pin: confirm the tag and switch to a digest
-    # Image default user 472 (non-root).
-    environment:
-      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
-      GF_SERVER_ROOT_URL: https://grafana.internal/
-      GF_ANALYTICS_REPORTING_ENABLED: "false"
-      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
-      GF_USERS_ALLOW_SIGN_UP: "false"
-      GF_AUTH_ANONYMOUS_ENABLED: "false"
-    secrets: [grafana_admin_password, grafana_db_password]
-    volumes:
-      - grafana_data:/var/lib/grafana
-    networks: [mgmt, waf-control]
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 30s
-    deploy:
-      resources:
-        limits:
-          cpus: "0.5"
-          memory: 256m
-          pids: 256
-    labels:
-      platform.plane: management
-    depends_on:
-      waf-db:
-        condition: service_healthy
-
-# File secrets: owner creates them (one value per file, no trailing newline for tokens).
-# Compose (non-Swarm) bind-mounts the file as-is: keep infra/secrets/ mode 0700 on the host and make
-# each file readable by the container's uid (see infra/README.md).
+# File secrets (contract section 2): the owner creates them (infra/README.md "Secrets"), one value per
+# file, no trailing newline. Compose (non-Swarm) bind-mounts the file as-is: keep infra/secrets/ mode
+# 0700 root-owned on the host and make each file readable by every container uid that reads it.
 secrets:
   tunnel_token:
     file: ./secrets/tunnel_token
@@ -604,24 +683,41 @@ secrets:
     file: ./secrets/hub_db_password
   hub_redis_password:
     file: ./secrets/hub_redis_password
+  # waf-db: superuser (panels-migrate only) + one LOGIN role per service (contract 3)
   waf_db_password:
     file: ./secrets/waf_db_password
-  waf_redis_password:
-    file: ./secrets/waf_redis_password
-  waf_config_signing_key:
-    file: ./secrets/waf_config_signing_key   # Ed25519 private key (PEM); panel only
-  waf_panel_secret_key:
-    file: ./secrets/waf_panel_secret_key
+  waf_panel_db_password:
+    file: ./secrets/waf_panel_db_password
+  waf_publisher_db_password:
+    file: ./secrets/waf_publisher_db_password
+  event_sink_db_password:
+    file: ./secrets/event_sink_db_password
   infra_admin_db_password:
     file: ./secrets/infra_admin_db_password
+  # waf-redis: one ACL user per client (contract 4)
+  waf_redis_gateway_password:
+    file: ./secrets/waf_redis_gateway_password
+  waf_redis_publisher_password:
+    file: ./secrets/waf_redis_publisher_password
+  waf_redis_panel_password:
+    file: ./secrets/waf_redis_panel_password
+  waf_redis_sink_password:
+    file: ./secrets/waf_redis_sink_password
+  # Ed25519 private key (PKCS#8 PEM) for config snapshots; waf-publisher only (D4)
+  waf_config_signing_key:
+    file: ./secrets/waf_config_signing_key
+  # Panel session keys and Fernet keys (TOTP seeds at rest), one per panel
+  waf_panel_secret_key:
+    file: ./secrets/waf_panel_secret_key
+  waf_panel_fernet_key:
+    file: ./secrets/waf_panel_fernet_key
   infra_admin_secret_key:
     file: ./secrets/infra_admin_secret_key
-  cf_api_token:
-    file: ./secrets/cf_api_token
-  grafana_admin_password:
-    file: ./secrets/grafana_admin_password
-  grafana_db_password:
-    file: ./secrets/grafana_db_password
+  infra_admin_fernet_key:
+    file: ./secrets/infra_admin_fernet_key
+  # Bearer token infra-admin -> infra-status (contract 6)
+  infra_status_token:
+    file: ./secrets/infra_status_token
 
 # Fixed subnets (INFRA_V2 2.2). Bridge names are fixed so the host firewall can match interfaces.
 networks:
@@ -631,7 +727,7 @@ networks:
       com.docker.network.bridge.name: br-edge
     ipam:
       config:
-        - subnet: 172.30.0.0/24
+        - subnet: 172.30.0.0/24          # exactly two members, both with fixed addresses (.10, .20)
   app-hub-public:
     internal: true                       # waf-gateway <-> shop only
     driver_opts:
@@ -661,8 +757,8 @@ networks:
       config:
         - subnet: 172.30.12.0/24
   waf-control:
-    internal: true
-    driver_opts:
+    internal: true                       # waf-redis, waf-db, event-sink, waf-publisher, panels-migrate,
+    driver_opts:                         # waf-panel, infra-admin
       com.docker.network.bridge.name: br-waf-ctl
     ipam:
       config:
@@ -675,7 +771,7 @@ networks:
       config:
         - subnet: 172.30.8.0/24
   mgmt:
-    internal: true
+    internal: true                       # mgmt-gateway, waf-panel, infra-admin
     driver_opts:
       com.docker.network.bridge.name: br-mgmt
     ipam:
@@ -695,13 +791,7 @@ networks:
     ipam:
       config:
         - subnet: 172.30.5.0/24
-  egress-cf:
-    internal: false                      # cf-exporter -> Cloudflare API (host firewall may narrow)
-    driver_opts:
-      com.docker.network.bridge.name: br-egress-cf
-    ipam:
-      config:
-        - subnet: 172.30.6.0/24
+  # 172.30.6.0/24 was egress-cf (removed, D6); keep it unused rather than reassigning it.
   # Not in INFRA_V2 2.2: a port cannot be published from internal-only networks (see mgmt-gateway).
   mgmt-ingress:
     internal: false
@@ -723,6 +813,7 @@ volumes:
   # New: the current redis runs as root and its AOF files are root-owned; this stack runs redis as
   # uid 999, so it starts on a fresh volume (queued RQ jobs are not carried over - drain first).
   redis_data:
-  waf_redis_data:
-  waf_db_data:
-  grafana_data:
+  waf_redis_data:                        # rebuildable; not backed up
+  waf_db_data:                           # BACK UP: panel config, users, audit, events
+  # grafana_data removed with grafana (D7). An existing platform_grafana_data volume from a test run
+  # is NOT deleted by this change; removing it is an owner step.

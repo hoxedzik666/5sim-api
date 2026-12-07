@@ -1,0 +1,5 @@
+# PROPOSED — example for /etc/platform/wg-peers.map (root 0600). One line per WireGuard peer:
+# "<peer PUBLIC key> <name>", name = [A-Za-z0-9._-]{1,64} (same names as the client certificates
+# from infra/pki, so infra-admin can match device, handshake and certificate). Public keys only.
+# <PEER_LAPTOP_PUBLIC_KEY> owner-laptop
+# <PEER_PHONE_PUBLIC_KEY>  owner-phone

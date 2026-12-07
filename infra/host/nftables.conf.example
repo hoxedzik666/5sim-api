@@ -25,13 +25,16 @@
 #      "ip": "127.0.0.1": a port published without an address binds to loopback, not 0.0.0.0.
 #  - sysctl: net.ipv4.conf.all.rp_filter=1 and net.ipv4.conf.default.rp_filter=1 (strict reverse-path
 #    filtering: packets claiming a 10.66.0.x or 172.30.x source on the public interface are dropped).
-#  - sshd: ListenAddress 10.66.0.1, keys only.
+#  - sshd: ListenAddress 10.66.0.1, keys only (sshd needs wg0 up first: After=wg-quick@wg0).
+#  - Cloud/provider firewall (outside this host): inbound UDP 51820 only, same as here
+#    (infra/CLOUDFLARE.md: the origin has no inbound TCP at all).
 #  - Docker bridge names are fixed in infra/compose.yml (br-edge, br-mgmt-in, ...) so they can be
 #    matched here. Public interface name: replace "eth0" if different.
 
 define WG_IF      = "wg0"
 define WG_ADDR    = 10.66.0.1
 define CLOUDFLARED = 172.30.0.10
+define PUB_IF     = "eth0"
 
 table inet platform
 delete table inet platform
@@ -65,6 +68,12 @@ table inet platform {
         # Before Docker's filter chains (priority filter = 0).
         type filter hook forward priority -10; policy accept;
 
+        # Origin bypass: nothing on the public interface may open a forwarded connection. There is no
+        # published port on it (cloudflared dials out; mgmt-gateway is published on 10.66.0.1 and
+        # reached through wg0), so this only removes direct routing to container addresses
+        # (172.30.x.y) by an L2 neighbour - which Docker before 28.0 accepted for unpublished ports.
+        ct direction original iifname $PUB_IF ct state new drop
+
         # M1: new connections to the management address only from wg0. `ct direction original`
         # keeps the replies of allowed connections (which have the same original daddr but leave
         # through the Docker bridge) from being dropped by this rule.
@@ -81,8 +90,9 @@ table inet platform {
         # open connections out of the network.
         ct direction original iifname "br-edge" oifname != "br-edge" ip saddr != $CLOUDFLARED drop
 
-        # Optional (owner): narrow egress-cf (cf-exporter) to Cloudflare's API and egress-hub to the
-        # webhook/Telegram/5SIM destinations. Needs maintained address sets; not done here.
+        # Optional (owner): narrow egress-hub to the webhook/Telegram/5SIM destinations. Needs
+        # maintained address sets; not done here. (egress-cf no longer exists: D6, no Cloudflare API.)
+        # Every other platform network is `internal: true`: Docker gives it no route out at all.
     }
 
     # No output restrictions: the host itself may reach the internet (updates, Docker pulls).

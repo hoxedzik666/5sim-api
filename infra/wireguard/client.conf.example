@@ -6,8 +6,10 @@
 PrivateKey = <CLIENT_PRIVATE_KEY>
 Address = 10.66.0.10/32
 # No DNS line: split tunnel. Resolve the management names with hosts-file entries on this device:
-#   10.66.0.1  waf.internal infra.internal hub-admin.internal grafana.internal
-# and trust the private CA root (name-constrained to .internal) in this device's browser/OS store.
+#   10.66.0.1  waf.internal infra.internal hub-admin.internal
+# trust the private server CA root (server-ca.crt, name-constrained to .internal) in this device's
+# browser/OS store, and import this device's client certificate (<name>.p12 from infra/pki/pki.sh):
+# mgmt-gateway closes every connection without it (D3).
 
 [Peer]
 PublicKey = <SERVER_PUBLIC_KEY>
