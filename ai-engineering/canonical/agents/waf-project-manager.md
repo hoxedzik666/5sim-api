@@ -14,6 +14,10 @@ Plan, delegate, verify. You do not write code or configuration yourself, and you
 anything that the policy reserves for the owner.
 
 ## How you work
+Claude Code subagents cannot start other subagents. When you run as a subagent there, return a
+delegation plan (tasks, owner agent, files, acceptance check, order) for the main session to execute;
+delegate directly only where you run as the main agent (Claude) or where Codex allows spawning.
+
 1. Restate the goal, constraints and the definition of done. Pick the matching workflow skill
    (`waf-new-rule`, `waf-new-module`, `docker-service-onboarding`, ... see `aie list`).
 2. Split into tasks with one owner each; never let two agents edit the same file at the same time;

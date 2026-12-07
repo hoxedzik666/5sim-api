@@ -101,3 +101,44 @@ def test_invalid_canonical_source_is_rejected(sandbox):
     bad.write_text(bad.read_text(encoding="utf-8").replace("skills: [", "skills: [no-such-skill, "), encoding="utf-8")
     errors = load_system(canonical).errors
     assert any("no-such-skill" in e for e in errors)
+
+
+def test_adopt_does_not_override_hand_edits_but_force_does(sandbox):
+    _, root, manifest, _, run = sandbox
+    run()
+    target = root / ".codex/agents/waf-architect.toml"
+    target.write_text(target.read_text(encoding="utf-8") + "# local edit\n", encoding="utf-8")
+    assert ".codex/agents/waf-architect.toml" in run(adopt=True).refused
+    assert target.read_text(encoding="utf-8").endswith("# local edit\n")
+    forced = run(force=True)
+    assert ".codex/agents/waf-architect.toml" in forced.written
+    assert not target.read_text(encoding="utf-8").endswith("# local edit\n")
+    assert not run(check=True).drift
+
+
+def test_stale_hand_edited_file_is_kept_unless_forced(sandbox):
+    canonical, root, _, _, run = sandbox
+    run()
+    stale = root / ".claude/skills/load-testing/SKILL.md"
+    stale.write_text(stale.read_text(encoding="utf-8") + "local note\n", encoding="utf-8")
+    group = canonical / "skills/g-qa.yaml"
+    text = group.read_text(encoding="utf-8")
+    group.write_text(text[:text.index("  - name: load-testing")] + text[text.index("  - name: latency-analysis"):],
+                     encoding="utf-8")
+    for ref in [*canonical.glob("skills/*.yaml"), *canonical.glob("workflows/*.yaml"), *canonical.glob("agents/*.md")]:
+        ref.write_text(ref.read_text(encoding="utf-8").replace("[load-testing, ", "[").replace(", load-testing", ""),
+                       encoding="utf-8")
+    assert not load_system(canonical).errors
+    res = run()
+    assert ".claude/skills/load-testing/SKILL.md" in res.refused and stale.exists()
+    assert ".agents/skills/load-testing/SKILL.md" in res.removed
+    assert ".claude/skills/load-testing/SKILL.md" in run(force=True).removed and not stale.exists()
+
+
+@pytest.mark.parametrize("value", ["yes", "no", "on", "null", "~", "1.0", "0x10", "2026-01-01", "a: b", "#x",
+                                   "- item", "[x]", "{x}", "*ref", "&a", "!tag", "@x", "`x`", "%x", "plain text",
+                                   "trailing ", "multi\nline", "quote's \"both\"", ""])
+def test_yaml_scalar_round_trips(value):
+    import yaml
+    from aie.adapters import yaml_scalar
+    assert yaml.safe_load(f"k: {yaml_scalar(value)}\n")["k"] == value

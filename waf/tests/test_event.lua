@@ -13,4 +13,11 @@ function T.no_query_or_headers(t)
   t.ok(s:find('"skipped":[]', 1, true), "empty array encoded as []")
   t.eq(e.schema, 1)
 end
+function T.delivery_link_token_is_masked(t)
+  local d = { mode = "monitor", action = "allow", recommended = "allow", score = 0, score_total = 5,
+              ruleset_version = "v", matches = {}, skipped = {} }
+  local e = event.build({ uri = "/d/AbC123secretTok/claim?x=1" }, d, { array_mt = json.array_mt })
+  t.eq(e.path, "/d/[REDACTED]/claim")
+  t.eq(event.build({ uri = "/download/x" }, d, {}).path, "/download/x")
+end
 return T

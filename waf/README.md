@@ -52,3 +52,17 @@ count toward challenge or block in any mode. Switching away from monitor is an o
 | Docker image and overlay | written and audited statically; not built here (no Docker daemon); base image tag unverified |
 | Regex operator | works only in OpenResty (`ngx.re`); reported as skipped offline |
 | Challenge provider, admin API, control plane, metrics exporter | proposed, not implemented |
+
+## Residual risks (open, for the owner)
+
+- `upstream shop_backend { server shop:5000; }` resolves `shop` once at startup; if the container's
+  address changes, reload the gateway (or add a `resolver 127.0.0.11` with a variable upstream).
+- `realip.conf` trusts all of `172.16.0.0/12` and `10.0.0.0/8`; pin it to the gateway's actual Docker
+  subnet so another container on a wide range cannot spoof `X-Forwarded-For`.
+- The Compose network is still flat and the shop port is still published directly; until the shop is
+  reachable only through the WAF, the WAF can be bypassed (see `docker-infrastructure.md`).
+- Inspection limits: 100 query args, 60 headers, 200 values per target, 8 KB per value
+  (`waf-architecture.md` section 6).
+- `aie` resolves external binaries (`docker`, `luajit`, `openresty`) through `PATH`; run it from a
+  trusted shell environment.
+

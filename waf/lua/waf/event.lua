@@ -1,6 +1,6 @@
 -- WAF event, schema 1 (documented in ai-engineering/canonical/standards/waf-event-schema.md and
 -- validated by `aie waf events`). Events never carry header values, cookies, query strings or bodies:
--- only rule ids, scores and the request line's path.
+-- only rule ids, scores and the request line's path (with /d/<token> masked).
 local M = {}
 
 M.SCHEMA = 1
@@ -9,6 +9,8 @@ M.PREFIX = "waf_event "
 local function path_only(uri)
   uri = tostring(uri or "/")
   local p = uri:match("^[^?#]*") or "/"
+  -- Delivery Hub one-time links: the token is a credential (the app's access log masks it too).
+  p = p:gsub("^/d/[^/]+", "/d/[REDACTED]")
   if #p > 512 then p = p:sub(1, 512) end
   return p
 end

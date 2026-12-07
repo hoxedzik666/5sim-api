@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any
 
 AIE_ROOT = Path(__file__).resolve().parent.parent  # ai-engineering/
-REPO_ROOT = Path(os.environ.get("AIE_REPO_ROOT", AIE_ROOT.parent)).resolve()
+# Fixed on purpose (no environment override): the repository boundary and the Lua scripts aie runs
+# (waf/tools, waf/tests) must not be redirectable by whoever invokes the tool.
+REPO_ROOT = AIE_ROOT.parent.resolve()
 
 MAX_INPUT_BYTES = 20 * 1024 * 1024  # refuse to load larger files into memory
 SEVERITIES = ("critical", "high", "medium", "low", "info")
@@ -87,6 +89,9 @@ def resolve_input(path: str | os.PathLike[str], *, must_exist: bool = True, allo
     if not p.is_absolute():
         p = Path.cwd() / p
     p = p.resolve()
+    if is_sensitive_path(p):
+        raise AieError(f"refusing to read {p.name!r} (sensitive): secrets and data files (.env, sessions/, backups/, dumps) are "
+                       "never read by aie, even with --allow-outside")
     if not allow_outside and REPO_ROOT not in (p, *p.parents):
         raise AieError(f"path {p} is outside the repository; pass --allow-outside for authorized data")
     if must_exist and not p.exists():
@@ -94,7 +99,25 @@ def resolve_input(path: str | os.PathLike[str], *, must_exist: bool = True, allo
     return p
 
 
+SENSITIVE_NAME = re.compile(r"^(\.env(\..+)?|.*\.session(-journal)?|appdb_dump_.*\.sql)$")
+SENSITIVE_DIRS = {"sessions", "backups"}
+ALLOWED_ENV_TEMPLATES = {".env.example", ".env.sample", ".env.template"}
+
+
+def is_sensitive_path(p: Path) -> bool:
+    """Project rule (AGENTS.md): .env, sessions/, backups/ and database dumps are never opened."""
+    if p.name not in ALLOWED_ENV_TEMPLATES and SENSITIVE_NAME.match(p.name):
+        return True
+    try:
+        rel_parts = p.relative_to(REPO_ROOT).parts
+    except ValueError:
+        rel_parts = p.parts
+    return any(part in SENSITIVE_DIRS for part in rel_parts[:-1])
+
+
 def read_text(path: Path) -> str:
+    if is_sensitive_path(path.resolve()):
+        raise AieError(f"refusing to read {path.name!r} (sensitive): secrets and data files are never read by aie")
     if not path.is_file():
         raise AieError(f"not a file: {path}")
     if path.stat().st_size > MAX_INPUT_BYTES:
@@ -141,11 +164,24 @@ def run(argv: Sequence[str], *, timeout: float = 60, cwd: Path | None = None) ->
         raise AieError(f"{argv[0]} timed out after {timeout}s") from exc
 
 
+_NOT_A_SECRET = r"(?!(?:\d+(?:\.\d+)?|true|false|null|\[REDACTED\])(?:[\s,}\]]|$))"
 SECRET_PATTERNS = [
-    (re.compile(r"(?i)\b(authorization|cookie|set-cookie|x-api-key|proxy-authorization)\s*[:=]\s*\S.*"), r"\1: [REDACTED]"),
-    (re.compile(r"(?i)\b(password|passwd|secret|token|api_key|apikey|access_key)\s*[=:]\s*[^\s&\"',;]+"), r"\1=[REDACTED]"),
+    # Header lines: everything after the header name.
+    (re.compile(r"(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token)\s*:\s*\S.*"),
+     r"\1: [REDACTED]"),
+    # key=value / key: value / "key": "value" where the key contains a secret-ish word (SECRET_KEY,
+    # TELEGRAM_BOT_TOKEN, POSTGRES_PASSWORD, access_token, api-key, FERNET_KEY, session_string ...).
+    (re.compile(r"(?i)(?<![\w.-])(?!server[_-]tokens\b)([\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|fernet"
+                r"|session|credential)[\w.-]*)([\"']?\s*[:=]\s*[\"']?)" + _NOT_A_SECRET + r"[^\s&\"',;]+"),
+     r"\1\2[REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b"), "[REDACTED_JWT]"),
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----.*?-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----", re.S),
+     "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"(?i)\bbearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]+"), "Bearer [REDACTED]"),
+    (re.compile(r"\bbot\d{5,}:[A-Za-z0-9_-]{20,}"), "bot[REDACTED]"),            # Telegram bot API URLs
+    (re.compile(r"(://[^:/@\s]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),          # user:password@host DSNs
+    # Delivery Hub one-time links: /d/<token> (the app's gunicorn logger masks them too).
+    (re.compile(r"(/d/)(?!\[REDACTED\])[^/?#\s\"'<>]+"), r"\1[REDACTED]"),
 ]
 
 
@@ -156,5 +192,15 @@ def redact(text: str) -> str:
     return text
 
 
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def escape_control(text: str) -> str:
+    """Show terminal control characters from logs or events as \\xNN so they cannot rewrite the terminal."""
+    return _CONTROL.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
+
+
 def emit(text: str) -> None:
+    """Every line aie prints goes through redact() and escape_control(): tools echo file content."""
+    text = escape_control(redact(text))
     sys.stdout.write(text if text.endswith("\n") else text + "\n")

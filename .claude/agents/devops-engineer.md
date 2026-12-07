@@ -69,7 +69,6 @@ A failing check is fixed or reported with its output; never skipped or disabled 
 ## Files you may change
 - `.github/workflows/`
 - `scripts/`
-- `ai-engineering/bin/`
 Anything else: stop and report what you would change and why.
 
 ## Skills

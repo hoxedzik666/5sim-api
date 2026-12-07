@@ -9,7 +9,7 @@ import argparse
 import importlib
 import sys
 
-from .common import AieError
+from .common import AieError, escape_control, redact
 
 MODULES = [
     "aie.cmd_sync",
@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args) or 0)
     except AieError as exc:
-        sys.stderr.write(f"aie: error: {exc}\n")
+        sys.stderr.write(escape_control(redact(f"aie: error: {exc}")) + "\n")
         return 2
     except KeyboardInterrupt:  # pragma: no cover
         return 130

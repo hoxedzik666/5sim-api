@@ -3,7 +3,7 @@ local T = {}
 local function base()
   return { schema = 1, version = "t1", thresholds = { challenge = 10, block = 20 },
     rules = { { id = "WAF-0001", version = 1, stage = "validated", category = "sqli", description = "test rule here",
-      targets = { "args" }, operator = "contains", value = "x", score = 10 } } }
+      targets = { "args" }, operator = "contains", value = "xyz", score = 10 } } }
 end
 function T.valid(t) t.eq(#rules.validate(base()), 0) end
 function T.compile_defaults_transforms(t)
@@ -31,4 +31,26 @@ function T.disabled_dropped(t)
   local rs = base(); rs.rules[1].stage = "disabled"; t.eq(#assert(rules.compile(rs)).rules, 0)
 end
 function T.not_a_table(t) t.eq(#rules.validate("x"), 1) end
+function T.rejects_values_that_match_everything_or_crash(t)
+  for _, bad in ipairs({ { "" }, { "a" }, { { x = 1 } }, { 42 } }) do
+    local rs = base(); rs.rules[1].operator = "contains_any"; rs.rules[1].value = nil; rs.rules[1].values = bad
+    t.ok(#rules.validate(rs) > 0, "values must be strings of at least 2 characters")
+  end
+  local rs = base(); rs.rules[1].value = ""; t.ok(#rules.validate(rs) > 0)
+end
+function T.rejects_incomplete_behavior_and_caps(t)
+  local rs = base(); rs.behavior = { window = 60, score = 10 }; t.ok(#rules.validate(rs) > 0, "flagged missing")
+  rs = base(); rs.category_caps = { sqli = 0 }; t.ok(#rules.validate(rs) > 0)
+  rs = base(); rs.category_caps = { nope = 5 }; t.ok(#rules.validate(rs) > 0)
+  rs = base(); rs.behavior = { window = 60, flagged = 5, score = 10 }; rs.category_caps = { scanner = 10 }
+  t.eq(#rules.validate(rs), 0)
+end
+function T.rejects_backtracking_and_malformed_patterns(t)
+  t.ok(rules.pattern_problem("(.-)(.-)(.-)x"), "three lazy wildcards")
+  t.ok(rules.pattern_problem("a.*b.+c"), "two wildcards")
+  t.ok(rules.pattern_problem("union%"), "malformed (trailing %)")
+  t.ok(rules.pattern_problem("[a-z"), "unclosed set")
+  t.eq(rules.pattern_problem("%.%./"), nil)
+  t.eq(rules.pattern_problem("^/wp%-admin.*"), nil)
+end
 return T

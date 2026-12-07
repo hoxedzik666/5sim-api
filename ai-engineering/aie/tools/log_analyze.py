@@ -26,8 +26,12 @@ ERROR_SIGNS = [
 ]
 
 
+DELIVERY_TOKEN = re.compile(r"^/d/[^/]+")
+
+
 def _path(p: str) -> str:
-    return p.split("?", 1)[0][:200]
+    """Path without query string; Delivery Hub link tokens (/d/<token>) masked."""
+    return DELIVERY_TOKEN.sub("/d/[REDACTED]", p.split("?", 1)[0])[:200]
 
 
 def analyze(lines, kind: str, slow: float) -> Report:
@@ -46,7 +50,14 @@ def analyze(lines, kind: str, slow: float) -> Report:
             except json.JSONDecodeError:
                 unparsed += 1
                 continue
-            st = int(r.get("status", 0) or 0)
+            if not isinstance(r, dict):
+                unparsed += 1
+                continue
+            try:
+                st = int(r.get("status", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                unparsed += 1
+                continue
             status[st // 100 * 100] += 1
             p = _path(str(r.get("path", r.get("uri", "?"))))
             paths[p] += 1
@@ -55,7 +66,7 @@ def analyze(lines, kind: str, slow: float) -> Report:
             try:
                 if float(r.get("rt", 0) or 0) >= slow:
                     slow_n += 1
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 pass
             continue
         m = COMBINED.match(line)

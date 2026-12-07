@@ -21,6 +21,8 @@ Setup: `pip install -r ai-engineering/requirements.txt`; Lua tools need `luajit`
 ```bash
 python3 ai-engineering/bin/aie list                 # agents, skills, workflows, variants; validation errors
 python3 ai-engineering/bin/aie sync                 # render canonical -> .claude/, .codex/, .agents/
+#   --adopt  take over an unowned file that has a generated name (after you have compared it)
+#   --force  overwrite or remove a managed file that was edited by hand (the edit is lost)
 python3 ai-engineering/bin/aie check                # fails on invalid source or drift (CI)
 python3 ai-engineering/bin/aie test all             # WAF Lua suite + evaluations
 python3 ai-engineering/bin/aie config audit         # compose, Dockerfiles, nginx, ruleset, Lua
@@ -72,5 +74,7 @@ verify, report`.
 Where the two tools must say different things, use `{{policy:<id>}}` in the canonical text and define
 the texts in `canonical/policies/adapter-variants.yaml` with a `status`. `telegram-account-scope` is
 `pending-owner-decision` (ADR-011 vs the old Codex wording); `aie check` prints it until resolved.
-Never hand-edit a generated file: `aie check` reports it as drift and `aie sync` refuses to overwrite
-hand-edited files that are not in the manifest.
+Never hand-edit a generated file: `aie check` reports it as drift, and `aie sync` refuses both to
+overwrite a hand-written file it does not own (`--adopt` takes it over) and to overwrite or remove a
+managed file whose content no longer matches the manifest (`--force`). `--adopt` never implies
+`--force`.

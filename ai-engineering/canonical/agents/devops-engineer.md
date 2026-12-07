@@ -4,7 +4,7 @@ description: "Automation, CI/CD, scripts, deployment, backups, updates and rollb
 domain: waf-infra
 access: write
 tools: [Read, Grep, Glob, Bash, Edit, Write]
-scope: [.github/workflows/, scripts/, ai-engineering/bin/]
+scope: [.github/workflows/, scripts/]
 skills: [ci-cd, docker-deployment, infrastructure-as-code, backup-recovery, operational-readiness, dependency-audit]
 color: yellow
 codex:

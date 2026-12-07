@@ -35,3 +35,6 @@ htmlcov/
 node_modules/
 test-results/
 playwright-report/
+
+# ai-engineering evaluation scratch dirs
+ai-engineering/evaluations/.eval-*/

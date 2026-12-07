@@ -31,14 +31,23 @@ def validate_name(value: str, what: str = "name") -> str:
     return value
 
 
-def docker(*args: str, timeout: float = 30) -> str:
-    head = tuple(a for a in args[:2] if not a.startswith("-"))
-    if head[:1] not in ALLOWED and head[:2] not in ALLOWED:
+def is_allowed(args: tuple[str, ...] | list[str]) -> bool:
+    """The subcommand must come first (no global flags before it) and match ALLOWED exactly."""
+    args = tuple(args)
+    return bool(args) and not args[0].startswith("-") and (args[:1] in ALLOWED or args[:2] in ALLOWED)
+
+
+def docker_proc(*args: str, timeout: float = 30):
+    if not is_allowed(args):
         raise AieError(f"docker {' '.join(args[:2])} is not an allowed read-only command")
     proc = run(["docker", *args], timeout=timeout)
     if proc.returncode != 0:
         raise AieError(f"docker {' '.join(args[:2])} failed: {redact(proc.stderr.strip())[:500]}")
-    return proc.stdout
+    return proc
+
+
+def docker(*args: str, timeout: float = 30) -> str:
+    return docker_proc(*args, timeout=timeout).stdout
 
 
 def _json_lines(text: str) -> list[dict[str, Any]]:
@@ -91,9 +100,7 @@ def cmd_logs(a: argparse.Namespace) -> int:
             raise AieError("--since must look like 15m, 2h, 1d or 2026-12-07T10:00")
         args += ["--since", a.since]
     args.append(name)
-    proc = run(["docker", *args], timeout=30)
-    if proc.returncode != 0:
-        raise AieError(f"docker logs failed: {redact(proc.stderr.strip())[:500]}")
+    proc = docker_proc(*args, timeout=30)
     # docker logs writes the container's stderr to our stderr; agents need both streams.
     emit(redact(proc.stdout + proc.stderr))
     return 0

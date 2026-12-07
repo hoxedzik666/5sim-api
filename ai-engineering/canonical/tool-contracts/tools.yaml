@@ -8,11 +8,11 @@ version: 1
 tools:
   - command: aie sync
     purpose: Render canonical agents, skills and workflows into .claude/, .codex/ and .agents/.
-    inputs: [--adopt]
+    inputs: [--adopt, --force]
     side_effects: writes-repo-file
     writes: [.claude/agents, .claude/skills, .codex/agents, .agents/skills, ai-engineering/adapters/manifest.json]
     network: none
-    safety: Overwrites or removes only files listed in the manifest; refuses hand-written files unless --adopt.
+    safety: Overwrites or removes only files listed in the manifest with an unchanged hash; refuses unowned files unless --adopt and hand-edited managed files unless --force.
   - command: aie check
     purpose: Fail when the canonical source is invalid or the adapters drift from it.
     inputs: []
@@ -199,4 +199,4 @@ tools:
     inputs: [url, --requests (<=5000), --concurrency (<=64), --timeout, --format]
     side_effects: none
     network: loopback-or-private
-    safety: Refuses public and link-local targets; no redirects.
+    safety: Targets must be IP literals (or localhost) in loopback or private ranges; host names, public, link-local and cloud-metadata addresses are refused; no redirects, no proxy.

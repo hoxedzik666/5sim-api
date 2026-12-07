@@ -28,7 +28,8 @@ function M.match(rule, value)
     return ok and found ~= nil, false
   elseif op == "regex" then
     if not M.regex_available() then return false, true end
-    local from = ngx.re.find(value, rule.value, "jo") -- luacheck: ignore ngx
+    local from, _, err = ngx.re.find(value, rule.value, "jo") -- luacheck: ignore ngx
+    if err then ngx.log(ngx.ERR, "waf: regex error in ", tostring(rule.id), ": ", err) end -- luacheck: ignore ngx
     return from ~= nil, false
   end
   error("unknown operator: " .. tostring(op))

@@ -14,6 +14,8 @@ def register(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("sync", help="render canonical agents and skills into .claude, .codex and .agents")
     p.add_argument("--adopt", action="store_true",
                    help="take over existing files not yet in the manifest (first migration only; review the diff)")
+    p.add_argument("--force", action="store_true",
+                   help="also overwrite or remove generated files that were edited by hand (their edits are lost)")
     p.set_defaults(func=cmd_sync)
     p = sub.add_parser("check", help="fail when adapters drift from the canonical source or it is invalid")
     p.set_defaults(func=cmd_check)
@@ -28,14 +30,14 @@ def _summary(res) -> str:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
-    res = sync(adopt=args.adopt)
+    res = sync(adopt=args.adopt, force=args.force)
     for rel in res.written:
         emit(f"write   {rel}")
     for rel in res.removed:
         emit(f"remove  {rel}")
     for rel in res.refused:
-        emit(f"REFUSED {rel}: hand-written or hand-edited since the last sync; move the change into the canonical source, "
-             "rename the canonical item, or rerun with --adopt after reviewing the file")
+        emit(f"REFUSED {rel}: hand-written (not generated: rename the canonical item or use --adopt) or hand-edited "
+             "since the last sync (move the edit into the canonical source, then use --force)")
     emit(_summary(res))
     return 1 if res.refused else 0
 

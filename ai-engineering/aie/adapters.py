@@ -3,8 +3,9 @@
 Claude Code: ``.claude/agents/<name>.md`` (YAML frontmatter) and ``.claude/skills/<name>/SKILL.md``.
 Codex:       ``.codex/agents/<name>.toml`` and ``.agents/skills/<name>/SKILL.md``.
 
-``sync`` writes the files and records them in ``ai-engineering/adapters/manifest.json``; only files in
-that manifest are ever overwritten or removed, so hand-made or third-party skills stay untouched.
+``sync`` writes the files and records them in ``ai-engineering/adapters/manifest.json``. Without flags it
+only overwrites or removes files the manifest owns and that were not edited by hand since the last sync;
+``--adopt`` takes over unowned files, ``--force`` overrides hand edits. Hand-made skills stay untouched.
 """
 
 from __future__ import annotations
@@ -29,9 +30,16 @@ _PLAIN_UNSAFE = re.compile(r"(: |\s#|^[\s\-?:,\[\]{}#&*!|>'\"%@`]|\s$)")
 
 
 def yaml_scalar(value: str) -> str:
-    """Plain YAML scalar when safe, otherwise a double-quoted (JSON-compatible) one."""
-    if value and not _PLAIN_UNSAFE.search(value) and value.lower() not in {"true", "false", "null", "yes", "no", "~"}:
-        return value
+    """Plain YAML scalar only when it provably reads back as the same string; otherwise double-quoted
+    (JSON is valid YAML). Guards against `on`, dates, trailing `:` and newlines breaking frontmatter."""
+    import yaml
+
+    if value and "\n" not in value and not _PLAIN_UNSAFE.search(value):
+        try:
+            if yaml.safe_load(f"k: {value}") == {"k": value}:
+                return value
+        except yaml.YAMLError:
+            pass
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -78,7 +86,8 @@ def render_codex_agent(agent: Agent, system: System) -> str:
     if "'''" in body:
         raise AieError(f"agent {agent.name}: rendered instructions contain ''' and cannot be a TOML literal")
     lines = [f"# {GENERATED_NOTE}", f"name = {toml_string(agent.name)}", f"description = {toml_string(agent.description)}"]
-    sandbox = agent.sandbox_mode or ("read-only" if agent.access == "read-only" else None)
+    # read-only reviewers and the orchestrator (plans and delegates, never edits) get a read-only sandbox
+    sandbox = agent.sandbox_mode or ("read-only" if agent.access in ("read-only", "orchestrator") else None)
     if sandbox:
         lines.append(f"sandbox_mode = {toml_string(sandbox)}")
     if agent.reasoning_effort:
@@ -171,13 +180,14 @@ class SyncResult:
     refused: list[str] = field(default_factory=list)
 
 
-def sync(*, check: bool = False, adopt: bool = False, root: Path | None = None, manifest: Path | None = None,
-         system: System | None = None) -> SyncResult:
+def sync(*, check: bool = False, adopt: bool = False, force: bool = False, root: Path | None = None,
+         manifest: Path | None = None, system: System | None = None) -> SyncResult:
     """Render and write (or with ``check`` only compare) every adapter file.
 
     Safety rules: a file the manifest does not own is never overwritten; a managed file whose content
     no longer matches the hash recorded at the last sync (hand-edited since) is neither overwritten nor
-    removed. Both are reported as ``refused``; ``adopt`` takes them over deliberately.
+    removed. Both are reported as ``refused``. ``adopt`` takes over files the manifest does not own yet
+    (writes only, first migration); ``force`` also overwrites or removes hand-edited managed files.
     """
     root = root or REPO_ROOT
     manifest = manifest or MANIFEST
@@ -188,13 +198,14 @@ def sync(*, check: bool = False, adopt: bool = False, root: Path | None = None, 
     owned: dict[str, str] = {}
     for rel, content in sorted(files.items()):
         path = root / rel
-        current = path.read_text(encoding="utf-8") if path.exists() else None
+        current = path.read_bytes().decode("utf-8", "replace") if path.exists() else None
         if current == content:
             res.unchanged.append(rel)
             owned[rel] = _sha(content)
             continue
-        hand_edited = current is not None and (rel not in old or _sha(current) != old[rel])
-        if hand_edited and not adopt:
+        unowned = current is not None and rel not in old
+        edited = current is not None and rel in old and _sha(current) != old[rel]
+        if (unowned and not adopt) or (edited and not force):
             res.refused.append(rel)
             if rel in old:
                 owned[rel] = old[rel]
@@ -210,7 +221,7 @@ def sync(*, check: bool = False, adopt: bool = False, root: Path | None = None, 
         path = root / rel
         if not path.exists():
             continue
-        if _sha(path.read_text(encoding="utf-8")) != old[rel] and not adopt:
+        if _sha(path.read_bytes().decode("utf-8", "replace")) != old[rel] and not force:
             res.refused.append(rel)
             owned[rel] = old[rel]
             continue

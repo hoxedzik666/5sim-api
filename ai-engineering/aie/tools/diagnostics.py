@@ -47,7 +47,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def probe(url: str, timeout: float = 3.0) -> tuple[int | None, str]:
     check_local_url(url)
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)  # loopback, never via a proxy
     try:
         with opener.open(url, timeout=timeout) as resp:  # noqa: S310 - scheme and host checked above
             return resp.status, resp.read(200).decode("utf-8", "replace").strip()

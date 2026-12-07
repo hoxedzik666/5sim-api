@@ -41,7 +41,8 @@ def _ports(service: dict[str, Any]) -> list[tuple[str, str]]:
             out.append((str(p.get("host_ip") or ""), f"{p.get('host_ip', '')}:{p.get('published')}:{p.get('target')}"))
             continue
         raw = str(p)
-        parts = raw.split(":")
+        # "${WAF_PORT:-8080}:8080": the variable's own ":-" must not count as a host-ip separator.
+        parts = re.sub(r"\$\{[^}]*\}", "VAR", raw).split(":")
         if len(parts) == 1 or len(parts) == 2:  # "8080" = random host port on all interfaces
             out.append(("", raw))
         else:
