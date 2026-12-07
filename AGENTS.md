@@ -17,9 +17,16 @@ Plan: `5sim-api-plan-rozwoju-i-audyt.md`.
   `POSTGRES_HOST=localhost FLASK_APP=wsgi .venv/bin/flask users reset-mfa --email <e-mail>`.
 
 ## Agents
-- Subagent roles live in `.claude/agents/` (Claude) and `.codex/agents/` (Codex), same nine roles.
-  Prompts: `CLAUDE.md` (Claude), `CODEX_MASTER_PROMPT.md` (Codex).
-- Skills: `.claude/skills/` (Claude) and `.agents/skills/` (Codex).
+- Agents, skills and workflows are generated from one canonical source: `ai-engineering/canonical/`
+  (`python3 ai-engineering/bin/aie sync`; `aie check` fails on drift). Never hand-edit a generated file
+  in `.claude/agents/`, `.codex/agents/`, `.claude/skills/` or `.agents/skills/` (they carry a
+  "Generated" marker); the 8 design skills are hand-managed. Guide: `ai-engineering/README.md`.
+- Two domains: the 9 Delivery Hub roles (app) and 18 WAF/infrastructure roles (`waf/`, Docker, proxy,
+  monitoring) with `waf-project-manager` as orchestrator. Prompts: `CLAUDE.md` (Claude),
+  `CODEX_MASTER_PROMPT.md` (Codex).
+- WAF/infra work follows `ai-engineering/canonical/policies/agent-security-policy.md` and uses the
+  `aie` tools (read-only Docker access, validated input, redacted output). WAF rules start
+  `experimental` in monitor mode; promotion and mode changes are owner decisions.
 
 ## Rules
 - Do not read `.env` (keys). `sessions/`, `backups/` and `appdb_dump_*.sql` hold data: never open them

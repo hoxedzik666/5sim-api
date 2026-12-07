@@ -8,6 +8,7 @@ Pracujesz w istniejącym repozytorium 5sim-api. Jesteś właścicielem backendu 
 Przed działaniem:
 - Przeczytaj `AGENTS.md`, `CODEX_MASTER_PROMPT.md` i `.docs/instructions.md`.
 - Przejrzyj pakiet `app/` (`__init__.py`, `config.py`, `models.py`, `services/`, `modules/`, `jobs/`), `migrations/`, Dockerfile, `gunicorn.conf.py`, `docker-compose.yml`, definicję tabel, skrypty uruchomieniowe oraz istniejące `.codex/agents/`.
+- `.codex/agents/*.toml` i `.agents/skills/` są generowane z `ai-engineering/canonical/` (`python3 ai-engineering/bin/aie sync`, kontrola `aie check`); zmieniaj źródło kanoniczne, nie pliki wygenerowane. Praca nad WAF (`waf/`) i infrastrukturą Docker: agenci domeny `waf-infra`, polityka `ai-engineering/canonical/policies/agent-security-policy.md`, narzędzia `aie`.
 - Kod jest źródłem prawdy, jeśli dokumentacja się z nim nie zgadza. Zapisz rozbieżności zamiast po cichu je „naprawiać”.
 - Nie czytaj `.env`, `sessions/`, `appdb_dump_*.sql` ani danych środowiska wirtualnego. Nie wypisuj sekretów, identyfikatorów prywatnych, StringSession, kodów ani haseł.
 - Nie wykonuj rzeczywistych zakupów, logowań, zewnętrznych transakcji ani operacji na kontach w testach.

@@ -1,0 +1,202 @@
+# Tool contracts: the promise each `aie` command makes to agents. The evaluation suite checks that
+# every CLI command has a contract (and vice versa), that `side_effects: none` commands never write,
+# and that skills reference only commands listed here.
+#
+# side_effects: none | writes-repo-file (named in `writes`) | runs-local-processes
+# network:      none | loopback | loopback-or-private
+version: 1
+tools:
+  - command: aie sync
+    purpose: Render canonical agents, skills and workflows into .claude/, .codex/ and .agents/.
+    inputs: [--adopt]
+    side_effects: writes-repo-file
+    writes: [.claude/agents, .claude/skills, .codex/agents, .agents/skills, ai-engineering/adapters/manifest.json]
+    network: none
+    safety: Overwrites or removes only files listed in the manifest; refuses hand-written files unless --adopt.
+  - command: aie check
+    purpose: Fail when the canonical source is invalid or the adapters drift from it.
+    inputs: []
+    side_effects: none
+    network: none
+    safety: Read-only.
+  - command: aie list
+    purpose: List canonical agents, skills, workflows and adapter variants.
+    inputs: [--format]
+    side_effects: none
+    network: none
+    safety: Read-only.
+  - command: aie docker status
+    purpose: Container states, health hints and published ports.
+    inputs: [--project, --format, --fail-on]
+    requires: [docker]
+    side_effects: none
+    network: none
+    safety: Fixed argv `docker ps`; project name validated.
+  - command: aie docker health
+    purpose: Healthcheck status, last probe output (redacted) and restart counts.
+    inputs: [--project, --format, --fail-on]
+    requires: [docker]
+    side_effects: none
+    network: none
+    safety: Fixed argv `docker ps` and `docker inspect --format`; names validated.
+  - command: aie docker networks
+    purpose: Networks, drivers, subnets and member containers.
+    inputs: [--format, --fail-on]
+    requires: [docker]
+    side_effects: none
+    network: none
+    safety: Fixed argv `docker network ls|inspect`.
+  - command: aie docker volumes
+    purpose: Volumes and the containers mounting them; flags a mounted Docker socket.
+    inputs: [--format, --fail-on]
+    requires: [docker]
+    side_effects: none
+    network: none
+    safety: Read-only; never removes volumes.
+  - command: aie docker images
+    purpose: Local images, tags, sizes; flags latest and dangling images.
+    inputs: [--format, --fail-on]
+    requires: [docker]
+    side_effects: none
+    network: none
+    safety: Read-only; never prunes.
+  - command: aie docker report
+    purpose: status + health + networks + volumes + images.
+    inputs: [--project, --format, --fail-on]
+    requires: [docker]
+    side_effects: none
+    network: none
+    safety: Read-only.
+  - command: aie docker logs
+    purpose: Last lines of one container's logs with credentials redacted.
+    inputs: [container, --tail (1..2000), --since]
+    requires: [docker]
+    side_effects: none
+    network: none
+    safety: Container name and --since validated; output capped and redacted.
+  - command: aie compose audit
+    purpose: Static audit of Compose files (socket mounts, privileged, exposure, pinning, limits, secrets).
+    inputs: [files..., --validate, --format, --fail-on]
+    side_effects: none
+    network: none
+    safety: Parses YAML only; --validate runs `docker compose config --quiet` (no containers started).
+  - command: aie dockerfile audit
+    purpose: Static audit of Dockerfiles (root user, pinning, secrets, pipe-to-shell, apt hygiene, healthcheck).
+    inputs: [files..., --format, --fail-on]
+    side_effects: none
+    network: none
+    safety: Text analysis only; never builds.
+  - command: aie nginx lint
+    purpose: Parse nginx/OpenResty config with includes; TLS, real IP trust, Lua files, shared dicts, timeouts.
+    inputs: [file, --map, --engine-test, --format, --fail-on]
+    side_effects: none
+    network: none
+    safety: --engine-test runs `openresty -t` only when installed.
+  - command: aie lua check
+    purpose: Lua syntax, global reads/writes from bytecode, runtime code loading and shell calls.
+    inputs: [paths..., --globals, --format, --fail-on]
+    requires: [luac5.1 or luajit]
+    side_effects: none
+    network: none
+    safety: Compiles to /dev/null; never executes the checked code.
+  - command: aie waf rules-validate
+    purpose: Validate a ruleset with the engine's own validator plus false-positive-risk lint.
+    inputs: [rules, --format, --fail-on]
+    requires: [luajit or lua5.1]
+    side_effects: runs-local-processes
+    network: none
+    safety: Runs waf/tools/validate.lua with fixed argv.
+  - command: aie waf score-test
+    purpose: Attack fixtures must hit exactly their expected rules; benign fixtures must hit none.
+    inputs: [--rules, --fixtures, --mode, --format, --fail-on]
+    requires: [luajit or lua5.1]
+    side_effects: runs-local-processes
+    network: none
+    safety: Engine runs on synthetic fixtures; no traffic.
+  - command: aie waf fp-report
+    purpose: Which rules fire on legitimate traffic (benign fixtures or authorized samples).
+    inputs: [--rules, --samples, --allow-outside, --format, --fail-on]
+    requires: [luajit or lua5.1]
+    side_effects: runs-local-processes
+    network: none
+    safety: Samples outside the repo need --allow-outside; nothing is written.
+  - command: aie waf analyze
+    purpose: Score one request sample and explain matches, score and action.
+    inputs: [request, --rules, --mode, --allow-outside, --format]
+    requires: [luajit or lua5.1]
+    side_effects: runs-local-processes
+    network: none
+    safety: Sample validated before it reaches the engine.
+  - command: aie waf events
+    purpose: Parse WAF events from error logs or JSON lines; schema check and summary.
+    inputs: [file, --show, --allow-outside, --format, --fail-on]
+    side_effects: none
+    network: none
+    safety: Read-only; output redacted; flags events that carry query strings or extra fields.
+  - command: aie waf format-event
+    purpose: Human-readable rendering of one WAF event.
+    inputs: [--line | --file, --allow-outside]
+    side_effects: none
+    network: none
+    safety: Read-only; redacted.
+  - command: aie waf fixtures list
+    purpose: List the cases of a payload fixture file with expected rules.
+    inputs: [--file, --rules]
+    side_effects: none
+    network: none
+    safety: Read-only.
+  - command: aie waf fixtures validate
+    purpose: Validate a fixture file (schema, names, known rule ids, no credential-like content).
+    inputs: [--file, --rules]
+    side_effects: none
+    network: none
+    safety: Read-only.
+  - command: aie waf fixtures add
+    purpose: Add one case to a fixture file after validating the result.
+    inputs: [--file, --rules, --name, --request, --expect]
+    side_effects: writes-repo-file
+    writes: [waf/fixtures/*.json]
+    network: none
+    safety: Rejects malformed cases, unknown rule ids and credential-like content; atomic write, one case per line.
+  - command: aie logs analyze
+    purpose: Summarize nginx access (JSON/combined) or error logs; Lua errors, upstream failures, 5xx.
+    inputs: [file, --kind, --slow, --allow-outside, --format, --fail-on]
+    side_effects: none
+    network: none
+    safety: Query strings stripped, output redacted.
+  - command: aie diag deps
+    purpose: Which binaries and Python modules are available and which tools they affect.
+    inputs: [--format, --fail-on]
+    side_effects: none
+    network: none
+    safety: Runs `docker info --format` only.
+  - command: aie diag services
+    purpose: HTTP health of local services.
+    inputs: [--url, --format, --fail-on]
+    side_effects: none
+    network: loopback
+    safety: Loopback URLs only; redirects not followed.
+  - command: aie diag report
+    purpose: Markdown report combining deps, services and the configuration audit.
+    inputs: [--url]
+    side_effects: none
+    network: loopback
+    safety: As diag services and config audit.
+  - command: aie config audit
+    purpose: Compose, Dockerfile, nginx, WAF ruleset and Lua checks across the repository in one run.
+    inputs: [--format, --fail-on]
+    side_effects: runs-local-processes
+    network: none
+    safety: Static analysis; the Lua validator runs on repository files only.
+  - command: aie test
+    purpose: Run the WAF Lua unit tests and/or the agent-system evaluations.
+    inputs: [lua|evals|all, -k]
+    side_effects: runs-local-processes
+    network: none
+    safety: Tests use fixtures and temporary directories only.
+  - command: aie bench
+    purpose: Bounded latency benchmark (p50/p90/p99, req/s) of a local endpoint.
+    inputs: [url, --requests (<=5000), --concurrency (<=64), --timeout, --format]
+    side_effects: none
+    network: loopback-or-private
+    safety: Refuses public and link-local targets; no redirects.

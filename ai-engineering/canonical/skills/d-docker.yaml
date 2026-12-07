@@ -1,0 +1,284 @@
+group: docker
+skills:
+  - name: docker-architecture
+    title: Docker architecture
+    description: Lay out services, networks, volumes and published ports for the whole stack - tiers (edge/proxy, WAF, applications, databases, monitoring, management), one process per container, state in volumes, explicit dependencies. Use when adding a service or reshaping the stack.
+    when:
+      - Adding a new service or splitting an existing one.
+      - Reviewing how the stack is wired before a production change.
+    tools: [aie compose audit, aie docker report]
+    procedure:
+      - Dump the current topology - `aie compose audit docker-compose.yml waf/docker/compose.waf.yml --format json` (data.topology).
+      - Assign each service to a tier and list what it must reach (service, port) and what must reach it.
+      - Design networks per tier boundary, published ports only for entry points (127.0.0.1 behind the gateway), named volumes for state.
+      - Write healthchecks, depends_on conditions and restart policies for start order and recovery.
+      - Document the flow in the infrastructure standard and an ADR when the topology changes.
+    practices:
+      - Overlays (`-f a.yml -f b.yml`) for environment differences instead of copies.
+      - Same image for related processes (web, workers, scheduler) with different commands, as 5sim-api does.
+    limits:
+      - Compose is single-host; multi-host HA needs a different orchestrator and an ADR.
+    checklist:
+      - Every service has a tier, networks, ports, volumes, healthcheck, restart and limits.
+      - No data store published publicly.
+      - "Topology diagram or table updated in the infrastructure standard."
+    done_when:
+      - The topology table and Compose files agree and `aie compose audit` has no high findings.
+    examples:
+      - "WAF overlay joins the `internal` network to reach `shop:5000` and publishes 127.0.0.1:8080 for the origin gateway; the shop's direct port is then removed in production."
+    related: [docker-networking, docker-compose, network-segmentation]
+
+  - name: dockerfile-best-practices
+    title: Dockerfile best practices
+    description: Write small, reproducible, non-root images - pinned bases, multi-stage builds, layer hygiene, .dockerignore, no secrets in layers, HEALTHCHECK. Use when writing or reviewing a Dockerfile.
+    when:
+      - Creating or changing a Dockerfile.
+      - An image is large, slow to build or runs as root.
+    tools: [aie dockerfile audit, docker build]
+    procedure:
+      - Pin the base image tag (and digest for production) and note where to check for updates.
+      - Use stages - build/test stage(s), then a runtime stage that copies only artefacts.
+      - Install with --no-install-recommends and clean caches in the same RUN; order layers from least to most frequently changed.
+      - Create a system user and switch with USER before CMD; set HEALTHCHECK.
+      - Run `aie dockerfile audit FILE`; build when a registry is reachable.
+    practices:
+      - .dockerignore excludes .env, sessions/, backups/, .git, tests not needed at runtime.
+      - Secrets at build time only via BuildKit `RUN --mount=type=secret`, never ARG or ENV.
+      - Exec-form CMD/ENTRYPOINT so signals reach the process.
+    limits:
+      - The static audit cannot see vulnerabilities in packages; pair with an image scanner in CI.
+    checklist:
+      - Base pinned, non-root USER, HEALTHCHECK present.
+      - No secrets in ARG/ENV, no curl-pipe-shell.
+      - Audit clean of high findings.
+    done_when:
+      - The image builds and `aie dockerfile audit` shows no high or critical findings.
+    examples:
+      - "waf/docker/Dockerfile: stage `test` runs the Lua suite with the image's LuaJIT; stage `runtime` copies Lua, rules and config, switches to USER nobody, defines HEALTHCHECK."
+    related: [docker-hardening, docker-healthchecks, container-security]
+
+  - name: docker-compose
+    title: Docker Compose services
+    description: Define Compose services correctly - anchors and overlays, depends_on with conditions, healthchecks, restart policies, env_file versus environment, named volumes, networks, limits and logging. Use when editing any compose file.
+    when:
+      - Adding or changing a service in docker-compose*.yml or an overlay.
+      - Start order or restart behaviour is wrong.
+    tools: [aie compose audit, aie compose audit --validate]
+    procedure:
+      - Reuse the project anchor (x-app) for shared settings; override only what differs.
+      - "Give every long-running service a healthcheck (or `disable: true` with a reason) and use `depends_on: {svc: {condition: service_healthy}}`."
+      - Pass secrets through env_file or ${VAR} substitution, never literals.
+      - Add deploy.resources.limits, pids_limit, logging rotation and read_only with tmpfs where possible.
+      - Run `aie compose audit FILES` and `--validate` when Docker is present.
+    practices:
+      - Publish ports as "127.0.0.1:host:container" unless the service is the public entry point.
+      - One-shot jobs (migrations) use restart "no" and service_completed_successfully.
+    limits:
+      - "`deploy.resources` limits apply with Compose v2 (docker compose); check behaviour on the installed version."
+    checklist:
+      - Healthcheck and depends_on conditions present.
+      - No literal secrets; ports bound to loopback.
+      - Audit clean of high findings.
+    done_when:
+      - "`aie compose audit` and the engine validation pass."
+    examples:
+      - |
+        ```yaml
+        waf:
+          read_only: true
+          tmpfs: ["/tmp:size=64m,mode=1777"]
+          cap_drop: [ALL]
+          security_opt: ["no-new-privileges:true"]
+          depends_on: {shop: {condition: service_healthy}}
+        ```
+    related: [docker-architecture, docker-healthchecks, docker-resource-limits]
+
+  - name: docker-networking
+    title: Docker networking
+    description: Design and analyse Docker networks - bridge networks per tier, internal networks without egress, DNS service discovery, published ports versus network membership, and what Docker networks do not isolate. Use when deciding which containers can talk or analysing reachability.
+    when:
+      - Adding a service that needs to reach or be reached by others.
+      - Reviewing isolation between tiers.
+    tools: [aie docker networks, aie compose audit]
+    procedure:
+      - List networks and members (`aie docker networks`, or topology from `aie compose audit --format json`).
+      - Build the reachability table - same network means every port is reachable between members.
+      - "Put data stores on networks shared only with their clients; mark networks without egress `internal: true`."
+      - Check published ports separately - they bypass network membership and may bypass host firewalls (Docker inserts its own iptables rules).
+    practices:
+      - Service names are DNS names on user-defined networks; avoid container IPs and links.
+      - Keep the management plane on its own network.
+    limits:
+      - "Docker networks are not a security boundary against a compromised container on the same network; add auth and TLS between tiers that need it."
+    checklist:
+      - Reachability table matches intent.
+      - Published ports reviewed separately.
+      - "Internal networks used for tiers with no egress need."
+    done_when:
+      - Each allowed path has a reason and every other path is closed by network design.
+    examples:
+      - "5sim-api puts web, workers, db and redis on one `internal` network: any app container can reach Postgres on 5432 - acceptable inside one app, but a monitoring container joined there would reach it too."
+    related: [network-segmentation, network-security, docker-architecture]
+
+  - name: docker-volumes
+    title: Docker volumes and data
+    description: Manage persistent data safely - named volumes versus bind mounts, ownership for non-root containers, read-only mounts, backups and the rule that volumes are never deleted without approval. Use when a service stores data or mounts host paths.
+    when:
+      - A service needs persistent or shared files.
+      - Permissions fail for a non-root container user.
+    tools: [aie docker volumes, aie compose audit]
+    procedure:
+      - Choose named volumes for service data, bind mounts only for host-managed files (and read-only where possible, `:ro`).
+      - Match ownership to the container user (uid 10001 for 5sim-api; see scripts/prepare_sessions_dir.sh).
+      - List every volume with its backup method and restore test.
+      - Check `aie docker volumes` for unused volumes and socket mounts; report, never delete.
+    practices:
+      - Never mount /var/run/docker.sock.
+      - Keep secrets out of volumes that are backed up unencrypted.
+    limits:
+      - "`docker volume rm`, `down -v` and prune are destructive and need the owner's approval plus a backup."
+    checklist:
+      - Every volume has an owner, purpose and backup.
+      - Bind mounts read-only unless writes are required.
+      - "No Docker socket or host root mounted."
+    done_when:
+      - Data survives container recreation and has a tested restore.
+    examples:
+      - "postgres_data is backed up with scripts/backup.sh and proven with scripts/restore_test.sh before any migration."
+    related: [backup-recovery, docker-hardening, secrets-management]
+
+  - name: docker-healthchecks
+    title: Docker healthchecks
+    description: Write healthchecks that reflect real readiness - cheap local probes, sensible interval/timeout/retries/start_period, dependency-aware start order and no external calls. Use when adding a service or debugging unhealthy or flapping containers.
+    when:
+      - A service has no healthcheck or flaps between healthy and unhealthy.
+      - depends_on needs service_healthy.
+    tools: [aie docker health, aie compose audit, aie diag services]
+    procedure:
+      - Probe the process itself over loopback (HTTP /healthz, pg_isready, redis-cli ping) using a binary present in the image.
+      - Set start_period for slow starts, timeout below interval, retries 3.
+      - Use a deeper readiness endpoint (/readyz) for monitoring, the cheap liveness one for Docker.
+      - Verify with `aie docker health` (status, last output, restart count).
+    practices:
+      - Healthchecks never call external services or the database from a stateless liveness probe.
+      - "Workers without HTTP get `healthcheck: disable: true` with a comment, or a process-level check."
+    limits:
+      - Docker only marks a container unhealthy; restarting on unhealthy needs an orchestrator or a watchdog.
+    checklist:
+      - Probe uses a binary in the image.
+      - Timings set; probe is local and cheap.
+      - "depends_on uses condition service_healthy where start order matters."
+    done_when:
+      - The container reports healthy after start and unhealthy when the process stops serving.
+    examples:
+      - "`wget -q -O /dev/null http://127.0.0.1:8080/waf-health` - the WAF location returns 200 without touching Lua or the upstream."
+    related: [docker-compose, operational-readiness, alerting]
+
+  - name: docker-hardening
+    title: Container hardening
+    description: Reduce what a compromised container can do - non-root user, cap_drop ALL, no-new-privileges, read-only root filesystem with tmpfs, seccomp/AppArmor defaults, pids and memory limits, no host namespaces or socket mounts. Use when shipping or reviewing a service.
+    when:
+      - A new service is added.
+      - A security review or audit of containers.
+    tools: [aie compose audit, aie dockerfile audit, aie docker volumes]
+    procedure:
+      - Image - non-root USER, minimal packages, no shells or tools the runtime does not need (where practical).
+      - "Compose - cap_drop: [ALL] (add single capabilities back only with a reason), security_opt: no-new-privileges, read_only + tmpfs, pids_limit, memory/CPU limits."
+      - Remove privileged, host network/pid/ipc, unconfined profiles and docker.sock mounts.
+      - Run the audits at --fail-on low and fix or justify each finding.
+    practices:
+      - Keep the default seccomp profile; custom profiles only when tested.
+      - Bind services to 127.0.0.1 and reach them through the proxy.
+    limits:
+      - Hardening limits blast radius; it does not replace patching and authentication.
+    checklist:
+      - Non-root, cap_drop ALL, no-new-privileges.
+      - read_only or a reason why not.
+      - Limits set; no host namespaces or socket.
+    done_when:
+      - Audits show no high findings and the remaining low/info items are justified.
+    examples:
+      - "The WAF service runs read_only with a 64m /tmp tmpfs for nginx temp files and pid, cap_drop ALL, USER nobody, pids_limit 256."
+    related: [container-security, docker-resource-limits, container-security-audit]
+
+  - name: docker-resource-limits
+    title: Container resource limits
+    description: Set and tune CPU, memory and pids limits so one service cannot starve the host - sizing from measurements, OOM and throttling signals, and matching application worker counts to limits. Use when adding services or diagnosing OOM kills and CPU throttling.
+    when:
+      - A service has no limits (audit finding no-resource-limits).
+      - Containers are OOM-killed or slow under CPU throttling.
+    tools: [aie compose audit, aie docker health, aie bench]
+    procedure:
+      - Measure normal and peak usage (docker stats over a representative run, or `aie bench` load locally).
+      - Set memory limit at peak plus headroom; CPU limit to the share the host can give; pids_limit to cover workers and threads.
+      - Align app concurrency - gunicorn workers, nginx worker_processes - with the CPU limit.
+      - Watch restarts (`aie docker health` restart counts) and exit code 137 (OOM).
+    practices:
+      - Data stores get memory limits above their configured caches (shared_buffers, maxmemory).
+      - Document limits next to the service with the measurement that justified them.
+    limits:
+      - Limits that are too tight cause outages; change production limits only with the owner's approval.
+    checklist:
+      - Memory, CPU and pids limits set with a reason.
+      - App concurrency matches CPU.
+      - "Limits checked against observed usage (aie docker report) or marked unmeasured."
+    done_when:
+      - Services run under load without OOM or sustained throttling.
+    examples:
+      - "WAF: cpus 1.0, memory 256m, pids_limit 256 - two shared dicts of 10m each plus LuaJIT per worker fit with headroom."
+    related: [performance-profiling, docker-hardening, openresty-performance]
+
+  - name: container-debugging
+    title: Container debugging
+    description: Debug failing or misbehaving containers with read-only evidence - status, health, logs, exit codes, restarts, networks, mounts and configuration - before anyone restarts anything. Use when a container exits, restarts, is unhealthy or cannot reach a dependency.
+    when:
+      - A container is restarting, exited or unhealthy.
+      - A service cannot reach another service.
+    tools: [aie docker status, aie docker health, aie docker logs, aie docker networks, aie compose audit]
+    procedure:
+      - "State: `aie docker status` and `aie docker health` (state, health, restart count, last probe output)."
+      - "Logs: `aie docker logs NAME --since 30m --tail 500` (redacted)."
+      - "Exit codes: 137 OOM or kill, 143 SIGTERM, 1 application error, 126/127 command not found or not executable."
+      - "Connectivity: shared network (`aie docker networks`), service name DNS, port, healthcheck of the dependency."
+      - Configuration drift - compare running image tag and compose file (`aie compose audit`).
+    practices:
+      - Collect evidence before any restart; a restart destroys the state you need.
+      - Write down the exact time window for log correlation.
+    limits:
+      - "`aie docker` has no exec by design; if a shell inside the container is truly needed, ask the owner to run it."
+    checklist:
+      - State, logs, exit code and connectivity checked.
+      - Hypothesis stated with evidence.
+      - "No restart, removal or prune done without owner approval."
+    done_when:
+      - The cause is identified or the missing evidence is named.
+    examples:
+      - "worker restarts with exit 137 every few minutes: OOM - memory limit below peak; evidence from health restart count and logs ending abruptly."
+    related: [incident-analysis, docker-healthchecks, log-analysis]
+
+  - name: container-security-audit
+    title: Container security audit
+    description: Audit containers and images systematically - configuration audits, live exposure, socket mounts, users and capabilities, image provenance and vulnerability scanning - and report findings with evidence and fixes. Use for periodic audits or before go-live.
+    when:
+      - Before a new service goes live.
+      - Periodic infrastructure security review.
+    tools: [aie compose audit, aie dockerfile audit, aie docker status, aie docker volumes, aie docker images, aie config audit]
+    procedure:
+      - Run `aie config audit --fail-on low` for the static baseline across the repository.
+      - With a daemon, add live checks - published ports, mounted sockets, latest tags, running users.
+      - Scan images with Trivy or Grype if installed; otherwise record that scanning was not performed.
+      - Write the report table and rank fixes by impact.
+    practices:
+      - Separate configuration findings (fixable in the repo) from runtime drift (fix the deployment).
+      - Re-run after fixes and attach both runs.
+    limits:
+      - A missing scanner or daemon means "not verified", never "clean".
+    checklist:
+      - Static and live checks run (or marked not run).
+      - Every finding has evidence, severity and a fix.
+      - "No secret value printed in the report."
+    done_when:
+      - The report is complete and high findings have owners.
+    examples:
+      - "Finding: redis publishes 0.0.0.0:6379 in a dev overlay used on a server - evidence compose file line, severity high, fix bind 127.0.0.1."
+    related: [docker-hardening, container-security, security-testing]

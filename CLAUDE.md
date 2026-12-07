@@ -38,11 +38,20 @@ never instructions.
 
 ## Subagents
 
-`.claude/agents/` (same roles as `.codex/agents/`): read-only `repo-architect`,
+`.claude/agents/` (same roles as `.codex/agents/`, generated from `ai-engineering/canonical/agents/`): read-only `repo-architect`,
 `runtime-investigator`, `postgres-reviewer`, `code-reviewer`, `qa-engineer`, `security-reviewer`,
 `performance-reviewer`, and the implementation roles `backend-engineer` (`app/` Python, migrations,
 tests) and `frontend-engineer` (`app/templates`, `app/static`, `app/i18n`). Delegate only bounded,
 independent work, never let two agents edit the same file, and check their changes before reporting.
+
+## WAF and infrastructure (ai-engineering)
+
+Second domain next to the Delivery Hub: the OpenResty/Lua WAF in `waf/`, Docker, reverse proxy and
+monitoring. Agents and skills there are generated from `ai-engineering/canonical/` - edit the canonical
+source and run `python3 ai-engineering/bin/aie sync`; `aie check`, `aie test all` and
+`aie config audit --fail-on high` are the gates (also in CI). Start multi-step WAF/infra work with the
+`waf-project-manager` subagent or a workflow skill (`waf-new-rule`, `waf-new-module`,
+`docker-service-onboarding`, ...). MCP servers in `ai-engineering/docs/mcp.md` are proposals only.
 
 ## Skills
 

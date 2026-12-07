@@ -2,6 +2,7 @@
 name: safe-schema-change
 description: Procedure for any PostgreSQL change in the Delivery Hub - model changes, Alembic migrations (Flask-Migrate), indexes, constraints, data fixes, backup, restore check and rollback. Use before changing app/models.py, writing a migration or touching the database.
 ---
+<!-- Generated from ai-engineering/canonical by `aie sync`; edit the canonical source, not this file. -->
 # Safe schema change
 
 The schema is owned by Alembic (Flask-Migrate): `app/models.py` plus `migrations/versions/`

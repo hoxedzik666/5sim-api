@@ -1,0 +1,218 @@
+group: qa
+skills:
+  - name: lua-unit-testing
+    title: Lua unit tests for the WAF engine
+    description: Write and run deterministic unit tests for WAF Lua modules with waf/tests/run.lua - one suite per module, fakes for ngx-backed stores, edge cases for hostile input, green under LuaJIT and Lua 5.1. Use for every change to waf/lua or waf/tools.
+    when:
+      - A WAF module or tool script changes.
+      - A bug needs a reproducer before the fix.
+    tools: [aie test lua, luajit waf/tests/run.lua, lua5.1 waf/tests/run.lua]
+    procedure:
+      - Open waf/tests/test_<module>.lua and the module; list the behaviours the change touches.
+      - "Add `function T.<behaviour>(t)` cases using t.eq, t.ok, t.raises, t.contains; include nil, wrong type, empty and oversized input."
+      - Run `aie test lua` (it runs every suite under the available interpreters) and see the new test fail before the fix.
+      - Fix, re-run, and keep the suite list in run.lua current.
+    practices:
+      - One assertion focus per test; the name says what broke when it fails.
+      - No clock, randomness or network in unit tests; inject them.
+    limits:
+      - ngx.re-based (regex) rules cannot run here; they are reported as skipped and need an OpenResty integration test.
+    checklist:
+      - Failing test seen before the fix.
+      - Edge cases for hostile input covered.
+      - Green under both interpreters.
+    done_when:
+      - "`aie test lua` passes and reports the new tests."
+    examples:
+      - "test_normalize.urldecode_multi_stops_after_limit - a value encoded ten times decodes at most normalize's limit and does not loop."
+    related: [lua-testing, waf-regression-testing, integration-testing]
+
+  - name: integration-testing
+    title: Integration tests for the gateway stack
+    description: Test the WAF inside OpenResty with the real config against a local upstream - phases, real IP, mode switches, events in the error log and proxying - using the Docker image test stage or a local stack. Use when a change spans nginx config and Lua or needs ngx APIs.
+    when:
+      - Config, adapter or phase behaviour changed.
+      - A regex rule or shared dict behaviour must be proven.
+    tools: [aie nginx lint --engine-test, aie diag services, aie waf events, aie logs analyze]
+    procedure:
+      - Start the local stack (app plus the WAF overlay) only where Docker is available; never against production.
+      - "Send a fixed request set: benign pages, one attack fixture per category, a health check, a spoofed X-Forwarded-For."
+      - Check status codes per mode (monitor 200 with event, enforce 403 for validated rules only), events with `aie waf events`, and the upstream log for the real client IP.
+      - Record the commands and outputs; tear down only what you started.
+    practices:
+      - Keep the request set in the repository so the test is repeatable.
+      - Run in monitor mode first, then enforce in the test environment.
+    limits:
+      - Requires Docker or a local OpenResty; when neither is available say the integration test was not run.
+    checklist:
+      - Stack is local.
+      - Every mode exercised.
+      - Events and upstream logs checked, not only status codes.
+    done_when:
+      - Results per request and mode are recorded with the commands.
+    examples:
+      - "sqli-union with WAF_MODE=monitor returns 200 and one waf_event (action allow, score 0, score_total 10 - WAF-1001 is experimental); with enforce it still returns 200 until the rule is validated."
+    related: [waf-testing, request-lifecycle, regression-testing]
+
+  - name: waf-testing
+    title: WAF detection testing
+    description: Prove WAF detection quality - attack fixtures hit exactly their expected rules, benign fixtures hit nothing, scores and actions match the mode, false-positive rate is measured - with the offline engine. Use when rules, transforms, scoring or modes change.
+    when:
+      - A rule is added, changed, promoted or disabled.
+      - Scoring thresholds, caps or modes change.
+    tools: [aie waf score-test, aie waf fp-report, aie waf rules-validate, aie waf fixtures add, aie waf fixtures validate]
+    procedure:
+      - Run `aie waf rules-validate waf/rules/core.json --fail-on medium`.
+      - Run `aie waf score-test` - every attack case must match its expect list exactly, every benign case must match nothing.
+      - Run `aie waf fp-report` on benign fixtures and on any authorized sample set; note rules with hits.
+      - Repeat score-test with `--mode enforce` to check actions for validated rules.
+      - Add fixtures for any new behaviour with `aie waf fixtures add` (it validates before writing).
+    practices:
+      - An attack fixture per rule and per evasion (encoding, case, whitespace).
+      - Benign fixtures that look close to attacks (search for "select shoes", apostrophes in names).
+    limits:
+      - Fixtures are synthetic; they show coverage, not real-world precision. Real samples need the owner's authorization.
+    checklist:
+      - Validator clean.
+      - score-test exact for attack and benign sets.
+      - FP report reviewed.
+    done_when:
+      - All three commands pass and new behaviour has fixtures.
+    examples:
+      - "Benign case `q=O'Brien` hit WAF-1001 after a change - the rule's needle list was too broad; narrowed it and added the case permanently."
+    related: [waf-regression-testing, false-positive-analysis, waf-rule-development]
+
+  - name: regression-testing
+    title: Regression testing across the stack
+    description: Keep previously working behaviour working - one command per layer (Lua suite, WAF fixtures, agent evaluations, config audit, app pytest) run before every report, with failures triaged rather than skipped. Use at the end of any change.
+    when:
+      - Before reporting any change as done.
+      - Before merging a branch or promoting a rule.
+    tools: [aie test, aie waf score-test, aie config audit]
+    procedure:
+      - "Pick the layers the change touches: WAF Lua (`aie test lua`), detection (`aie waf score-test`), agent system (`aie test evals`, `aie check`), infra (`aie config audit`), app (pytest per CLAUDE.md)."
+      - Run them and copy the summary lines into the report.
+      - For any failure find the cause; fix the code or, if the test is wrong, fix the test with a reason in the report.
+      - Add a regression test for every bug fixed.
+    practices:
+      - Never skip, disable or loosen a test to get green.
+      - Run the whole layer, not only the new test.
+    limits:
+      - Layers that need unavailable services (Docker, Postgres) are reported as not run, never as passed.
+    checklist:
+      - Layers chosen with a reason.
+      - Outputs recorded.
+      - No test skipped or weakened.
+    done_when:
+      - Every chosen layer is green or its failure is explained and reported.
+    examples:
+      - "Rule change: `aie test lua` 40/40, `aie waf score-test` 32/32, `aie config audit` no new findings; app pytest not affected and not run."
+    related: [waf-regression-testing, lua-unit-testing, integration-testing]
+
+  - name: load-testing
+    title: Bounded load testing
+    description: Run small, bounded load tests against local or owner-authorized lab targets only - fixed request counts, limited concurrency, comparable baselines - and never against external or production systems. Use when capacity or overhead must be estimated.
+    when:
+      - Estimating WAF overhead or the effect of a config change under concurrency.
+      - The owner asks for a capacity estimate in a lab.
+    tools: [aie bench]
+    procedure:
+      - Confirm the target is loopback or a private lab address the owner approved; `aie bench` refuses public and link-local targets.
+      - Warm up, then run `aie bench URL --requests N --concurrency C` for the direct upstream and the WAF route with the same N and C.
+      - Increase concurrency stepwise (1, 4, 16, 64) and stop at errors or saturation.
+      - Report p50/p90/p99, req/s and errors per step with the commands.
+    practices:
+      - Run each measurement at least twice; report the spread.
+      - Keep other load off the machine during the run.
+    limits:
+      - "Hard caps: 5000 requests and 64 concurrency per run. Never point load at Cloudflare, third-party APIs or production."
+    checklist:
+      - Target authorized and local.
+      - Same parameters for baseline and change.
+      - Errors recorded, not only latency.
+    done_when:
+      - The report shows a table per step and states the limits of the environment.
+    examples:
+      - "`aie bench http://127.0.0.1:8080/ --requests 2000 --concurrency 16` vs the same against :5000 shows the gateway adds about 1 ms at p50."
+    related: [latency-analysis, performance-profiling, openresty-performance]
+
+  - name: latency-analysis
+    title: Latency analysis
+    description: Break request latency into gateway, WAF and upstream time using access log fields and bounded benchmarks, find the slow component and quantify regressions. Use when users or monitoring report slowness or a change may add latency.
+    when:
+      - p99 latency rose or timeouts appeared.
+      - A change adds work to the request path.
+    tools: [aie logs analyze, aie bench, aie waf analyze]
+    procedure:
+      - Get the JSON access log for the window and run `aie logs analyze --kind access --slow 1.0`.
+      - Compare $request_time with $upstream_response_time per route to split gateway and upstream cost.
+      - For gateway cost, reproduce locally with `aie bench` with the WAF on and in monitor mode, then with the access phase removed in a test config.
+      - Name the dominant component with numbers and propose one change.
+    practices:
+      - Percentiles, not averages; report the sample size.
+      - Compare the same routes and time windows.
+    limits:
+      - Log timings have millisecond resolution; sub-millisecond WAF cost needs benchmarks.
+    checklist:
+      - Gateway vs upstream split computed.
+      - Slow routes listed with counts.
+      - Reproduction or reason it was not possible.
+    done_when:
+      - The slow component is named with evidence and a measurable next step.
+    examples:
+      - "p99 2.1 s on /d/* with upstream_response_time 2.0 s - the app, not the WAF; handed to the Delivery Hub performance reviewer."
+    related: [performance-profiling, load-testing, log-analysis]
+
+  - name: performance-profiling
+    title: Performance profiling
+    description: Profile where CPU and time go in the WAF path - rule x target x transform counts, per-module timing in the offline engine, LuaJIT trace aborts, nginx worker CPU - and turn the profile into one targeted change. Use when benchmarks show WAF overhead above budget.
+    when:
+      - Benchmarks show the WAF adds more than the latency budget.
+      - A ruleset grew and per-request cost must be understood.
+    tools: [aie waf score-test, aie bench, aie test lua]
+    procedure:
+      - Count work per request from the compiled ruleset (rules, targets, values, transforms) for representative fixtures.
+      - Time `core.evaluate` offline over the fixture set in a loop (LuaJIT, warmed up) and compare per-module by stubbing modules out.
+      - "On OpenResty, check LuaJIT trace aborts with `-jv` style diagnostics in a lab build, and worker CPU under `aie bench` load."
+      - Change the biggest cost centre only and re-measure.
+    practices:
+      - Profile with realistic request sizes; tiny requests hide transform cost.
+      - Keep the measurement harness out of production code.
+    limits:
+      - Production profiling (perf, systemtap) needs owner approval and is out of scope here.
+    checklist:
+      - Work counts written.
+      - Hot spot measured, not guessed.
+      - One change, re-measured.
+    done_when:
+      - Before/after numbers show the change helped, or the profile shows the budget is unrealistic.
+    examples:
+      - "html_entity_decode ran on all headers for one XSS rule; restricting the rule to args and body cut evaluate time by 40% on header-heavy requests."
+    related: [lua-performance, latency-analysis, openresty-performance]
+
+  - name: incident-analysis
+    title: Incident analysis
+    description: Investigate an incident in the gateway or containers with evidence - timeline, signals (logs, events, health, restarts), hypothesis testing, root cause, impact and follow-ups - without destructive actions. Use when something broke or attack traffic needs to be understood.
+    when:
+      - Outage, error spike, restart loop or suspicious traffic.
+      - A post-incident review is requested.
+    tools: [aie docker report, aie docker logs, aie logs analyze, aie waf events, aie diag report]
+    procedure:
+      - Fix the time window and collect evidence read-only - `aie docker report`, `aie docker logs <svc> --since`, `aie logs analyze`, `aie waf events`.
+      - Build a timeline of changes (git log, deploys, rule changes) and signals.
+      - State hypotheses and test each against the evidence; drop the ones the evidence contradicts.
+      - Write root cause, impact (who, how long), what stopped it and follow-ups with owners.
+    practices:
+      - Preserve evidence before anyone restarts or cleans up.
+      - Blameless wording; describe systems and decisions, not people.
+    limits:
+      - No restarts, rollbacks, deletions or blocking of external parties without the owner's approval; no counter-actions against attackers.
+    checklist:
+      - Timeline with sources.
+      - Root cause supported by evidence.
+      - Follow-ups with owners.
+    done_when:
+      - The incident report is written and every claim cites evidence.
+    examples:
+      - "Restart loop: `aie docker health` showed the WAF healthcheck failing after a rule deploy; `aie waf rules-validate` reproduced an invalid transform; fix plus a CI gate on rules-validate."
+    related: [container-debugging, openresty-debugging, log-analysis]

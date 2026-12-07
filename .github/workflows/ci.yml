@@ -41,6 +41,25 @@ jobs:
       - name: Dependency audit
         run: pip-audit -r requirements.txt
 
+  ai-engineering:
+    # Agent system (canonical source vs .claude/.codex/.agents adapters), WAF Lua engine and rules,
+    # static infrastructure audit. No Docker daemon or network targets needed.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Lua
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends luajit lua5.1
+      - run: pip install -r ai-engineering/requirements.txt
+      - name: Adapters in sync with the canonical source
+        run: python3 ai-engineering/bin/aie check
+      - name: WAF Lua tests and agent-system evaluations
+        run: python3 ai-engineering/bin/aie test all
+      - name: Infrastructure audit (fail on high)
+        run: python3 ai-engineering/bin/aie config audit --fail-on high
+
   secrets:
     runs-on: ubuntu-latest
     steps:

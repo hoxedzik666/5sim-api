@@ -1,0 +1,61 @@
+-- Inspectors turn a request table into named targets that rules can match.
+--
+-- Request table (built by waf.ngx_adapter in OpenResty, or read from fixtures in tests):
+--   { method = "GET", uri = "/path", args = { q = "x", ids = { "1", "2" } },
+--     headers = { ["user-agent"] = "..." }, client_ip = "203.0.113.7", host = "example.org",
+--     body = nil }
+--
+-- Targets: method, uri, args (values), args_names, headers (values, except SENSITIVE), user_agent,
+-- header:<name>, body. Values are returned as arrays of strings, bounded by MAX_VALUES.
+local M = {}
+
+M.MAX_VALUES = 200
+-- Inspected for attacks only through explicit header:<name> targets; never logged.
+M.SENSITIVE = { authorization = true, cookie = true, ["proxy-authorization"] = true }
+
+M.TARGETS = { method = true, uri = true, args = true, args_names = true, headers = true,
+              user_agent = true, body = true }
+
+local function push(out, v)
+  if #out >= M.MAX_VALUES then return end
+  if type(v) == "table" then
+    for _, item in ipairs(v) do push(out, item) end
+  elseif v ~= nil and v ~= true then
+    out[#out + 1] = tostring(v)
+  end
+end
+
+local function sorted_keys(t)
+  local keys = {}
+  for k in pairs(t or {}) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  return keys
+end
+
+function M.valid_target(name)
+  return M.TARGETS[name] or (type(name) == "string" and name:match("^header:[%w%-]+$") ~= nil)
+end
+
+-- Returns an array of string values for one target name.
+function M.collect(request, target)
+  local out = {}
+  if target == "method" then push(out, request.method)
+  elseif target == "uri" then push(out, request.uri)
+  elseif target == "args" then
+    for _, k in ipairs(sorted_keys(request.args)) do push(out, request.args[k]) end
+  elseif target == "args_names" then
+    for _, k in ipairs(sorted_keys(request.args)) do push(out, k) end
+  elseif target == "headers" then
+    for _, k in ipairs(sorted_keys(request.headers)) do
+      if not M.SENSITIVE[tostring(k):lower()] then push(out, request.headers[k]) end
+    end
+  elseif target == "user_agent" then push(out, (request.headers or {})["user-agent"])
+  elseif target == "body" then push(out, request.body)
+  else
+    local name = target:match("^header:([%w%-]+)$")
+    if name then push(out, (request.headers or {})[name:lower()]) end
+  end
+  return out
+end
+
+return M

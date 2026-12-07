@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "version": "2026.12.07-1",
+  "thresholds": { "challenge": 10, "block": 20 },
+  "category_caps": { "scanner": 10, "honeypot": 20 },
+  "behavior": { "window": 300, "flagged": 5, "score": 10 },
+  "rules": [
+    {
+      "id": "WAF-1001", "version": 1, "stage": "experimental", "category": "sqli",
+      "description": "SQL injection keywords and tautologies in query arguments",
+      "targets": ["args"], "transforms": ["urldecode_multi", "remove_nulls", "lowercase", "compress_ws"],
+      "operator": "contains_any",
+      "values": ["union select", "union all select", "' or '1'='1", "' or 1=1", "\" or 1=1", " or 1=1--",
+                 "information_schema", "sleep(", "benchmark(", "xp_cmdshell", "; drop table", "waitfor delay"],
+      "score": 10, "tags": ["owasp-a03"]
+    },
+    {
+      "id": "WAF-1002", "version": 1, "stage": "experimental", "category": "sqli",
+      "description": "SQL comment terminator right after a quote (query truncation)",
+      "targets": ["args"], "transforms": ["urldecode_multi", "lowercase", "compress_ws"],
+      "operator": "pattern", "value": "['\"]%s?%-%-",
+      "score": 5, "tags": ["owasp-a03"]
+    },
+    {
+      "id": "WAF-1101", "version": 1, "stage": "experimental", "category": "xss",
+      "description": "Script injection markers in arguments or path",
+      "targets": ["args", "uri"],
+      "transforms": ["urldecode_multi", "html_entity_decode", "remove_nulls", "lowercase"],
+      "operator": "contains_any",
+      "values": ["<script", "javascript:", "onerror=", "onload=", "<svg", "<iframe", "document.cookie", "<img src="],
+      "score": 10, "tags": ["owasp-a03"]
+    },
+    {
+      "id": "WAF-1201", "version": 1, "stage": "experimental", "category": "traversal",
+      "description": "Directory traversal sequences and well-known system files",
+      "targets": ["uri", "args"], "transforms": ["urldecode_multi", "lowercase"],
+      "operator": "contains_any",
+      "values": ["../", "..\\", "/etc/passwd", "/etc/shadow", "c:\\windows\\", "/proc/self/"],
+      "score": 10, "tags": ["owasp-a01"]
+    },
+    {
+      "id": "WAF-1301", "version": 1, "stage": "experimental", "category": "rce",
+      "description": "Shell command injection fragments in arguments",
+      "targets": ["args"], "transforms": ["urldecode_multi", "lowercase", "compress_ws"],
+      "operator": "contains_any",
+      "values": [";cat /", "|cat /", "; cat /", "$(", "`id`", "/bin/sh", "/bin/bash", "| nc ", "wget http", "curl http"],
+      "score": 10, "tags": ["owasp-a03"]
+    },
+    {
+      "id": "WAF-1302", "version": 1, "stage": "experimental", "category": "rce",
+      "description": "JNDI lookup strings (Log4Shell) anywhere in the request line or headers",
+      "targets": ["uri", "args", "headers"], "transforms": ["urldecode_multi", "lowercase"],
+      "operator": "contains", "value": "${jndi:",
+      "score": 20, "tags": ["cve-2021-44228"]
+    },
+    {
+      "id": "WAF-1401", "version": 1, "stage": "experimental", "category": "scanner",
+      "description": "User-Agent of a known vulnerability scanner",
+      "targets": ["user_agent"], "transforms": ["lowercase"],
+      "operator": "contains_any",
+      "values": ["sqlmap", "nikto", "nmap scripting engine", "masscan", "zgrab", "nuclei", "acunetix", "dirbuster", "gobuster", "wpscan"],
+      "score": 5, "tags": ["recon"]
+    },
+    {
+      "id": "WAF-1501", "version": 1, "stage": "experimental", "category": "honeypot",
+      "description": "Decoy paths that no service behind this gateway serves (PHP, CMS, secrets)",
+      "targets": ["uri"], "transforms": ["urldecode_multi", "lowercase", "normalize_path"],
+      "operator": "contains_any",
+      "values": ["/wp-login.php", "/wp-admin", "/xmlrpc.php", "/.env", "/.git/", "/phpmyadmin", "/actuator/", "/server-status"],
+      "score": 20, "tags": ["deception"]
+    },
+    {
+      "id": "WAF-1601", "version": 1, "stage": "experimental", "category": "protocol",
+      "description": "Prototype pollution keys in argument names",
+      "targets": ["args_names"], "transforms": ["urldecode_multi", "lowercase"],
+      "operator": "contains_any", "values": ["__proto__", "constructor[prototype]", "constructor.prototype"],
+      "score": 10, "tags": ["owasp-a08"]
+    },
+    {
+      "id": "WAF-1701", "version": 1, "stage": "experimental", "category": "lfi",
+      "description": "Stream wrappers used for file inclusion",
+      "targets": ["args"], "transforms": ["urldecode_multi", "lowercase"],
+      "operator": "contains_any", "values": ["php://", "file://", "phar://", "expect://", "data://text"],
+      "score": 10, "tags": ["owasp-a03"]
+    }
+  ]
+}

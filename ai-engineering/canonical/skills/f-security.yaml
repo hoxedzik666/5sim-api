@@ -1,0 +1,220 @@
+group: security
+skills:
+  - name: threat-modeling
+    title: Threat modeling
+    description: Model threats for a WAF, gateway or container change - assets, entry points, trust boundaries, STRIDE per data flow, abuse cases and mitigations with owners - before the design is built. Use when a new module, service, route or integration is planned.
+    when:
+      - A new WAF module, service, exposed port or external integration is proposed.
+      - A design review asks what could go wrong.
+    tools: [aie compose audit, aie nginx lint, aie config audit]
+    procedure:
+      - "List assets (stock payloads, tokens, sessions, admin panel, logs) and entry points (public /d/*, panel, gateway, webhooks)."
+      - Draw the data flow with trust boundaries (internet, Cloudflare, gateway, app, data tier, external APIs).
+      - "For each flow crossing a boundary walk STRIDE: spoofing, tampering, repudiation, information disclosure, denial of service, elevation of privilege."
+      - Rate each threat (likelihood x impact), name the existing control with evidence (file and line) or the missing mitigation.
+      - Write the result into the design document with owners and the tests that prove each mitigation.
+    practices:
+      - Prefer concrete abuse cases ("attacker replays a claim token") over generic categories.
+      - Revisit the model when a boundary moves (new port, new integration).
+    limits:
+      - A threat model is a plan, not evidence; mitigations count only when implemented and tested.
+    checklist:
+      - Assets, entry points and boundaries listed.
+      - Every boundary-crossing flow has STRIDE notes.
+      - Each high threat has a mitigation and a test.
+    done_when:
+      - The design doc has a threat table with ratings, controls (with evidence) and open risks.
+    examples:
+      - "Admin API for the WAF: spoofing (no auth) -> require mTLS or loopback only; tampering (rule upload) -> validate with the engine validator and stage experimental; DoS (huge ruleset) -> size limit."
+    related: [owasp-review, security-testing, waf-architecture]
+
+  - name: owasp-review
+    title: OWASP-oriented review
+    description: Review code and configuration against OWASP Top 10 and ASVS-style controls - access control, injection, cryptographic failures, misconfiguration, vulnerable components, logging and SSRF - with evidence per finding. Use for a security review of a change or a component.
+    when:
+      - A change touches request handling, authentication, outbound calls or configuration.
+      - The owner asks for a security review.
+    tools: [aie config audit, aie lua check, aie compose audit, aie dockerfile audit, aie nginx lint]
+    procedure:
+      - Scope the review (files, routes, containers) and read the diff plus the code it calls.
+      - "Walk the categories that apply: broken access control, injection, crypto, insecure design, misconfiguration, vulnerable components, auth failures, integrity, logging, SSRF."
+      - Run the static tools that cover the scope and add their findings with file and line.
+      - For each finding give severity, a concrete exploit scenario, evidence and the smallest fix.
+      - Separate confirmed findings from suspicions you could not verify.
+    practices:
+      - One finding per root cause; do not inflate counts.
+      - Note what was reviewed and found fine, so the next reviewer knows the coverage.
+    limits:
+      - Do not exploit live systems to prove a finding; reproduce locally or describe the scenario.
+    checklist:
+      - Scope written down.
+      - Every finding has severity, scenario, evidence and fix.
+      - Unverified items marked as such.
+    done_when:
+      - The report lists findings by severity and states coverage and gaps.
+    examples:
+      - "SSRF: webhook URL from the panel was fetched without blocking private ranges -> outbound.py must resolve and reject 10.0.0.0/8, 169.254.0.0/16 and loopback before connecting."
+    related: [threat-modeling, lua-security, access-control]
+
+  - name: secrets-management
+    title: Secrets management
+    description: Keep secrets out of images, repositories, logs, events and process listings - env_file or Docker secrets, Fernet at rest in the app, redaction in tools, rotation and leak response. Use when adding a secret, a config value that might be one, or when a leak is suspected.
+    when:
+      - A service needs a new key, token, password or certificate.
+      - A secret may have appeared in a log, commit, image layer or report.
+    tools: [aie compose audit, aie dockerfile audit, aie config audit]
+    procedure:
+      - Classify the value (credential, key material, token, personal data) and decide where it lives (.env via env_file, Docker secret, Fernet-encrypted column).
+      - Reference it by name in Compose (`${VAR}` or `secrets:`); never literal in compose, Dockerfile ARG/ENV or rules.
+      - Confirm code paths never log or return it; tools redact via `aie.common.redact`.
+      - Run `aie compose audit` and `aie dockerfile audit` (literal-secret and secret-in-env findings).
+      - "On suspected leak: stop spreading it (do not paste it anywhere), tell the owner which secret and where, recommend rotation, then remove it from history only with the owner's approval."
+    practices:
+      - "Never read .env, sessions/, backups/ or database dumps to check a secret; check the code path instead."
+      - Rotation must be possible without code changes.
+    limits:
+      - Agents never print, copy or move secret values, even to confirm them.
+    checklist:
+      - Secret referenced, never inlined.
+      - No log, event, error or report path carries it.
+      - Rotation path documented.
+    done_when:
+      - Static audits show no literal secrets and the code path is reviewed.
+    examples:
+      - "`ENV API_TOKEN=abc` in a Dockerfile is visible in `docker history`; move it to runtime env_file and rotate the token."
+    related: [container-security, access-control, docker-hardening]
+
+  - name: container-security
+    title: Container security
+    description: Secure containers end to end - minimal pinned images, non-root user, read-only root filesystem, dropped capabilities, no-new-privileges, no Docker socket, resource limits, network isolation and image scanning. Use when building or reviewing any container.
+    when:
+      - Writing a Dockerfile or adding a service.
+      - Reviewing the security posture of the stack.
+    tools: [aie dockerfile audit, aie compose audit, aie docker volumes, aie docker report]
+    procedure:
+      - Run `aie dockerfile audit` on each Dockerfile and `aie compose audit` on each compose file.
+      - "Fix in order of impact: socket mounts and privileged, host namespaces, root user, capabilities, writable rootfs, missing limits."
+      - On a running stack confirm with `aie docker volumes` (socket) and `aie docker report`.
+      - Pin base images by version (and digest when the update process supports it) and scan them with the scanner the owner approves.
+    practices:
+      - "Baseline: `user: nonroot`, `read_only: true` + tmpfs, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, limits, healthcheck."
+      - Add capabilities back one by one with a reason.
+    limits:
+      - Image scanning tools are not bundled here; report when no scan was run.
+    checklist:
+      - No socket, privileged or host namespace.
+      - Non-root, read-only, caps dropped, no-new-privileges.
+      - Images pinned; scan run or marked not run.
+    done_when:
+      - Both audits pass at --fail-on high and remaining findings have accepted reasons.
+    examples:
+      - "The WAF compose overlay runs `user: nobody`, `read_only: true`, tmpfs for /tmp and /var/run/openresty, `cap_drop: [ALL]` and binds 127.0.0.1:8080."
+    related: [docker-hardening, container-security-audit, secrets-management]
+
+  - name: network-security
+    title: Network security
+    description: Reduce network attack surface for the stack - exposed ports, segmentation, egress control, TLS between hops, admin interfaces off the internet and outbound SSRF protection. Use when reviewing exposure or adding a listener or an outbound integration.
+    when:
+      - Adding a listener, published port or outbound integration.
+      - Reviewing what is reachable from the internet and from each container.
+    tools: [aie compose audit, aie nginx lint, aie docker networks]
+    procedure:
+      - List listeners (published ports, nginx listen directives) and who can reach them.
+      - Close everything that is not the public entry point (bind to 127.0.0.1, remove ports, internal networks).
+      - List outbound destinations per service; block private and metadata ranges for user-supplied URLs (SSRF).
+      - Check TLS between hops that cross untrusted networks.
+    practices:
+      - Admin panels and the WAF admin API stay on loopback or a VPN.
+      - Default-deny egress where the runtime allows it.
+    limits:
+      - Compose cannot express egress allow-lists; recommend host firewall rules and mark them unverified.
+    checklist:
+      - Listener inventory complete.
+      - Only the entry point is public.
+      - Outbound user URLs protected against SSRF.
+    done_when:
+      - The exposure table is written and each open port has a reason.
+    examples:
+      - "Postgres published as `5432:5432` was reachable on the host's public interface; removed the port (the app reaches it over the data network)."
+    related: [network-segmentation, cloudflare-origin-security, tls-configuration]
+
+  - name: access-control
+    title: Access control
+    description: Review and design access control for panels, admin APIs, tools and agents - least privilege, deny by default, role checks on every route, MFA, and agent permission boundaries. Use when adding a route, an admin capability, a role or an agent permission.
+    when:
+      - A new panel route, API endpoint or admin function is added.
+      - An agent or tool needs new permissions.
+    tools: [aie config audit]
+    procedure:
+      - List who can do what (role x action) before writing code.
+      - "Check every route enforces a permission (in the Delivery Hub: `require(\"<permission>\")`); mutations keep CSRF and same-origin."
+      - For agents, keep tools minimal (read-only agents without Edit/Write), destructive commands under ask/deny in .claude/settings.json.
+      - Test the negative case (a role without the permission gets 403) and record audit events for writes.
+    practices:
+      - Deny by default; grant per action, not per page.
+      - Agents never widen their own permissions; changes to settings go through the owner.
+    limits:
+      - Do not test access control against production accounts.
+    checklist:
+      - Role x action table written.
+      - Every route checks a permission.
+      - Negative tests exist.
+    done_when:
+      - Each new capability has a permission, a negative test and an audit event.
+    examples:
+      - "WAF rule upload endpoint: only role `waf_admin`, loopback-only listener, every upload audited with rule ids and version."
+    related: [owasp-review, secrets-management, security-testing]
+
+  - name: dependency-audit
+    title: Dependency audit
+    description: Audit third-party dependencies - Python requirements, Lua modules, base images and GitHub Actions - for pinning, provenance, known vulnerabilities, licence and necessity. Use when adding a dependency or reviewing supply-chain risk.
+    when:
+      - Adding a package, Lua module, base image or CI action.
+      - A periodic supply-chain review.
+    tools: [aie dockerfile audit, aie diag deps]
+    procedure:
+      - "Inventory: requirements*.txt, Dockerfile FROM lines, Lua requires outside waf/lua, `.github/workflows` uses: lines."
+      - Check each is pinned (exact version, image tag or digest, action by commit SHA where possible).
+      - Check advisories with the scanner the owner uses (pip-audit, osv-scanner) when it is available; otherwise list versions for manual check and say so.
+      - Justify every new dependency (what it replaces, why the standard library is not enough).
+    practices:
+      - Fewer dependencies beat newer dependencies; the WAF core uses none.
+      - Keep dev and runtime dependencies separate.
+    limits:
+      - Do not install scanners or packages without the owner's agreement; report what could not be checked.
+    checklist:
+      - Inventory complete.
+      - Everything pinned.
+      - Vulnerability check run or marked not run.
+    done_when:
+      - The report lists dependencies, pins, known issues and justifications.
+    examples:
+      - "`FROM python:3.12-slim` without a patch version changes under you; pin `python:3.12.x-slim` and update deliberately."
+    related: [container-security, owasp-review, ci-cd]
+
+  - name: security-testing
+    title: Security testing on local environments
+    description: Test security controls only on local, authorized environments - WAF detection with fixtures, header and auth negative tests, container posture checks - with no traffic to external systems and no offensive tooling against third parties. Use when verifying a security control works.
+    when:
+      - A security control was added or changed and needs proof.
+      - A regression suite for security behaviour is needed.
+    tools: [aie waf score-test, aie waf analyze, aie test, aie config audit, aie diag services]
+    procedure:
+      - Define the control and the observable proof (status code, event, log line, audit finding).
+      - Write the test against the local stack or offline engine (fixtures, pytest, Lua suite).
+      - Run it and capture the command and result; repeat with the control disabled to see it fail.
+      - Add it to the regression suite.
+    practices:
+      - Payload fixtures are inert strings used for matching; keep them in waf/fixtures with the expected rule ids.
+      - Targets are loopback or the owner's lab; `aie bench` and `aie diag services` refuse public hosts.
+    limits:
+      - Never scan, attack or load-test external systems; never write exploits for third-party software.
+    checklist:
+      - Target is local or authorized in writing.
+      - Test fails without the control.
+      - Test is in the regression suite.
+    done_when:
+      - The control has an automated test that passes with it and fails without it.
+    examples:
+      - "SQLi rule: fixture sqli-union (`id=1 UNION SELECT password FROM users`) must hit WAF-1001 in score-test; disabling the rule makes the fixture fail."
+    related: [waf-testing, threat-modeling, regression-testing]

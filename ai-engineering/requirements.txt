@@ -1,0 +1,4 @@
+# ai-engineering toolkit (aie) and its evaluation suite. Standard library otherwise.
+# Lua checks additionally need luajit or lua5.1 (+ luac5.1) on PATH; Docker tools need the docker CLI.
+PyYAML>=6.0
+pytest>=8.0

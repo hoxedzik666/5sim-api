@@ -2,6 +2,7 @@
 name: job-debug
 description: Root-cause diagnosis of Delivery Hub background job problems - jobs stuck in queued or running, failures and retries, delivery actions (webhook, bot message), link expiry or secret purge that do not run, schedules or alerts that do not fire, worker or scheduler not running, notifications not sent. Use when a job, schedule, alert notification, bot message, delivery action or backup misbehaves.
 ---
+<!-- Generated from ai-engineering/canonical by `aie sync`; edit the canonical source, not this file. -->
 # Job debugging
 
 Find the root cause in code or configuration. Never enqueue, retry or cancel jobs, flush Redis or

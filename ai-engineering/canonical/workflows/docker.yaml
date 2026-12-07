@@ -1,0 +1,183 @@
+group: docker-workflows
+kind: workflow
+skills:
+  - name: docker-service-onboarding
+    title: "Workflow: onboard a Docker service"
+    description: Add a new service to the Compose stack - architecture placement, hardened Dockerfile, compose definition with networks, healthcheck, limits and logging, security audit, docs and a local start test. Use when a new container is added to the project.
+    agents: [waf-project-manager, infrastructure-architect, docker-engineer, network-architect, docker-security-engineer, observability-engineer]
+    steps:
+      - agent: infrastructure-architect
+        do: Decide tier, networks, ports, volumes, dependencies and data the service handles; record it in the infrastructure standard.
+        skills: [docker-architecture, threat-modeling]
+      - agent: docker-engineer
+        do: Write the Dockerfile (multi-stage, pinned base, non-root, healthcheck) and the compose service (healthcheck, depends_on conditions, limits, logging, read_only).
+        skills: [dockerfile-best-practices, docker-compose, docker-healthchecks, docker-resource-limits]
+      - agent: network-architect
+        do: Check network membership and published ports against the reachability table.
+        skills: [network-segmentation, docker-networking]
+      - agent: docker-security-engineer
+        do: Run aie dockerfile audit and aie compose audit; review socket, privileges, capabilities and secrets.
+        skills: [container-security-audit, docker-hardening, secrets-management]
+      - agent: observability-engineer
+        do: Make sure logs are structured and rotated and the service has health and metrics signals.
+        skills: [log-analysis, prometheus-metrics]
+    gates:
+      - Docker socket mounts, privileged mode, host networking or public ports need owner approval.
+      - New base images or registries need owner approval.
+    verify:
+      - "`aie dockerfile audit` and `aie compose audit --fail-on high` pass."
+      - "`aie compose audit --validate` passes where Docker is available."
+      - Local start with healthy status, or marked not run.
+    report:
+      - Service placement and topology.
+      - Audit results and accepted findings.
+      - Start test result.
+
+  - name: docker-compose-review
+    title: "Workflow: Docker Compose review"
+    description: Review compose files and overlays - structure, anchors, start order, healthchecks, restart policies, networks, volumes, limits, logging, secrets and exposure - with the static audit and validation. Use for every change to a compose file.
+    agents: [docker-engineer, docker-security-engineer, network-architect]
+    steps:
+      - agent: docker-engineer
+        do: Review structure, overlays, depends_on conditions, healthchecks, restart, limits and logging.
+        skills: [docker-compose, docker-healthchecks, docker-resource-limits]
+      - agent: docker-security-engineer
+        do: Run aie compose audit and review privileges, socket, secrets and writable root filesystems.
+        skills: [container-security-audit, secrets-management]
+      - agent: network-architect
+        do: Check networks and published ports.
+        skills: [docker-networking, network-segmentation]
+    gates:
+      - Removing volumes or changing volume names (data loss risk) needs owner approval.
+    verify:
+      - "`aie compose audit FILES --fail-on high` passes."
+      - "`--validate` run or marked not run."
+    report:
+      - Findings per service with severity and fix.
+      - Topology summary.
+
+  - name: docker-security-audit
+    title: "Workflow: Docker security audit"
+    description: Audit the container estate - Dockerfiles, compose files and, when available, the running stack - for socket exposure, privileges, root users, capabilities, secrets, pinning, exposure, limits and image hygiene, with prioritised fixes. Use periodically or before release.
+    agents: [docker-security-engineer, infra-security-reviewer, docker-engineer]
+    steps:
+      - agent: docker-security-engineer
+        do: Run aie config audit, aie dockerfile audit and aie compose audit; if Docker is running, aie docker report and aie docker volumes.
+        skills: [container-security-audit, container-security]
+      - agent: infra-security-reviewer
+        do: Rate findings and check secrets handling and exposure.
+        skills: [secrets-management, network-security, dependency-audit]
+      - agent: docker-engineer
+        do: Prepare fixes for accepted findings as a diff for review.
+        skills: [docker-hardening]
+    gates:
+      - Fixes that change runtime behaviour (users, read-only filesystems, networks) go to the owner before deployment.
+    verify:
+      - Static audits run and recorded.
+      - Live checks run or marked not run (no daemon).
+    report:
+      - Findings by severity with evidence.
+      - Fix plan and accepted risks.
+
+  - name: docker-network-review
+    title: "Workflow: Docker network review"
+    description: Review container networking - networks per tier, internal networks, published ports, real IP chain through proxies, egress and DNS - against an intended reachability table. Use when networks change or lateral movement risk is questioned.
+    agents: [network-architect, reverse-proxy-engineer, docker-security-engineer]
+    steps:
+      - agent: network-architect
+        do: Build the intended reachability table and compare with aie compose audit topology and aie docker networks.
+        skills: [network-segmentation, docker-networking]
+      - agent: reverse-proxy-engineer
+        do: Check the proxy chain and trusted ranges match the Docker subnets.
+        skills: [trusted-proxy-configuration, reverse-proxy]
+      - agent: docker-security-engineer
+        do: Check published ports, host networking and egress needs.
+        skills: [network-security]
+    gates:
+      - Firewall, DNS or public port changes need owner approval.
+    verify:
+      - Reachability table matches compose topology.
+      - Published ports each have a reason.
+    report:
+      - Table of intended versus actual reachability.
+      - Findings and changes proposed.
+
+  - name: container-incident-investigation
+    title: "Workflow: container incident investigation"
+    description: Investigate a container incident - restart loops, unhealthy services, OOM kills, errors or suspected compromise - by collecting read-only evidence, building a timeline, testing hypotheses and proposing fixes, with no destructive actions. Use when a container misbehaves.
+    agents: [incident-investigator, docker-engineer, openresty-engineer, infra-security-reviewer]
+    steps:
+      - agent: incident-investigator
+        do: Collect evidence read-only (aie docker report, aie docker health, aie docker logs --since, aie logs analyze, aie waf events) and build the timeline.
+        skills: [incident-analysis, container-debugging, log-analysis]
+      - agent: docker-engineer
+        do: Explain container-level causes (limits, healthcheck, dependencies, volumes) from the evidence.
+        skills: [container-debugging, docker-resource-limits]
+      - agent: openresty-engineer
+        do: Explain gateway-level causes (Lua errors, upstream timeouts, invalid rules) from the evidence.
+        skills: [openresty-debugging]
+      - agent: infra-security-reviewer
+        do: If compromise is suspected, list indicators and containment options for the owner.
+        skills: [container-security-audit]
+    gates:
+      - Restarts, rollbacks, removals, prunes and blocking actions need owner approval.
+      - Preserve evidence before any change; no counter-actions against external systems.
+    verify:
+      - Every timeline entry cites a source.
+      - Root cause reproduced or marked as hypothesis.
+    report:
+      - Timeline, root cause, impact.
+      - Immediate and follow-up actions with owners.
+
+  - name: infrastructure-deployment-review
+    title: "Workflow: infrastructure deployment review"
+    description: Review a planned deployment of the stack or the WAF - runbook, backups, migrations, health-gated start, smoke checks, rollback, monitor-mode rollout and readiness evidence - and give a go/no-go recommendation to the owner. Use before any deployment.
+    agents: [waf-project-manager, devops-engineer, docker-engineer, infra-security-reviewer, observability-engineer]
+    steps:
+      - agent: devops-engineer
+        do: Write or check the runbook (backup, build, migrate, start, smoke checks, rollback) and CI status.
+        skills: [docker-deployment, ci-cd, backup-recovery]
+      - agent: docker-engineer
+        do: Validate compose and Dockerfiles and the start order.
+        skills: [docker-compose, docker-healthchecks]
+      - agent: observability-engineer
+        do: Confirm logs, metrics and alerts cover the change.
+        skills: [alerting, log-analysis]
+      - agent: infra-security-reviewer
+        do: Confirm the security review is done and no high findings are open.
+        skills: [container-security-audit, owasp-review]
+      - agent: waf-project-manager
+        do: Compile the readiness table and the go/no-go recommendation.
+        skills: [operational-readiness]
+    gates:
+      - The deployment itself is executed by the owner; agents do not deploy.
+      - WAF mode changes beyond monitor need explicit owner approval.
+    verify:
+      - "`aie config audit --fail-on high` passes."
+      - Runbook steps tested on a non-production stack or marked not run.
+    report:
+      - Readiness table with evidence.
+      - Go/no-go recommendation and open risks.
+
+  - name: infrastructure-backup-validation
+    title: "Workflow: backup validation"
+    description: Validate that backups exist, cover every stateful component and restore - inventory volumes and data, take a backup, restore into a scratch database, check integrity and record RPO and RTO - without touching live data. Use periodically and before risky changes.
+    agents: [devops-engineer, docker-engineer, infra-security-reviewer]
+    steps:
+      - agent: docker-engineer
+        do: Inventory stateful volumes and bind mounts (aie docker volumes, compose files).
+        skills: [docker-volumes]
+      - agent: devops-engineer
+        do: Run scripts/backup.sh and scripts/restore_test.sh into a scratch database; check integrity with a health query or row counts.
+        skills: [backup-recovery]
+      - agent: infra-security-reviewer
+        do: Check backup storage, permissions and encryption; confirm backups are not in the repository.
+        skills: [secrets-management]
+    gates:
+      - Restores over live data and deletion of old backups need owner approval.
+    verify:
+      - Restore test ran into a scratch database, or marked not run with reason.
+      - Every stateful component is classified.
+    report:
+      - Inventory, backup and restore results, RPO and RTO.
+      - Gaps and recommendations.
