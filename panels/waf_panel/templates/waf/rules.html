@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, stepup_field, publish_box, stage_badge %}
+{% block title %}{{ t("nav.rules") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("nav.rules") }}</h1><div class="muted">{{ t("rules.intro") }}</div></div>
+  {% if ruleset and has_role("operator") %}<a class="btn btn-primary" href="{{ url_for('waf.rule_new') }}">{{ t("rules.new") }}</a>{% endif %}</div>
+{% if not ruleset %}
+<section class="panel"><p>{{ t("rules.baked_in") }}</p><p class="subtle"><code>python -m panels.waf_panel.cli import-config --apps waf/apps/apps.json --rules waf/rules/core.json</code></p></section>
+{% else %}
+<section class="panel">
+  <p class="subtle">{{ t("rules.version", version=ruleset.version, challenge=ruleset.thresholds.challenge, block=ruleset.thresholds.block) }}</p>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("rules.rule") }}</th><th>{{ t("rules.category") }}</th><th>{{ t("rules.stage") }}</th><th class="num">{{ t("rules.score") }}</th><th class="num">{{ t("rules.hits7") }}</th><th>{{ t("rules.description") }}</th><th>{{ t("rules.actions") }}</th></tr></thead>
+    <tbody>{% for r in ruleset.rules %}
+    <tr>
+      <td class="nowrap"><a href="{{ url_for('waf.events', rule=r.id) }}">{{ r.id }}</a></td><td>{{ r.category }}</td>
+      <td>{{ stage_badge(r.stage) }}{% if r.reviewed_by %}<div class="subtle">{{ t("rules.reviewed_by", who=r.reviewed_by) }}</div>{% endif %}</td>
+      <td class="num">{{ r.score }}</td><td class="num">{{ hits.get(r.id, 0) | num }}</td><td>{{ r.description | inert }}</td>
+      <td>{% if has_role("operator") %}
+        <details class="row-actions"><summary class="btn btn-sm btn-ghost">{{ t("rules.change_stage") }}</summary>
+          <form method="post" action="{{ url_for('waf.rule_stage', rule_id=r.id) }}" class="form-stack">
+            {{ csrf() }}
+            <label>{{ t("rules.stage") }}<select class="input" name="stage">{% for s in stages %}<option value="{{ s }}"{% if s == r.stage %} selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+            <label>{{ t("rules.reviewer") }} <span class="subtle">{{ t("rules.reviewer_help") }}</span><input class="input input-wide" name="reviewed_by" maxlength="64"></label>
+            {{ stepup_field() }}
+            {{ publish_box() }}
+            <button class="btn btn-primary" type="submit">{{ t("config.save") }}</button>
+          </form>
+        </details>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="subtle">{{ t("rules.fp_note") }}</p>
+</section>
+{% endif %}
+{% endblock %}

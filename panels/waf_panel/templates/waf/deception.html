@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}{{ t("nav.deception") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h2>{{ t("nav.deception") }}</h2><div class="muted">{{ t("deception.intro") }}</div></div></div>
+<div class="kpi-strip">
+  <div class="stat"><div class="stat-label">{{ t("deception.canary_hits") }}</div><div class="stat-value">{{ canary_hits | num }}</div><div class="stat-note">{{ t("deception.last24") }}</div></div>
+  <div class="stat"><div class="stat-label">{{ t("kpi.decoys") }}</div><div class="stat-value">{{ by_profile.values() | sum | num }}</div><div class="stat-note">{{ t("deception.last24") }}</div></div>
+</div>
+<section class="panel">
+  <h3>{{ t("deception.apps") }}</h3>
+  <div class="table-wrap"><table class="data"><thead><tr><th>{{ t("apps.app") }}</th><th>{{ t("apps.profile") }}</th><th>{{ t("apps.rl_profile") }}</th><th>{{ t("apps.never_deceive") }}</th></tr></thead>
+  <tbody>{% for a in apps %}<tr><td>{{ a.id }}</td><td>{{ a.deception_profile or "—" }}</td><td>{{ a.ratelimit_profile or "cheap-429" }}</td><td>{% for p in a.never_deceive or [] %}<code>{{ p }}</code> {% else %}—{% endfor %}</td></tr>
+  {% else %}<tr><td colspan="4" class="muted">{{ t("apps.none") }}</td></tr>{% endfor %}</tbody></table></div>
+  <p class="subtle">{{ t("deception.d8") }}</p>
+</section>
+<section class="panel">
+  <h3>{{ t("deception.profiles") }}</h3>
+  {% for name, p in profiles.items() %}
+  <details class="profile"><summary><strong>{{ name }}</strong> · {{ p.status }} · {{ p.type }} · {{ t("deception.tarpit", lo=p.tarpit[0], hi=p.tarpit[1]) }} · {{ t("deception.served", n=by_profile.get(name, 0)) }}</summary>
+    <pre class="payload">{{ p.body }}</pre>
+  </details>
+  {% endfor %}
+  <p class="subtle">{{ t("deception.readonly") }}</p>
+</section>
+{% endblock %}

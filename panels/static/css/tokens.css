@@ -1,0 +1,204 @@
+/* Panel design tokens. Primitive + semantic layers copied from the Delivery Hub (app/static/css/tokens.css,
+   2026-12-07) so the panels image does not depend on app/static; WAF additions from
+   infra/panels/design-system.md section 2. Components (panel.css) use only semantic/component tokens. */
+/* ── 1. Primitive ─────────────────────────────────────────────────────────── */
+:root {
+  --gray-0: #ffffff;
+  --gray-50: #f6f7f9;
+  --gray-100: #eceef2;
+  --gray-200: #dadde4;
+  --gray-300: #b9bec9;
+  --gray-400: #8b92a1;
+  --gray-500: #6b7282;
+  --gray-600: #4b5262;
+  --gray-700: #343a48;
+  --gray-800: #232833;
+  --gray-850: #1a1e27;
+  --gray-900: #13161d;
+  --gray-950: #0c0e13;
+
+  /* Accent — indigo/violet (owner's panel). */
+  --accent-500: #6c63ff;
+  --accent-400: #8b85ff;
+  --accent-300: #a78bfa;
+  --accent-indigo: #a5b4fc;
+
+  --green-300: #34d399;
+  --green-500: #22a061;
+  --green-700: #15976a;
+  --amber-300: #fbbf24;
+  --amber-500: #c98a0b;
+  --amber-700: #a66a00;
+  --red-300: #f87171;
+  --red-500: #dc3c3c;
+  --red-700: #d33a3a;
+  --blue-300: #60a5fa;
+  --blue-500: #2f7ae5;
+  --blue-700: #2d6fd6;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-xl: 16px;
+  --radius-full: 999px;
+
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "SF Mono", "Fira Code", ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --leading-tight: 1.25;
+  --leading-normal: 1.55;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --weight-extrabold: 800;
+
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ── 2. Semantic — dark (default) ─────────────────────────────────────────── */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: #0d0f14;
+  --bg-glow-1: rgba(108, 99, 255, 0.15);
+  --bg-glow-2: rgba(52, 211, 153, 0.06);
+  --color-surface: rgba(255, 255, 255, 0.04);
+  --color-surface-raised: rgba(255, 255, 255, 0.07);
+  --color-surface-sunken: rgba(255, 255, 255, 0.05);
+  --color-border: rgba(255, 255, 255, 0.08);
+  --color-border-strong: rgba(255, 255, 255, 0.14);
+  --color-field-border: rgba(255, 255, 255, 0.34);
+  --color-text: #e8eaf0;
+  --color-text-muted: #9ca3af;
+  --color-text-subtle: #8a92a2;
+  --color-primary: var(--accent-400);
+  --color-primary-strong: var(--accent-300);
+  --color-accent: var(--accent-500);
+  --color-accent-2: var(--accent-400);
+  --color-primary-bg: #5f56ee;
+  --color-primary-bg-hover: #4f47d6;
+  --color-on-primary: #ffffff;
+  --color-primary-soft: rgba(108, 99, 255, 0.14);
+  --accent-glow: rgba(108, 99, 255, 0.35);
+  --color-focus: var(--accent-400);
+  --color-success: var(--green-300);
+  --color-success-soft: rgba(52, 211, 153, 0.08);
+  --color-success-border: rgba(52, 211, 153, 0.2);
+  --color-warning: var(--amber-300);
+  --color-warning-soft: rgba(251, 191, 36, 0.08);
+  --color-warning-border: rgba(251, 191, 36, 0.2);
+  --color-danger: var(--red-300);
+  --color-danger-soft: rgba(248, 113, 113, 0.08);
+  --color-danger-border: rgba(248, 113, 113, 0.2);
+  --color-danger-bg: var(--red-300);
+  --color-info: var(--blue-300);
+  --color-info-soft: rgba(96, 165, 250, 0.08);
+  --color-info-border: rgba(96, 165, 250, 0.2);
+  --color-neutral-soft: rgba(255, 255, 255, 0.06);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 8px 32px rgba(0, 0, 0, 0.4);
+  --header-bg: rgba(13, 15, 20, 0.8);
+}
+
+/* ── 2b. Semantic — light ─────────────────────────────────────────────────── */
+[data-theme="light"] {
+  color-scheme: light;
+  --color-bg: #f6f7fb;
+  --bg-glow-1: rgba(108, 99, 255, 0.08);
+  --bg-glow-2: rgba(52, 211, 153, 0.05);
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #f1f2f8;
+  --color-border: #e6e8f1;
+  --color-border-strong: #d3d7e4;
+  --color-field-border: #80889f;
+  --color-text: #1a1c2e;
+  --color-text-muted: #5b6172;
+  --color-text-subtle: #646a7d;
+  --color-primary: #5a52e0;
+  --color-primary-strong: #4b43c9;
+  --color-accent: var(--accent-500);
+  --color-accent-2: var(--accent-400);
+  --color-primary-bg: #5f56ee;
+  --color-primary-bg-hover: #4f47d6;
+  --color-on-primary: #ffffff;
+  --color-primary-soft: rgba(108, 99, 255, 0.1);
+  --accent-glow: rgba(108, 99, 255, 0.25);
+  --color-focus: var(--accent-500);
+  --color-success: #0a7650;
+  --color-success-soft: rgba(52, 211, 153, 0.14);
+  --color-success-border: rgba(21, 151, 106, 0.3);
+  --color-warning: #855300;
+  --color-warning-soft: rgba(251, 191, 36, 0.16);
+  --color-warning-border: rgba(166, 106, 0, 0.3);
+  --color-danger: #b02828;
+  --color-danger-soft: rgba(248, 113, 113, 0.14);
+  --color-danger-border: rgba(211, 58, 58, 0.3);
+  --color-danger-bg: #d33a3a;
+  --color-info: #1d57b5;
+  --color-info-soft: rgba(96, 165, 250, 0.14);
+  --color-info-border: rgba(45, 111, 214, 0.3);
+  --color-neutral-soft: rgba(26, 28, 46, 0.05);
+  --shadow-sm: 0 1px 2px rgba(20, 24, 33, 0.08);
+  --shadow-md: 0 8px 24px rgba(20, 24, 33, 0.1);
+  --header-bg: rgba(246, 247, 251, 0.85);
+}
+
+/* ── 3. Component — panels ────────────────────────────────────────────────── */
+:root {
+  --content-max: 77.5rem;
+  --card-bg: var(--color-surface);
+  --card-border: var(--color-border);
+  --card-radius: var(--radius-lg);
+  --focus-ring: 0 0 0 3px var(--color-focus);
+  --input-bg: var(--color-surface-sunken);
+  --input-border: var(--color-field-border);
+  --layout-auth-card: 26rem;
+}
+
+/* ── 4. WAF additions (design-system.md 2.1–2.3; validated chart palette) ─── */
+:root,
+[data-theme="dark"] {
+  --waf-allow: #338ced;
+  --waf-log: #e76624;
+  --waf-deceive: #9887ef;
+  --chart-surface: #14161c;
+}
+[data-theme="light"] {
+  --waf-allow: #257de0;
+  --waf-log: #f47230;
+  --waf-deceive: #6a4ce2;
+  --chart-surface: var(--color-surface);
+}
+:root {
+  --waf-block: var(--color-danger);
+  --mode-monitor: var(--color-info);
+  --mode-deceive: var(--waf-deceive);
+  --mode-enforce: var(--color-danger);
+  --plane-badge-bg: var(--color-success-soft);
+  --payload-bg: var(--color-surface-sunken);
+  --payload-border: var(--color-warning-border);
+  --stepup-border: var(--color-warning-border);
+  --rep-meter-track: var(--color-neutral-soft);
+  --rep-meter-fill-watch: var(--color-info);
+  --rep-meter-fill-suspicious: var(--color-warning);
+  --rep-meter-fill-confirmed: var(--color-danger);
+}

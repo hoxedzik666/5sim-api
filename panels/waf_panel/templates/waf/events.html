@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "_macros.html" import action_badge %}
+{% block title %}{{ t("nav.events") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("nav.events") }}</h1><div class="muted">{{ t("events.intro") }}</div></div>
+  {% if has_role("operator") %}<a class="btn" href="{{ url_for('waf.events_export', **args) }}">{{ t("events.export") }}</a>{% endif %}</div>
+<form method="get" class="filters panel">
+  <label>{{ t("apps.app") }}<input class="input" name="app" value="{{ args.app }}" maxlength="32"></label>
+  <label>{{ t("events.ip") }}<input class="input input-wide" name="ip" value="{{ args.ip }}" maxlength="64"></label>
+  <label>{{ t("rules.rule") }}<input class="input" name="rule" value="{{ args.rule }}" maxlength="8"></label>
+  <label>{{ t("events.action") }}<select class="input" name="action"><option value="">—</option>{% for a in actions %}<option value="{{ a }}"{% if args.action == a %} selected{% endif %}>{{ a }}</option>{% endfor %}</select></label>
+  <label>{{ t("events.since") }}<input class="input input-wide" type="datetime-local" name="since" value="{{ args.since }}"></label>
+  <label>{{ t("events.until") }}<input class="input input-wide" type="datetime-local" name="until" value="{{ args.until }}"></label>
+  <button class="btn" type="submit">{{ t("common.filter") }}</button>
+  <p class="subtle">{{ t("events.utc") }}</p>
+</form>
+<section class="panel">
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("events.time") }}</th><th>{{ t("apps.app") }}</th><th>{{ t("events.client") }}</th><th>{{ t("events.request") }}</th><th>{{ t("events.action") }}</th><th class="num">{{ t("rules.score") }}</th><th>{{ t("events.rules") }}</th><th></th></tr></thead>
+    <tbody>{% for e in rows %}
+      <tr><td class="nowrap">{{ e.ts | dt }}</td><td>{{ e.app or "—" }}</td><td><code>{{ e.client_ip }}</code>{% if e.country %} <span class="subtle">{{ e.country }}</span>{% endif %}</td>
+        <td><code>{{ e.method }} {{ e.host | inert }}{{ e.path | inert }}</code></td>
+        <td>{{ action_badge(e.action) }}{% if e.would %} <span class="subtle">{{ t("events.would", action=e.would) }}</span>{% endif %}</td>
+        <td class="num">{{ "%g" | format(e.score) }}</td><td>{% for r in e.rule_ids %}<span class="chip">{{ r }}</span>{% endfor %}</td>
+        <td><a href="{{ url_for('waf.event_detail', event_id=e.id) }}">{{ t("common.open") }}</a></td></tr>
+    {% else %}<tr><td colspan="8" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% if next_before %}<p><a href="{{ url_for('waf.events', before=next_before, **args) }}">{{ t("common.older") }}</a></p>{% endif %}
+</section>
+{% endblock %}

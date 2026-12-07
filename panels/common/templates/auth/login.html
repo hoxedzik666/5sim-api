@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ t("auth.login.title") }}{% endblock %}
+{% block content %}
+<section class="auth-card panel">
+  <h1>{{ t("auth.login.title") }}</h1>
+  <p class="muted">{{ t("auth.login.intro") }}</p>
+  {% if error %}<p class="flash flash-danger" role="alert">{{ t(error) }}</p>{% endif %}
+  <form method="post" action="{{ url_for('auth.login') }}" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>{{ t("auth.email") }}<input class="input input-wide" type="email" name="email" value="{{ email }}" autocomplete="username" required maxlength="254"></label>
+    <label>{{ t("auth.password") }}<input class="input input-wide" type="password" name="password" autocomplete="current-password" required maxlength="512"></label>
+    <button class="btn btn-primary" type="submit">{{ t("auth.login.submit") }}</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,15 @@
+# Management panels runtime dependencies (platform-panels image; tested versions in comments).
+# Kept separate from the Delivery Hub's requirements.txt: the panels image installs only this file.
+Flask>=3.1,<4                 # 3.1.3
+Flask-SQLAlchemy>=3.1,<4      # 3.1.1
+SQLAlchemy>=2.0.30,<3         # 2.1.10
+alembic>=1.13,<2              # 1.20.1 (panels.migrate; no Flask-Migrate)
+Flask-WTF>=1.2,<2             # 1.3.0 (CSRF)
+Flask-Login>=0.6.3,<0.7       # 0.6.3
+psycopg2-binary>=2.9,<3       # 2.9.13
+redis>=5,<9                   # 8.2.0 (publisher, event-sink, panel read-only status)
+pyotp>=2.9,<3                 # 2.12.4
+qrcode>=7.4,<9                # 8.2 (matrix only; the SVG is built by panels.common.auth)
+cryptography>=44              # 51.0.1 (Fernet, Ed25519)
+requests>=2.32,<3             # 2.34.2 (infra-admin -> infra-status, infra-status -> socket-proxy)
+gunicorn>=23                  # 27.0.1

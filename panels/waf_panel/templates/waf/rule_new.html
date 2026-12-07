@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, stepup_field, publish_box %}
+{% block title %}{{ t("rules.new") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("rules.new") }}</h1><div class="muted">{{ t("rules.new_intro") }}</div></div><a href="{{ url_for('waf.rules') }}">← {{ t("nav.rules") }}</a></div>
+<form method="post" class="panel form-grid">
+  {{ csrf() }}
+  <label>{{ t("rules.id") }}<input class="input input-wide" name="id" required pattern="WAF-[0-9]{4}" maxlength="8" placeholder="WAF-1234"></label>
+  <label>{{ t("rules.category") }}<select class="input" name="category">{% for c in categories %}<option value="{{ c }}"{% if prefill.category == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
+  <label>{{ t("rules.description") }}<input class="input input-wide" name="description" required minlength="10" maxlength="300" value="{% if prefill.note %}{{ t('rules.from_payload', id=prefill.note) }}{% endif %}"></label>
+  <fieldset><legend>{{ t("rules.targets") }}</legend>{% for x in targets %}<label class="check"><input type="checkbox" name="targets" value="{{ x }}"> {{ x }}</label>{% endfor %}</fieldset>
+  <fieldset><legend>{{ t("rules.transforms") }}</legend>{% for x in transforms %}<label class="check"><input type="checkbox" name="transforms" value="{{ x }}"> {{ x }}</label>{% endfor %}</fieldset>
+  <label>{{ t("rules.operator") }}<select class="input" name="operator">{% for o in operators %}<option value="{{ o }}"{% if o == 'contains_any' %} selected{% endif %}>{{ o }}</option>{% endfor %}</select></label>
+  <label>{{ t("rules.values") }} <span class="subtle">{{ t("rules.values_help") }}</span><textarea class="input textarea" name="values" rows="4"></textarea></label>
+  <label>{{ t("rules.score") }}<input class="input" type="number" name="score" min="1" max="100" value="5" required></label>
+  <p class="subtle">{{ t("rules.experimental_note") }}</p>
+  {{ stepup_field() }}
+  {{ publish_box() }}
+  <p><button class="btn btn-primary" type="submit">{{ t("config.save") }}</button></p>
+</form>
+{% endblock %}

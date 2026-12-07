@@ -398,7 +398,10 @@ for _, r in ipairs(reqs) do
   io.write(json.encode(pipeline.event(r, d, { ts = 1.5, request_id = "rid", array_mt = json.array_mt, status = 200 })), "\n")
 end
 """
-    proc = subprocess.run(["luajit", "-", str(REPO / "waf")], input=script, capture_output=True, text=True, timeout=60)
+    luajit = shutil.which("luajit")
+    assert luajit, "luajit is required for the emitter/validator cross-check"
+    proc = subprocess.run([luajit, "-", str(REPO / "waf")], input=script,  # noqa: S603 - fixed script, no user input
+                          capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     events = [json.loads(line) for line in proc.stdout.splitlines()]
     assert len(events) == 4 and {e["action"] for e in events} >= {"deceive", "log", "challenge"}

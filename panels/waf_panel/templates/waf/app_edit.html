@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, stepup_field, publish_box, mode_badge %}
+{% block title %}{{ t("apps.new") if is_new else app.id }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("apps.new") if is_new else app.id }}</h1><div class="muted">{{ t("apps.edit_intro") }}</div></div>
+  <a href="{{ url_for('waf.apps') }}">← {{ t("nav.apps") }}</a></div>
+<form method="post" class="panel form-grid">
+  {{ csrf() }}
+  {% if is_new %}<label>{{ t("apps.id") }}<input class="input input-wide" name="id" required pattern="[a-z][a-z0-9-]{1,30}" maxlength="31"></label>{% endif %}
+  <div class="setting stepup">
+    <div><div class="label">{{ t("apps.mode") }}</div><div class="help">{{ t("apps.mode_help") }}</div><div class="stepup-note">&#128274; {{ t("stepup.weakening_only") }}</div></div>
+    <select class="input" name="mode"{% if not has_role("operator") %} disabled{% endif %}>
+      <option value=""{% if not app.mode %} selected{% endif %}>{{ t("apps.mode_default") }}</option>
+      {% for m in modes %}<option value="{{ m }}"{% if app.mode == m %} selected{% endif %}>{{ m }}</option>{% endfor %}
+    </select>
+  </div>
+  <label>{{ t("apps.hosts") }} <span class="subtle">{{ t("common.one_per_line") }}</span><textarea class="input textarea" name="hosts" rows="3">{{ (app.hosts or []) | join("\n") }}</textarea></label>
+  <label>{{ t("apps.upstream") }}<input class="input input-wide" name="upstream" value="{{ app.upstream or '' }}" maxlength="64"></label>
+  <label>{{ t("apps.profile") }}<select class="input" name="deception_profile"><option value="">—</option>{% for p in profiles %}<option value="{{ p }}"{% if app.deception_profile == p %} selected{% endif %}>{{ p }}</option>{% endfor %}</select></label>
+  <label>{{ t("apps.rl_profile") }}<select class="input" name="ratelimit_profile"><option value="">—</option>{% for p in rl_profiles %}<option value="{{ p }}"{% if app.ratelimit_profile == p %} selected{% endif %}>{{ p }}</option>{% endfor %}</select></label>
+  <label class="check"><input type="checkbox" name="llm" value="1"{% if app.llm %} checked{% endif %}> {{ t("apps.llm") }}</label>
+  {% for field in ("public_paths", "deny_paths", "never_deceive") %}
+  <label>{{ t("apps." ~ field) }} <span class="subtle">{{ t("common.one_per_line") }}</span><textarea class="input textarea" name="{{ field }}" rows="3">{{ (app.get(field) or []) | join("\n") }}</textarea></label>
+  {% endfor %}
+  <label>{{ t("apps.allowlist") }} <span class="subtle">{{ t("apps.allowlist_help") }}</span><textarea class="input textarea" name="allowlist" rows="2">{{ (app.allowlist or []) | join("\n") }}</textarea></label>
+  <fieldset class="limits"><legend>{{ t("apps.limits") }}</legend>
+    {% for k, maxv in limits.items() %}<label>{{ t("limit." ~ k) }}<input class="input" type="number" min="1" max="{{ maxv }}" name="limit_{{ k }}" value="{{ (app.limits or {}).get(k, '') }}"></label>{% endfor %}
+  </fieldset>
+  <p class="subtle">{{ t("apps.d8") }}</p>
+  {% if has_role("operator") %}
+  {{ stepup_field() }}
+  {{ publish_box() }}
+  <p><button class="btn btn-primary" type="submit">{{ t("config.save") }}</button></p>
+  {% endif %}
+</form>
+{% endblock %}
