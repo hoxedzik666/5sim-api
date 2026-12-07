@@ -182,7 +182,7 @@ log phase (no blocking I/O)
  11. payload_cache.record(matches)              redacted excerpts, queued
 init_worker timer (every 1-5 s, one worker)
  12. flush queues to waf-redis (events stream, payloads, reputation deltas)
- 13. pull config snapshot (apps, rules, settings); verify HMAC; validate; swap atomically
+ 13. pull config snapshot (apps, rules, settings); verify the Ed25519 signature; validate; swap atomically (`waf.config`, contracts section 5)
 ```
 
 ## 5. Cloudflare

@@ -224,4 +224,11 @@ function T.path_denied_prefix(t)
   t.eq(apps.path_denied(apps.match(compiled(), "localhost"), "/admin"), false, "no deny_paths -> nothing denied")
 end
 
+function T.allowlist_errors_reuses_app_floors(t)
+  t.eq(#apps.allowlist_errors({ "203.0.113.0/24", "2001:db8:1::/48" }, "settings.ip_allow"), 0)
+  t.eq(#apps.allowlist_errors(nil), 0)
+  local errs = apps.allowlist_errors({ "10.0.0.0/24", "203.0.0.0/16", "x" }, "settings.ip_allow")
+  t.eq(#errs, 3); t.ok(errs[1]:find("settings.ip_allow", 1, true))
+  t.eq(#apps.allowlist_errors("203.0.113.0/24"), 1)
+end
 return T

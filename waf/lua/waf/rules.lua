@@ -3,7 +3,8 @@
 --   "category_caps": { "scanner": 10 }, "behavior": { "window": 60, "flagged": 5, "score": 10 },
 --   "rules": [ { "id": "WAF-1001", "version": 1, "stage": "validated", "category": "sqli",
 --                "description": "...", "targets": ["args"], "transforms": ["urldecode_multi","lowercase"],
---                "operator": "contains_any", "values": ["union select"], "score": 10 } ] }
+--                "operator": "contains_any", "values": ["union select"], "score": 10,
+--                "apps": ["hub"] } ] }          (apps optional: the rule runs only for these app ids)
 -- `aie waf rules-validate` applies the same rules from Python; keep the two in step (tested).
 local detectors = require "waf.detectors"
 local inspectors = require "waf.inspectors"
@@ -18,6 +19,7 @@ M.CATEGORIES = { sqli = true, xss = true, traversal = true, rce = true, lfi = tr
                  ["prompt-injection"] = true, ["open-redirect"] = true, expansion = true, fuzzing = true }
 M.DEFAULT_TRANSFORMS = { "urldecode_multi", "lowercase" }
 M.MIN_VALUE_LEN = 2
+M.MAX_RULE_APPS = 64
 
 local function add(errs, msg) errs[#errs + 1] = msg end
 
@@ -89,6 +91,17 @@ function M.validate(rs)
       else
         for _, t in ipairs(r.targets) do
           if not inspectors.valid_target(t) then add(errs, w .. ": unknown target " .. tostring(t)) end
+        end
+      end
+      if r.apps ~= nil then                       -- optional per-rule app filter (INFRA_V2 6.2)
+        if type(r.apps) ~= "table" or #r.apps == 0 or #r.apps > M.MAX_RULE_APPS then
+          add(errs, w .. ": apps must be a non-empty array of at most " .. M.MAX_RULE_APPS .. " app ids")
+        else
+          for j, a in ipairs(r.apps) do
+            if type(a) ~= "string" or #a > 31 or not a:match("^[a-z][a-z0-9%-]+$") then
+              add(errs, w .. ": apps[" .. j .. "] must be an app id")
+            end
+          end
         end
       end
       for _, t in ipairs(r.transforms or {}) do

@@ -5,6 +5,14 @@
 --   local compiled = assert(core.load(ruleset_table))
 --   local d = core.evaluate(request, compiled, { mode = "monitor", stores = { ... } })
 --   -- d = { action, recommended, score, score_total, matches, skipped, mode, ruleset_version, ratelimited }
+--
+--   core.inspect(request, compiled, opts) -> matches, skipped, values
+--     The matching step alone (used by core.evaluate and waf.pipeline). opts (optional):
+--       app        app id; rules with an `apps` list run only for those apps (no app: every rule runs)
+--       skip_body  true -> the `body` target is not inspected (under-attack switch)
+--     matches[i] = { id, category, score, stage, target, name }  name = argument/header name or nil
+--     values[i]  = the transformed value that matched (for waf.payload_cache only; never put it into
+--                  an event, a log line or a decision returned to the adapter)
 local detectors = require "waf.detectors"
 local inspectors = require "waf.inspectors"
 local normalize = require "waf.normalize"
@@ -16,16 +24,51 @@ local M = {}
 
 M.load = rules.compile
 
-local function match_rule(rule, request)
+-- cache: target -> { values, names } for this request (rules sharing a target collect it once)
+local function match_rule(rule, request, cache, skip_body)
   for _, target in ipairs(rule.targets) do
-    for _, raw in ipairs(inspectors.collect(request, target)) do
-      local value = normalize.apply(raw, rule.transforms)
-      local hit, skipped = detectors.match(rule, value)
-      if skipped then return nil, true end
-      if hit then return target end
+    if not (skip_body and target == "body") then
+      local c = cache[target]
+      if not c then
+        local values, names = inspectors.collect_named(request, target)
+        c = { values, names }
+        cache[target] = c
+      end
+      local values, names = c[1], c[2]
+      for i = 1, #values do
+        local value = normalize.apply(values[i], rule.transforms)
+        local hit, skipped = detectors.match(rule, value)
+        if skipped then return nil, true end
+        if hit then return target, false, names[i], value end
+      end
     end
   end
   return nil, false
+end
+
+local function applies(rule, app)
+  local list = rule.apps
+  if app == nil or type(list) ~= "table" then return true end
+  for i = 1, #list do if list[i] == app then return true end end
+  return false
+end
+
+function M.inspect(request, compiled, opts)
+  opts = opts or {}
+  local matches, skipped, values, cache = {}, {}, {}, {}
+  for _, rule in ipairs(compiled.rules) do
+    if applies(rule, opts.app) then
+      local target, was_skipped, name, value = match_rule(rule, request, cache, opts.skip_body)
+      if was_skipped then
+        skipped[#skipped + 1] = rule.id
+      elseif target then
+        matches[#matches + 1] = { id = rule.id, category = rule.category, score = rule.score,
+                                  stage = rule.stage, target = target, name = name }
+        values[#matches] = value
+      end
+    end
+  end
+  return matches, skipped, values
 end
 
 -- opts: mode ("monitor" default), stores = { ratelimit = dict, behavior = dict }, ratelimit = { limit, window }
@@ -33,16 +76,7 @@ function M.evaluate(request, compiled, opts)
   opts = opts or {}
   local mode = opts.mode or "monitor"
   if not scoring.MODES[mode] then error("unknown mode: " .. tostring(mode)) end
-  local matches, skipped = {}, {}
-  for _, rule in ipairs(compiled.rules) do
-    local target, was_skipped = match_rule(rule, request)
-    if was_skipped then
-      skipped[#skipped + 1] = rule.id
-    elseif target then
-      matches[#matches + 1] = { id = rule.id, category = rule.category, score = rule.score,
-                                stage = rule.stage, target = target }
-    end
-  end
+  local matches, skipped = M.inspect(request, compiled)
 
   local stores = opts.stores or {}
   local client = request.client_ip or "unknown"

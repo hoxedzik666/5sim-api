@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -330,6 +331,80 @@ def test_waf_event_validation_rejects_leaky_events():
     assert waf_cli.validate_event(dict(good, path="/x?token=abc"))
     assert waf_cli.validate_event(dict(good, headers={"cookie": "a"}))
     assert waf_cli.extract_event("2026/12/07 [warn] 1#1: waf_event " + json.dumps(good)) == good
+
+
+GOOD_V2 = {"schema": 2, "ts": 1.0, "request_id": "r", "client_ip": "198.51.100.1", "host": "shop.example.com",
+           "method": "GET", "path": "/x", "mode": "monitor", "action": "log", "recommended": "block", "score": 20,
+           "score_total": 20, "ruleset_version": "v", "ratelimited": False, "skipped": [], "matches": [],
+           "app": "hub", "would": "deceive", "reputation": {"score": 12.5, "state": "watch"},
+           "payload_ids": ["0123abcd"], "country": "PL", "cf_ray": "8c1f2e3d4a5b6c7d-WAW", "signals": ["scanner"],
+           "status": 200}
+
+
+def test_waf_event_validation_accepts_schema_1_and_2():
+    assert waf_cli.validate_event(GOOD_V2) == []
+    deceive = {k: v for k, v in GOOD_V2.items() if k not in ("would", "cf_ray")}
+    deceive.update(mode="deceive", action="deceive", deception_profile="sql-stable", country="XX", signals=[])
+    assert waf_cli.validate_event(deceive) == []
+    assert waf_cli.validate_event(dict(GOOD_V2, country="T1")) == []
+    # schema 1 events keep their own vocabulary: no deceive action, no schema 2 fields
+    v1 = {k: v for k, v in GOOD_V2.items() if k in waf_cli.EVENT_FIELDS}
+    v1["schema"] = 1
+    assert waf_cli.validate_event(v1) == []
+    assert waf_cli.validate_event(dict(v1, action="deceive"))
+    assert waf_cli.validate_event(dict(v1, app="hub"))
+    assert "app=hub" in waf_cli.format_event(GOOD_V2)
+
+
+@pytest.mark.parametrize("change", [
+    {"schema": 3}, {"schema": True}, {"action": "drop"}, {"mode": "deceive", "would": "deceive"},
+    {"would": "block"}, {"deception_profile": "sql-stable"}, {"country": "pl"}, {"country": "POL"},
+    {"cf_ray": "a b"}, {"cf_ray": "x" * 65}, {"signals": ["rule"]}, {"signals": ["scanner", "scanner"]},
+    {"payload_ids": ["SECRET-VALUE"]}, {"payload_ids": ["0123abcd"] * 17}, {"reputation": {"score": 1}},
+    {"reputation": {"score": 1, "state": "evil"}}, {"reputation": {"score": True, "state": "clean"}},
+    {"app": "Bad App"}, {"path": "/x?token=abc"}, {"headers": {"cookie": "a"}}, {"excerpt": "union select"},
+    {"score": True},
+])
+def test_waf_event_schema2_rejects_bad_or_leaky_events(change):
+    assert waf_cli.validate_event(dict(GOOD_V2, **change))
+
+
+@pytest.mark.parametrize("missing", ["app", "reputation", "payload_ids", "country", "signals"])
+def test_waf_event_schema2_requires_new_fields(missing):
+    assert any(f"missing {missing}" in e for e in waf_cli.validate_event({k: v for k, v in GOOD_V2.items() if k != missing}))
+
+
+@pytest.mark.skipif(not shutil.which("luajit"), reason="no LuaJIT")
+def test_lua_pipeline_events_pass_the_python_validator():
+    """The emitter (waf.pipeline/waf.event) and the validator agree on schema 2."""
+    script = r"""
+package.path = arg[1] .. "/lua/?.lua;" .. package.path
+local config, pipeline, json = require "waf.config", require "waf.pipeline", require "waf.json"
+local reg = { schema = 1, version = "a", apps = {
+  { id = "hub", hosts = { "shop.example.com" }, upstream = "u", mode = "deceive", never_deceive = { "/d/" } },
+  { id = "mon", hosts = { "mon.example.com" }, upstream = "m", mode = "monitor" } } }
+local f = assert(io.open(arg[1] .. "/rules/core.json")); local rs = json.decode(f:read("*a")); f:close()
+for _, r in ipairs(rs.rules) do r.stage = "validated" end
+local c = assert(pipeline.compile(assert(config.from_image(reg, rs))))
+local reqs = {
+  { host = "shop.example.com", uri = "/.env", headers = { ["user-agent"] = "sqlmap" }, client_ip = "203.0.113.7" },
+  { host = "mon.example.com", uri = "/s?q=1%20union%20select%201", args = { q = "1 union select 1" }, client_ip = "203.0.113.8",
+    cf = { country = "PL", ray = "8c1f2e3d4a5b6c7d-WAW" } },
+  { host = "shop.example.com", uri = "/d/TOKEN/claim?q=union%20select", args = { q = "union select" }, client_ip = "203.0.113.9" },
+  { host = "unknown.example.net", uri = "/", client_ip = "203.0.113.10", cf = { country = "<x>" } },
+}
+for _, r in ipairs(reqs) do
+  local d = pipeline.decide(r, c, { now = 1765100000, global_mode = "monitor", stores = {} })
+  io.write(json.encode(pipeline.event(r, d, { ts = 1.5, request_id = "rid", array_mt = json.array_mt, status = 200 })), "\n")
+end
+"""
+    proc = subprocess.run(["luajit", "-", str(REPO / "waf")], input=script, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    events = [json.loads(line) for line in proc.stdout.splitlines()]
+    assert len(events) == 4 and {e["action"] for e in events} >= {"deceive", "log", "challenge"}
+    for e in events:
+        assert e["schema"] == 2 and waf_cli.validate_event(e) == [], (e, waf_cli.validate_event(e))
+        assert "TOKEN" not in json.dumps(e) and "union" not in json.dumps(e)
 
 
 def test_fixture_validation_rejects_bad_cases(tmp_path):
