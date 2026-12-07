@@ -9,6 +9,12 @@
 <main class="auth" id="main">
   <div class="auth-card{% block card_class %}{% endblock %}">
     <div class="auth-brand"><span class="brand-mark" aria-hidden="true">5S</span><span class="brand-name">{{ t("app.name") }}</span></div>
+    {#- e.g. after a platform reset or a password change, which end in a redirect to sign-in #}
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+      <div class="flash flash-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}" data-flash>{{ t(message) }}</div>
+      {% endfor %}
+    {% endwith %}
     {% block card %}{% endblock %}
     <p class="auth-footer">{{ t("auth.footer") }}</p>
   </div>

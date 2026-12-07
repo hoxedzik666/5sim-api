@@ -228,6 +228,8 @@ def test_reset_wipes_the_data_keeps_one_account_and_signs_out(app, owner, fake_b
     resp = client.post("/settings/reset", data=form(app, secret))
     assert resp.status_code == 302 and resp.headers["Location"].endswith("/login")
     assert len(fake_backup) == 1
+    signin = client.get(resp.headers["Location"]).get_data(as_text=True)  # the sign-in page says what happened
+    assert "The platform was reset" in signin or "Platforma została zresetowana" in signin
 
     for model in (Product, StockItem, DeliveryLink, Integration, Job):
         assert count(app, model) == 0, model
