@@ -5,6 +5,7 @@
 -- Not unit-tested outside OpenResty (no ngx here); it only moves data between ngx and waf.core.
 -- luacheck: globals ngx
 local core = require "waf.core"
+local scoring = require "waf.scoring"
 local event = require "waf.event"
 
 local ok_cjson, cjson = pcall(require, "cjson.safe")
@@ -28,8 +29,18 @@ function M.init(rules_path, opts)
   if not decoded then error("waf: cannot parse " .. rules_path .. ": " .. tostring(err)) end
   local compiled, errs = core.load(decoded)
   if not compiled then error("waf: invalid ruleset " .. rules_path .. ": " .. table.concat(errs, "; ")) end
+  for _, r in ipairs(compiled.rules) do
+    if r.operator == "regex" then  -- compile every PCRE once at startup: a bad regex must fail loudly
+      local _, _, rerr = ngx.re.find("", r.value, "jo")
+      if rerr then error("waf: invalid regex in " .. r.id .. ": " .. rerr) end
+    end
+  end
   M.compiled = compiled
   M.mode = opts.mode or os.getenv("WAF_MODE") or "monitor"
+  if not scoring.MODES[M.mode] then
+    -- fail loudly at startup: an unknown mode would otherwise raise on every request and fail open
+    error("waf: invalid WAF_MODE " .. tostring(M.mode) .. " (monitor, challenge or enforce)")
+  end
   M.inspect_body = opts.inspect_body or false
   M.max_body = tonumber(opts.max_body) or 65536 -- bodies larger than this (or spooled to disk) are not inspected
   M.ratelimit = opts.ratelimit -- { limit = 300, window = 60 } or nil
@@ -61,6 +72,9 @@ function M.access()
   if not ok then
     ngx.log(ngx.ERR, "waf: evaluation error, passing request: ", decision)
     return
+  end
+  if decision.store_error then
+    ngx.log(ngx.ERR, "waf: rate-limit store error, request counted as allowed: ", decision.store_error)
   end
   ngx.ctx.waf = { request = request, decision = decision }
   if decision.action == "block" then

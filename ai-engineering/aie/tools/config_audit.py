@@ -36,9 +36,12 @@ def run_all() -> list[Report]:
                 reports.append(waf_cli.rules_validate(REPO_ROOT / rel))
             except AieError as exc:
                 skipped = Report("waf rules-validate", rel)
-                skipped.notes.append(f"skipped: {exc}")
+                skipped.add("rules-unvalidated", "high", f"rules not validated: {exc}", rel)
                 reports.append(skipped)
     lua = Report("lua check", ", ".join(LUA_DIRS))
+    if lua_check._syntax_tool() is None:  # a gate must not pass because it could not look
+        lua.add("lua-unavailable", "high", "no luac/luajit found: Lua syntax and global checks did not run",
+                ", ".join(LUA_DIRS), "install luajit or lua5.1 (CI: apt-get install luajit lua5.1)")
     for rel in LUA_DIRS:
         for f in sorted((REPO_ROOT / rel).rglob("*.lua")):
             lua_check.check_file(f, lua, set())

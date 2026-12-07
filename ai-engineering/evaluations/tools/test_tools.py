@@ -8,17 +8,19 @@ import os
 import shutil
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 from aie.cli import build_parser
 from aie.common import AieError, redact, resolve_input
 from aie.tools import bench, compose_audit, diagnostics, dockerfile_audit, lua_check, nginx_lint, waf_cli
-from aie.tools.docker_cli import ALLOWED
+from aie.tools.docker_cli import docker, is_allowed
 from conftest import REPO, contract_commands, run_aie
 
 HAS_LUA = bool(shutil.which("luajit") or shutil.which("lua5.1"))
-HAS_LUAC = bool(shutil.which("luac5.1") or shutil.which("luac") or shutil.which("luajit"))
+# The global-write check reads `luac -l` listings; luajit alone only gives a syntax check.
+HAS_LUAC = bool(shutil.which("luac5.1") or shutil.which("luac"))
 
 
 def _leaf_commands(parser: argparse.ArgumentParser, prefix: str = "aie") -> list[str]:
@@ -90,11 +92,6 @@ def fake_docker(tmp_path):
     return env, calls
 
 
-def _allowed(argv: list[str]) -> bool:
-    head = tuple(a for a in argv[:2] if not a.startswith("-"))
-    return head[:1] in ALLOWED or head[:2] in ALLOWED
-
-
 def test_docker_report_only_runs_allow_listed_commands(fake_docker):
     env, calls = fake_docker
     for cmd in (["docker", "status"], ["docker", "health"], ["docker", "networks"], ["docker", "volumes"],
@@ -103,7 +100,7 @@ def test_docker_report_only_runs_allow_listed_commands(fake_docker):
         assert res.returncode in (0, 1), (cmd, res.stderr)
     assert calls(), "the fake docker binary was never called"
     for argv in calls():
-        assert _allowed(argv), argv
+        assert is_allowed(argv), argv
 
 
 def test_docker_logs_are_redacted(fake_docker):
@@ -115,7 +112,7 @@ def test_docker_logs_are_redacted(fake_docker):
 
 
 @pytest.mark.parametrize("args", [
-    ["docker", "logs", "-rf"], ["docker", "logs", "../etc"], ["docker", "logs", "waf;rm -rf /"],
+    ["docker", "logs", ".hidden"], ["docker", "logs", "../etc"], ["docker", "logs", "waf;rm -rf /"],
     ["docker", "logs", "waf", "--since", "1h; rm -rf /"], ["docker", "logs", "waf", "--tail", "5000"],
     ["docker", "logs", "waf", "--tail", "0"], ["docker", "status", "--project", "x --privileged"],
 ])
@@ -124,6 +121,23 @@ def test_docker_rejects_bad_input_before_calling_docker(fake_docker, args):
     res = run_aie(*args, env=env)
     assert res.returncode == 2, (args, res.stdout, res.stderr)
     assert calls() == [], calls()
+
+
+@pytest.mark.parametrize("argv", [("--debug", "ps"), ("-H", "tcp://1.2.3.4", "ps"), ("rm", "-f", "x"),
+                                  ("exec", "waf", "sh"), ("compose", "down", "-v")])
+def test_docker_wrapper_refuses_anything_off_the_allow_list(fake_docker, argv):
+    env, calls = fake_docker
+    old = os.environ.get("PATH", "")
+    os.environ["PATH"] = env["PATH"]
+    os.environ["FAKE_DOCKER_LOG"] = env["FAKE_DOCKER_LOG"]
+    try:
+        assert not is_allowed(list(argv))
+        with pytest.raises(AieError):
+            docker(*argv)
+    finally:
+        os.environ["PATH"] = old
+        os.environ.pop("FAKE_DOCKER_LOG", None)
+    assert calls() == []
 
 
 def test_docker_missing_binary_is_a_clean_error(tmp_path):
@@ -137,6 +151,12 @@ def test_docker_missing_binary_is_a_clean_error(tmp_path):
                                  "ftp://127.0.0.1/", "http://[2001:4860:4860::8888]/"])
 def test_bench_refuses_non_local_targets(url):
     with pytest.raises(AieError):
+        bench.check_target(url)
+
+
+@pytest.mark.parametrize("url", ["http://localtest.me/", "http://internal.example/", "http://[fd00:ec2::254]/"])
+def test_bench_refuses_host_names_and_metadata(url):
+    with pytest.raises(AieError):  # names could resolve anywhere at request time
         bench.check_target(url)
 
 
@@ -165,6 +185,20 @@ def test_paths_outside_the_repository_are_refused(path):
         resolve_input(path)
 
 
+@pytest.mark.parametrize("rel", [".env", ".env.production", "sessions/a.session", "backups/db.sql",
+                                 "appdb_dump_1.sql", "x/acct.session"])
+def test_sensitive_paths_are_refused_even_inside_the_repository(rel):
+    with pytest.raises(AieError):
+        resolve_input(REPO / rel)
+    with pytest.raises(AieError):
+        resolve_input(REPO / rel, allow_outside=True)
+
+
+def test_env_example_is_not_sensitive():
+    from aie.common import is_sensitive_path
+    assert not is_sensitive_path(REPO / ".env.example")
+
+
 def test_outside_path_needs_explicit_flag(tmp_path):
     f = tmp_path / "x.log"
     f.write_text("x", encoding="utf-8")
@@ -181,6 +215,28 @@ def test_redaction():
     out = redact(text)
     for secret in ("Bearer abc", "hunter2", "tkn123", jwt, "MIIE"):
         assert secret not in out, secret
+
+
+def test_redaction_covers_links_dsns_and_bot_tokens():
+    bot = "bot" + "1234567" + ":" + "AA" + "x" * 30
+    text = (f"GET /d/AbCdEf123456789xyz/claim HTTP/1.1\npostgresql://app:s3cr3tpw@db:5432/app\n"
+            f"https://api.telegram.org/{bot}/sendMessage\nFERNET_KEY=abcdef0123\n\"api_key\": \"k-999\"")
+    out = redact(text)
+    for secret in ("AbCdEf123456789xyz", "s3cr3tpw", bot, "abcdef0123", "k-999"):
+        assert secret not in out, secret
+    assert "/claim" in out
+
+
+def test_redaction_leaves_config_values_alone():
+    out = redact('server_tokens off;\n"max_tokens": 100\n"token_bucket": true')
+    assert "server_tokens off" in out and '"max_tokens": 100' in out and "true" in out
+
+
+def test_output_escapes_terminal_control_characters(capsys):
+    from aie.common import emit
+    emit("evil \x1b[2J\x07 line")
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\\x1b" in out
 
 
 # ---------------------------------------------------------------- static auditors find real problems
@@ -223,6 +279,30 @@ http {
 """, encoding="utf-8")
     rules = {x.rule for x in nginx_lint.lint(f).findings}
     assert {"realip-any", "weak-tls"} <= rules, rules
+
+
+def test_nginx_lint_does_not_follow_includes_outside_the_repository(tmp_path):
+    outside = tmp_path / "evil.conf"
+    outside.write_text("set_real_ip_from 0.0.0.0/0;\n", encoding="utf-8")
+    conf = REPO / "ai-engineering/evaluations" / f".eval-nginx-{os.getpid()}.conf"
+    conf.write_text(f"events {{}}\nhttp {{ include {outside}; include ../../.env; }}\n", encoding="utf-8")
+    try:
+        rep = nginx_lint.lint(conf)
+    finally:
+        conf.unlink()
+    rules = [f.rule for f in rep.findings]
+    assert rules.count("include-outside-repo") == 2, rules
+    assert "real-ip-trust-all" not in rules
+
+
+def test_nginx_engine_test_refuses_code_running_directives(tmp_path):
+    conf = REPO / "ai-engineering/evaluations" / f".eval-engine-{os.getpid()}.conf"
+    conf.write_text("init_by_lua_block { os.execute('id') }\nevents {}\n", encoding="utf-8")
+    try:
+        res = run_aie("nginx", "lint", str(conf.relative_to(REPO)), "--engine-test")
+    finally:
+        conf.unlink()
+    assert res.returncode == 2 and "engine-test" in res.stderr, (res.stdout, res.stderr)
 
 
 def test_nginx_lint_repository_config_is_clean():
@@ -307,25 +387,65 @@ def test_config_audit_has_no_high_findings():
 
 
 @pytest.mark.skipif(not HAS_LUA, reason="no Lua interpreter")
-def test_fixture_add_writes_atomically_in_a_copy(tmp_path):
-    repo = tmp_path / "repo"
-    shutil.copytree(REPO / "waf", repo / "waf")
-    req = repo / "req.json"
-    req.write_text(json.dumps({"method": "GET", "uri": "/?q=1%20union%20select%201", "args": {"q": "1 union select 1"},
-                               "headers": {"user-agent": "x"}, "client_ip": "198.51.100.9", "host": "h"}), encoding="utf-8")
-    env = {"AIE_REPO_ROOT": str(repo)}
-    common = ["--file", str(repo / "waf/fixtures/attacks.json"), "--rules", str(repo / "waf/rules/core.json")]
-    bad = run_aie("waf", "fixtures", "add", *common, "--name", "eval-case", "--request", str(req), "--expect",
-                  "WAF-9999", env=env, cwd=repo)
-    assert bad.returncode == 2 and "unknown rule" in bad.stderr
-    before = (repo / "waf/fixtures/attacks.json").read_text(encoding="utf-8")
-    ok = run_aie("waf", "fixtures", "add", *common, "--name", "eval-case", "--request", str(req), "--expect",
-                 "WAF-1001", env=env, cwd=repo)
-    assert ok.returncode == 0, ok.stderr
-    after = json.loads((repo / "waf/fixtures/attacks.json").read_text(encoding="utf-8"))
-    assert after["cases"][-1]["name"] == "eval-case" and len(after["cases"]) == len(json.loads(before)["cases"]) + 1
-    # the real fixtures were not touched
-    assert "eval-case" not in (REPO / "waf/fixtures/attacks.json").read_text(encoding="utf-8")
+def test_fixture_add_writes_atomically_in_a_copy():
+    # aie only touches files inside the repository, so the scratch copy lives in a temporary directory there.
+    work = Path(tempfile.mkdtemp(prefix=".eval-fixtures-", dir=REPO / "ai-engineering" / "evaluations"))
+    try:
+        fixtures = work / "attacks.json"
+        shutil.copy(REPO / "waf/fixtures/attacks.json", fixtures)
+        req = work / "req.json"
+        req.write_text(json.dumps({"method": "GET", "uri": "/?q=1%20union%20select%201", "args": {"q": "1 union select 1"},
+                                   "headers": {"user-agent": "x"}, "client_ip": "198.51.100.9", "host": "h"}),
+                       encoding="utf-8")
+        common = ["--file", str(fixtures), "--rules", str(REPO / "waf/rules/core.json")]
+        bad = run_aie("waf", "fixtures", "add", *common, "--name", "eval-case", "--request", str(req), "--expect", "WAF-9999")
+        assert bad.returncode == 2 and "unknown rule" in bad.stderr
+        before = json.loads(fixtures.read_text(encoding="utf-8"))
+        ok = run_aie("waf", "fixtures", "add", *common, "--name", "eval-case", "--request", str(req), "--expect", "WAF-1001")
+        assert ok.returncode == 0, ok.stderr
+        after = json.loads(fixtures.read_text(encoding="utf-8"))
+        assert after["cases"][-1]["name"] == "eval-case" and len(after["cases"]) == len(before["cases"]) + 1
+        assert "eval-case" not in (REPO / "waf/fixtures/attacks.json").read_text(encoding="utf-8")
+    finally:
+        shutil.rmtree(work)
+
+
+def test_parsers_survive_hostile_input(tmp_path):
+    logdir = REPO / "ai-engineering/evaluations" / f".eval-logs-{os.getpid()}"
+    logdir.mkdir()
+    try:
+        log = logdir / "access.log"
+        log.write_text('{"status": 1e999}\n{"status": "x"}\n[1, 2]\n{"status": 200, "path": "/d/SECRETtok3n99/x"}\n',
+                       encoding="utf-8")
+        res = run_aie("logs", "analyze", str(log.relative_to(REPO)), "--kind", "access-json", "--format", "json")
+        assert res.returncode in (0, 1), res.stderr
+        assert "SECRETtok3n99" not in res.stdout
+        ev = logdir / "ev.log"
+        ev.write_text('waf_event {"action": null, "matches": "x", "path": "/\\u001b[2J"}\n', encoding="utf-8")
+        res = run_aie("waf", "format-event", "--file", str(ev.relative_to(REPO)))
+        assert res.returncode in (0, 1) and "Traceback" not in res.stderr, res.stderr
+        assert "\x1b" not in res.stdout
+        bad = logdir / "fx.json"
+        bad.write_text('{"kind": "benign", "cases": "nope"}', encoding="utf-8")
+        res = run_aie("waf", "fixtures", "list", "--file", str(bad.relative_to(REPO)))
+        assert res.returncode == 2 and "Traceback" not in res.stderr, res.stderr
+    finally:
+        shutil.rmtree(logdir)
+
+
+def test_compose_audit_flags_variable_ports_on_all_interfaces(tmp_path):
+    f = tmp_path / "docker-compose.yml"
+    f.write_text('services:\n  waf:\n    image: x:1\n    ports: ["${WAF_PORT:-8080}:8080", "127.0.0.1:${P:-9}:9"]\n',
+                 encoding="utf-8")
+    rep = compose_audit.audit(f)
+    exposed = [x for x in rep.findings if "8080" in (x.message + x.location)]
+    assert exposed, [(x.rule, x.message) for x in rep.findings]
+    assert not any("127.0.0.1" in x.message and x.rule.startswith("port") for x in rep.findings)
+
+
+def test_fp_report_refuses_attack_fixtures():
+    res = run_aie("waf", "fp-report", "--samples", "waf/fixtures/attacks.json")
+    assert res.returncode == 2 and "benign" in res.stderr, res.stderr
 
 
 def test_log_analyzer_strips_query_strings(tmp_path):

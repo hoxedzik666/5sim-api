@@ -50,20 +50,28 @@ function M.evaluate(request, compiled, opts)
   local score, total = scoring.aggregate(matches, compiled, bonus)
   local recommended = scoring.recommend(score, compiled.thresholds)
 
-  local limited = false
+  local limited, store_error = false, nil
   if stores.ratelimit and opts.ratelimit then
-    local allowed = ratelimit.check(stores.ratelimit, "rl:" .. client, opts.ratelimit.limit, opts.ratelimit.window)
+    local allowed, _, err = ratelimit.check(stores.ratelimit, "rl:" .. client, opts.ratelimit.limit, opts.ratelimit.window)
+    store_error = err
     if not allowed then
       limited = true
       if recommended == "allow" then recommended = "challenge" end
     end
   end
-  if #matches > 0 then ratelimit.mark_flagged(stores.behavior, client, compiled.behavior) end
+  -- Only validated matches flag a client: experimental rules must never lead to challenge or block,
+  -- not even indirectly through the behaviour bonus (policy section 4).
+  for _, m in ipairs(matches) do
+    if m.stage == "validated" then
+      ratelimit.mark_flagged(stores.behavior, client, compiled.behavior)
+      break
+    end
+  end
 
   return {
     mode = mode, recommended = recommended, action = scoring.action(mode, recommended), score = score,
     score_total = total, matches = matches, skipped = skipped, ratelimited = limited,
-    ruleset_version = compiled.version,
+    ruleset_version = compiled.version, store_error = store_error,
   }
 end
 

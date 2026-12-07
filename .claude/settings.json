@@ -46,12 +46,43 @@
       "Bash(nft *)",
       "Bash(git push --force *)",
       "Bash(git push -f *)",
-      "Bash(git reset --hard *)"
+      "Bash(git reset --hard *)",
+      "Bash(python3 ai-engineering/bin/aie sync *)",
+      "Bash(python3 ai-engineering/bin/aie sync)",
+      "Bash(python3 ai-engineering/bin/aie waf fixtures add *)",
+      "Bash(python3 ai-engineering/bin/aie * --allow-outside *)",
+      "Bash(python3 ai-engineering/bin/aie nginx lint * --engine-test *)",
+      "Bash(python3 ai-engineering/bin/aie nginx lint * --engine-test)",
+      "Bash(docker container rm *)",
+      "Bash(docker container stop *)",
+      "Bash(docker container kill *)",
+      "Bash(docker compose exec *)",
+      "Bash(docker exec *)",
+      "Bash(*flask db downgrade*)"
     ],
     "allow": [
-      "Bash(python3 ai-engineering/bin/aie *)",
-      "Bash(luajit waf/tests/run.lua)",
-      "Bash(lua5.1 waf/tests/run.lua)"
+      "Bash(python3 ai-engineering/bin/aie check)",
+      "Bash(python3 ai-engineering/bin/aie list)",
+      "Bash(python3 ai-engineering/bin/aie list --format json)",
+      "Bash(python3 ai-engineering/bin/aie docker status *)",
+      "Bash(python3 ai-engineering/bin/aie docker status)",
+      "Bash(python3 ai-engineering/bin/aie docker health *)",
+      "Bash(python3 ai-engineering/bin/aie docker health)",
+      "Bash(python3 ai-engineering/bin/aie docker networks *)",
+      "Bash(python3 ai-engineering/bin/aie docker networks)",
+      "Bash(python3 ai-engineering/bin/aie docker volumes *)",
+      "Bash(python3 ai-engineering/bin/aie docker volumes)",
+      "Bash(python3 ai-engineering/bin/aie docker images *)",
+      "Bash(python3 ai-engineering/bin/aie docker images)",
+      "Bash(python3 ai-engineering/bin/aie docker report *)",
+      "Bash(python3 ai-engineering/bin/aie docker report)",
+      "Bash(python3 ai-engineering/bin/aie compose audit *)",
+      "Bash(python3 ai-engineering/bin/aie dockerfile audit *)",
+      "Bash(python3 ai-engineering/bin/aie nginx lint waf/conf/nginx.conf *)",
+      "Bash(python3 ai-engineering/bin/aie nginx lint waf/conf/nginx.conf)",
+      "Bash(python3 ai-engineering/bin/aie lua check *)",
+      "Bash(python3 ai-engineering/bin/aie diag deps *)",
+      "Bash(python3 ai-engineering/bin/aie diag deps)"
     ]
   }
 }

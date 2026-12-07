@@ -16,8 +16,28 @@ M.STAGES = { experimental = true, validated = true, disabled = true }
 M.CATEGORIES = { sqli = true, xss = true, traversal = true, rce = true, lfi = true, scanner = true,
                  protocol = true, honeypot = true, bot = true, policy = true }
 M.DEFAULT_TRANSFORMS = { "urldecode_multi", "lowercase" }
+M.MIN_VALUE_LEN = 2
 
 local function add(errs, msg) errs[#errs + 1] = msg end
+
+-- Lua patterns backtrack without a time bound: (.-)(.-)(.-)x takes seconds on a few hundred bytes.
+-- Allow at most one unbounded wildcard and require the pattern to compile (Lua checks lazily, so it is
+-- tried against several subjects).
+M.PATTERN_PROBES = { "", "a", "union select 1", "%", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/x/../y?z=1" }
+function M.pattern_problem(p)
+  for _, probe in ipairs(M.PATTERN_PROBES) do
+    local ok, err = pcall(string.find, probe, p)
+    if not ok then return "invalid Lua pattern (" .. tostring(err):gsub("^.-: ", "") .. ")" end
+  end
+  local stripped = p:gsub("%%.", "")                   -- drop escapes such as %. %- %%
+  local wild = 0
+  for _ in stripped:gmatch("%.[%-%*%+]") do wild = wild + 1 end
+  for _ in stripped:gmatch("%[[^%]]*%][%-%*%+]") do wild = wild + 1 end
+  if wild > 1 then
+    return "pattern has " .. wild .. " unbounded wildcards (at most 1: backtracking can stall a worker)"
+  end
+  return nil
+end
 
 -- validate(ruleset) -> errors (array of strings; empty when valid)
 function M.validate(rs)
@@ -29,6 +49,24 @@ function M.validate(rs)
   if type(th) ~= "table" or type(th.challenge) ~= "number" or type(th.block) ~= "number"
       or th.challenge <= 0 or th.block < th.challenge then
     add(errs, "thresholds need numbers 0 < challenge <= block")
+  end
+  local beh = rs.behavior
+  if beh ~= nil then
+    if type(beh) ~= "table" then add(errs, "behavior must be an object")
+    else
+      for _, k in ipairs({ "window", "flagged", "score" }) do
+        if type(beh[k]) ~= "number" or beh[k] <= 0 then add(errs, "behavior." .. k .. " must be a positive number") end
+      end
+    end
+  end
+  if rs.category_caps ~= nil then
+    if type(rs.category_caps) ~= "table" then add(errs, "category_caps must be an object")
+    else
+      for cat, cap in pairs(rs.category_caps) do
+        if not M.CATEGORIES[cat] then add(errs, "category_caps: unknown category " .. tostring(cat)) end
+        if type(cap) ~= "number" or cap <= 0 then add(errs, "category_caps." .. tostring(cat) .. " must be a positive number") end
+      end
+    end
   end
   if type(rs.rules) ~= "table" or #rs.rules == 0 then
     add(errs, "rules must be a non-empty array"); return errs
@@ -57,10 +95,20 @@ function M.validate(rs)
       end
       if not detectors.OPERATORS[r.operator] then add(errs, w .. ": unknown operator " .. tostring(r.operator))
       elseif r.operator == "contains_any" then
-        if type(r.values) ~= "table" or #r.values == 0 then add(errs, w .. ": contains_any needs a non-empty values array") end
-      elseif type(r.value) ~= "string" or r.value == "" then add(errs, w .. ": " .. r.operator .. " needs a non-empty value")
-      elseif r.operator == "pattern" and not pcall(string.find, "", r.value) then
-        add(errs, w .. ": invalid Lua pattern")
+        if type(r.values) ~= "table" or #r.values == 0 then add(errs, w .. ": contains_any needs a non-empty values array")
+        else
+          for j, v in ipairs(r.values) do
+            -- an empty string matches every request; anything but a string errors on every request
+            if type(v) ~= "string" or #v < M.MIN_VALUE_LEN then
+              add(errs, w .. ": values[" .. j .. "] must be a string of at least " .. M.MIN_VALUE_LEN .. " characters")
+            end
+          end
+        end
+      elseif type(r.value) ~= "string" or #r.value < M.MIN_VALUE_LEN then
+        add(errs, w .. ": " .. r.operator .. " needs a value of at least " .. M.MIN_VALUE_LEN .. " characters")
+      elseif r.operator == "pattern" then
+        local perr = M.pattern_problem(r.value)
+        if perr then add(errs, w .. ": " .. perr) end
       end
     end
   end

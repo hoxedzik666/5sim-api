@@ -39,11 +39,28 @@ function T.ratelimit_turns_allow_into_challenge(t)
   t.eq(core.evaluate(clean, ruleset("validated"), opts).action, "allow")
   local d = core.evaluate(clean, ruleset("validated"), opts); t.eq(d.action, "challenge"); t.eq(d.ratelimited, true)
 end
-function T.behavior_bonus_after_flagged(t)
-  local rs, beh = ruleset("experimental"), store()
+function T.validated_match_flags_client_for_behavior_bonus(t)
+  local rs, beh = ruleset("validated"), store()
   local clean = { method = "GET", uri = "/", args = {}, headers = {}, client_ip = "192.0.2.1" }
-  core.evaluate(req, rs, { stores = { behavior = beh } })      -- flagged once (experimental match still flags)
+  core.evaluate(req, rs, { stores = { behavior = beh } })      -- validated match flags the client
   local d = core.evaluate(clean, rs, { mode = "enforce", stores = { behavior = beh } })
   t.eq(d.score, 10); t.eq(d.action, "challenge")
+end
+function T.experimental_matches_never_lead_to_challenge(t)
+  local rs, beh = ruleset("experimental"), store()
+  local clean = { method = "GET", uri = "/", args = {}, headers = {}, client_ip = "192.0.2.1" }
+  for _ = 1, 10 do core.evaluate(req, rs, { mode = "enforce", stores = { behavior = beh } }) end
+  for _, mode in ipairs({ "challenge", "enforce" }) do
+    local d = core.evaluate(clean, rs, { mode = mode, stores = { behavior = beh } })
+    t.eq(d.score, 0); t.eq(d.action, "allow")
+    t.eq(core.evaluate(req, rs, { mode = mode, stores = { behavior = beh } }).action, "allow")
+  end
+end
+function T.ratelimit_store_error_fails_open_and_is_reported(t)
+  local broken = { incr = function() return nil, "no memory" end }
+  local clean = { method = "GET", uri = "/", args = {}, headers = {}, client_ip = "192.0.2.3" }
+  local d = core.evaluate(clean, ruleset("validated"), { mode = "enforce", stores = { ratelimit = broken },
+                                                         ratelimit = { limit = 1, window = 60 } })
+  t.eq(d.action, "allow"); t.eq(d.store_error, "no memory")
 end
 return T

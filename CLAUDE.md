@@ -49,9 +49,10 @@ independent work, never let two agents edit the same file, and check their chang
 Second domain next to the Delivery Hub: the OpenResty/Lua WAF in `waf/`, Docker, reverse proxy and
 monitoring. Agents and skills there are generated from `ai-engineering/canonical/` - edit the canonical
 source and run `python3 ai-engineering/bin/aie sync`; `aie check`, `aie test all` and
-`aie config audit --fail-on high` are the gates (also in CI). Start multi-step WAF/infra work with the
-`waf-project-manager` subagent or a workflow skill (`waf-new-rule`, `waf-new-module`,
-`docker-service-onboarding`, ...). MCP servers in `ai-engineering/docs/mcp.md` are proposals only.
+`aie config audit --fail-on high` are the gates (also in CI). Start multi-step WAF/infra work with a workflow skill
+(`waf-new-rule`, `waf-new-module`, `docker-service-onboarding`, ...) in the main session. Claude
+subagents cannot start subagents, so `waf-project-manager` run as a subagent returns a delegation plan
+and the main session dispatches the specialists. MCP servers in `ai-engineering/docs/mcp.md` are proposals only.
 
 ## Skills
 

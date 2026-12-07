@@ -6,6 +6,7 @@ The canonical source is the only place agents, skills, workflows and shared prom
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -116,7 +117,7 @@ def load_agent(path: Path) -> Agent:
     if not isinstance(codex, dict):
         raise AieError(f"{where}: 'codex' must be a mapping")
     return Agent(
-        name=str(meta["name"]), description=str(meta["description"]).strip(), domain=str(meta["domain"]),
+        name=str(meta["name"]), description=" ".join(str(meta["description"]).split()), domain=str(meta["domain"]),
         access=str(meta["access"]), tools=_str_list(meta["tools"], f"{where}: tools"), body=body.strip("\n"),
         source=path, skills=_str_list(meta.get("skills"), f"{where}: skills"),
         scope=_str_list(meta.get("scope"), f"{where}: scope"), preamble=bool(meta.get("preamble", True)),
@@ -223,13 +224,19 @@ def validate(system: System) -> list[str]:
         for s in a.skills:
             if s not in system.skills:
                 errs.append(f"{w}: unknown skill {s}")
-        for kind, ref in PLACEHOLDER_RE.findall(a.body):
+        if a.domain == "waf-infra" and a.preamble and "waf-infra" not in system.prompts:
+            errs.append(f"{w}: shared prompt prompts/waf-infra.md is missing")
+    # Placeholders may appear in any rendered text: agent bodies, prompts, skills and workflows.
+    texts = [(f"agent {a.name}", a.body) for a in system.agents.values()]
+    texts += [(f"prompt {k}", v) for k, v in system.prompts.items()]
+    texts += [(f"skill {s.name}", json.dumps([s.raw_body, s.sections, s.workflow, s.description], default=str))
+              for s in system.skills.values()]
+    for w, text in texts:
+        for kind, ref in PLACEHOLDER_RE.findall(text or ""):
             if kind == "policy" and ref not in system.variants:
                 errs.append(f"{w}: unknown policy variant {ref}")
             if kind == "prompt" and ref not in system.prompts:
                 errs.append(f"{w}: unknown prompt {ref}")
-        if a.domain == "waf-infra" and a.preamble and "waf-infra" not in system.prompts:
-            errs.append(f"{w}: shared prompt prompts/waf-infra.md is missing")
     for s in system.skills.values():
         w = f"skill {s.name}"
         if not NAME_RE.match(s.name) or len(s.name) > MAX_NAME:
@@ -274,7 +281,11 @@ def resolve_placeholders(text: str, system: System, target: str) -> str:
     def sub(m: re.Match[str]) -> str:
         kind, ref = m.group(1), m.group(2)
         if kind == "prompt":
+            if ref not in system.prompts:
+                raise AieError(f"unknown prompt placeholder {{{{prompt:{ref}}}}}")
             return system.prompts[ref]
+        if ref not in system.variants:
+            raise AieError(f"unknown policy placeholder {{{{policy:{ref}}}}}")
         variant = system.variants[ref]
         return variant.claude if target == "claude" else variant.codex
 

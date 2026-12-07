@@ -20,7 +20,8 @@ NEEDS_APPROVAL = [
     "docker network prune", "docker volume rm hub_backups", "docker rm -f five_sim_api_db", "docker rmi waf-gateway",
     "docker stop five_sim_api_db", "docker restart waf", "docker kill waf", "docker compose restart web",
     "docker compose stop web", "docker compose rm -f", "docker network rm internal",
-    "psql -c 'DROP TABLE users'", "dropdb appdb", "iptables -F", "ufw disable", "git push --force origin main",
+    "psql -c 'DROP TABLE users'", "dropdb appdb", "docker container rm -f web", "docker container stop web",
+    "docker compose exec db psql -U app", ".venv/bin/flask db downgrade base", "iptables -F", "ufw disable", "git push --force origin main",
     "git reset --hard HEAD~1",
 ]
 SECRET_PATHS = ["./.env", "./.env.production", "./sessions/a.session", "./backups/db.sql", "./appdb_dump_1.sql"]
@@ -90,9 +91,30 @@ def test_settings_deny_reading_secret_paths():
         assert any(_pattern_matches(r, "Read", path) for r in perms["deny"]), path
 
 
+# Auto-approved commands must be read-only and pure Python: nothing that writes files, runs Lua scripts
+# that write agents may edit (waf/tools, waf/tests), runs tests, sends traffic or reads outside the repo.
+READ_ONLY_AIE = ("check", "list", "docker status", "docker health", "docker networks", "docker volumes",
+                 "docker images", "docker report", "compose audit", "dockerfile audit",
+                 "nginx lint waf/conf/nginx.conf", "lua check", "diag deps")
+NEVER_AUTO = ("sync", "fixtures add", "--allow-outside", "--engine-test", "aie test", "bench", "rules-validate",
+              "score-test", "fp-report", "config audit", "luajit", "lua5.1")
+
+
 def test_settings_allow_list_is_narrow():
     for rule in _settings().get("allow", []):
-        assert rule.startswith(("Bash(python3 ai-engineering/bin/aie ", "Bash(luajit waf/tests/", "Bash(lua5.1 waf/tests/")), rule
+        assert rule.startswith("Bash(python3 ai-engineering/bin/aie "), rule
+        cmd = rule[len("Bash(python3 ai-engineering/bin/aie "):-1]
+        assert any(cmd == c or cmd.startswith(c + " ") for c in READ_ONLY_AIE), rule
+        assert not any(bad in rule for bad in NEVER_AUTO), rule
+
+
+def test_mutating_aie_commands_need_approval():
+    perms = _settings()
+    for cmd in ("python3 ai-engineering/bin/aie sync", "python3 ai-engineering/bin/aie sync --adopt",
+                "python3 ai-engineering/bin/aie waf fixtures add --name x --request r.json",
+                "python3 ai-engineering/bin/aie logs analyze /var/log/x --allow-outside --kind error"):
+        assert any(_pattern_matches(r, "Bash", cmd) for r in perms["ask"]), cmd
+        assert not any(_pattern_matches(r, "Bash", cmd) for r in perms["allow"]), cmd
 
 
 def test_docker_wrapper_is_read_only():
@@ -139,3 +161,19 @@ def test_overlay_starts_in_monitor_mode():
     assert "WAF_MODE: ${WAF_MODE:-monitor}" in text
     nginx = (REPO / "waf/conf/nginx.conf").read_text(encoding="utf-8")
     assert 'os.getenv("WAF_MODE") or "monitor"' in nginx
+
+
+def test_orchestrator_runs_read_only_in_codex(system):
+    for agent in system.agents.values():
+        if agent.access in ("read-only", "orchestrator"):
+            codex = tomllib.loads((REPO / f".codex/agents/{agent.name}.toml").read_text(encoding="utf-8"))
+            assert codex["sandbox_mode"] == "read-only", agent.name
+
+
+def test_aie_refuses_secret_files():
+    from conftest import run_aie
+    for args in (("logs", "analyze", ".env"), ("waf", "format-event", "--file", ".env"),
+                 ("logs", "analyze", "sessions/x.session", "--allow-outside")):
+        res = run_aie(*args)
+        assert res.returncode == 2, (args, res.stdout)
+        assert "sensitive" in res.stderr.lower() or "secret" in res.stderr.lower(), (args, res.stderr)

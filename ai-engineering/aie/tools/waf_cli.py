@@ -120,16 +120,28 @@ def validate_request(req: Any, where: str) -> list[str]:
     return errs
 
 
+SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key",
+                     "x-auth-token"}
+PLACEHOLDER = "[REDACTED]"
+FIXTURE_LINK = re.compile(r"/d/fixture-[A-Za-z0-9_-]+")
+
+
 def _looks_like_credential(req: Any) -> bool:
-    """Fixtures are synthetic: refuse values the redactor would mask (auth headers, tokens, JWTs, keys).
-    Placeholders containing "redacted" are allowed so tests can still exercise sensitive header names."""
+    """Fixtures are synthetic. Sensitive headers may only carry the exact placeholder "[REDACTED]", and no
+    other value may contain anything the redactor would mask (tokens, JWTs, keys, passwords, DSNs)."""
     if not isinstance(req, dict):
         return False
-    pairs: list[str] = [f"{k}: {v}" for k, v in (req.get("headers") or {}).items()] if isinstance(req.get("headers"), dict) else []
+    headers = req.get("headers") if isinstance(req.get("headers"), dict) else {}
+    for k, v in headers.items():
+        if str(k).lower() in SENSITIVE_HEADERS and v != PLACEHOLDER:
+            return True
+    pairs = [f"{k}: {v}" for k, v in headers.items() if str(k).lower() not in SENSITIVE_HEADERS]
     if isinstance(req.get("args"), dict):
         pairs += [f"{k}={v}" for k, v in req["args"].items()]
     pairs += [str(req.get("uri", "")), str(req.get("body", ""))]
-    return any(redact(p) != p and "redacted" not in p.lower() for p in pairs)
+    # Delivery links in fixtures must use obviously synthetic tokens: /d/fixture-...
+    pairs = [FIXTURE_LINK.sub("/d/[REDACTED]", p) for p in pairs]
+    return any(redact(p) != p for p in pairs)
 
 
 def validate_fixtures(path: Path, rules_path: Path | None = None) -> list[str]:
@@ -223,9 +235,11 @@ def validate_event(e: dict[str, Any]) -> list[str]:
 
 
 def format_event(e: dict[str, Any]) -> str:
-    rules = ", ".join(f"{m.get('id')}({m.get('category')},{m.get('score')},{m.get('stage')})" for m in e.get("matches", []))
+    matches = e.get("matches") if isinstance(e.get("matches"), list) else []
+    rules = ", ".join(f"{m.get('id')}({m.get('category')},{m.get('score')},{m.get('stage')})"
+                      for m in matches if isinstance(m, dict))
     return redact(
-        f"[{e.get('mode')}] {e.get('action', '?').upper()} (recommended {e.get('recommended')}) "
+        f"[{e.get('mode')}] {str(e.get('action') or '?').upper()} (recommended {e.get('recommended')}) "
         f"score {e.get('score')}/{e.get('score_total')} {e.get('method')} {e.get('host')}{e.get('path')} "
         f"from {e.get('client_ip')} req={e.get('request_id')} rules={rules or '-'} ruleset={e.get('ruleset_version')}"
         + (" RATELIMITED" if e.get("ratelimited") else "")
@@ -286,6 +300,8 @@ def cmd_fp_report(a: argparse.Namespace) -> int:
     for src in sources:
         for e in validate_fixtures(src):
             raise AieError(e)
+        if load_json(src).get("kind") != "benign":
+            raise AieError(f"{src.name}: fp-report takes benign fixtures only (kind: benign)")
         for res in score(rules, fixtures=src)["results"]:
             count += 1
             if res.get("matched"):
@@ -378,13 +394,22 @@ def cmd_fixtures(a: argparse.Namespace) -> int:
         emit(f"{path.name}: {'ok' if not errs else str(len(errs)) + ' problem(s)'}")
         return 1 if errs else 0
     data = load_json(path)
+    if not isinstance(data, dict) or not isinstance(data.get("cases"), list):
+        raise AieError(f"{path.name}: needs kind attack|benign and a cases array")
     if a.fixtures_cmd == "list":
-        for c in data.get("cases", []):
-            emit(f"{c.get('name'):40} {','.join(c.get('expect') or []) or '-':24} {c['request'].get('method')} {c['request'].get('uri')}")
+        for c in data["cases"]:
+            if not isinstance(c, dict):
+                continue
+            req = c.get("request") if isinstance(c.get("request"), dict) else {}
+            expect = c.get("expect") if isinstance(c.get("expect"), list) else []
+            emit(f"{str(c.get('name')):40} {','.join(map(str, expect)) or '-':24} {req.get('method')} {req.get('uri')}")
         return 0
     # add
     request = load_json(resolve_input(a.request))
-    request = request.get("request", request)
+    if isinstance(request, dict) and isinstance(request.get("request"), dict):
+        request = request["request"]
+    if not isinstance(request, dict):
+        raise AieError("the --request file must hold a JSON object (or {\"request\": {...}})")
     case: dict[str, Any] = {"name": a.name}
     if data.get("kind") == "attack":
         case["expect"] = [e.strip() for e in (a.expect or "").split(",") if e.strip()]

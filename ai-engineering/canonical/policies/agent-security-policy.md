@@ -38,14 +38,22 @@ approves each such action in the conversation.
 - Run a tool on untrusted input through a shell. Every `aie` command builds a fixed argv list.
 - Counter-attacks, scanning or load tests against systems the owner does not run. `aie bench`
   refuses public addresses.
-- Print, log or commit secrets. `aie` redacts Authorization, Cookie, tokens, JWTs and private keys;
-  WAF events (`waf-event-schema`) never contain header values, cookies or bodies.
+- Print, log or commit secrets. Every line `aie` prints (stdout and errors) goes through `redact()`:
+  credential headers, `key=value`/`"key": "value"` pairs whose key names a password, secret, token,
+  API/access/private key, Fernet key, session or credential, JWTs, PEM private keys, Bearer tokens,
+  Telegram bot tokens, `user:password@` DSNs and Delivery Hub `/d/<token>` links; control characters
+  are escaped. WAF events (`waf-event-schema`) never contain header values, cookies, bodies or link
+  tokens, and the WAF access log masks `/d/<token>`. Redaction is pattern-based, so it is a backstop:
+  tools also refuse to read `.env*`, `sessions/`, `backups/`, `*.session` and `appdb_dump_*.sql`
+  at all, even with `--allow-outside`.
 - An agent widening its own permissions (editing `.claude/settings.json`, `.codex/config.toml` or its
   own definition to gain tools). Agent definitions change only through the canonical source and review.
 
 ## 4. WAF rule lifecycle
 
-1. New rule: `stage: experimental`, scored but never enforced (engine guarantees this; tested).
+1. New rule: `stage: experimental`, reported in `score_total` but never counted in `score`, never
+   flags the client for the behaviour bonus and so never challenges or blocks (engine guarantees this;
+   `waf/tests/test_core.lua` tests it).
 2. Validation: attack fixtures match, benign fixtures do not (`aie waf score-test`, `aie waf fp-report`).
 3. Promotion to `stage: validated` in a reviewed change with the owner's approval.
 4. Mode changes (`monitor` -> `challenge` -> `enforce`) are owner decisions, recorded in an ADR.

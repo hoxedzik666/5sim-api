@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
-import socket
 import time
 import urllib.error
 import urllib.parse
@@ -22,20 +21,23 @@ from .diagnostics import _NoRedirect
 
 MAX_REQUESTS = 5000
 MAX_CONCURRENCY = 64
+CLOUD_METADATA_V6 = ipaddress.ip_network("fd00:ec2::/64")
 
 
 def check_target(url: str) -> None:
+    """Only IP literals (or localhost) in loopback/private ranges: a host name could be re-resolved to a
+    public address between this check and the requests (DNS rebinding)."""
     parts = urllib.parse.urlparse(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise AieError("target must be an http(s) URL")
+    if parts.hostname == "localhost":
+        return
     try:
-        infos = socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
-    except socket.gaierror as exc:
-        raise AieError(f"cannot resolve {parts.hostname}: {exc}") from exc
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if not (ip.is_loopback or ip.is_private) or ip.is_link_local:
-            raise AieError(f"{parts.hostname} resolves to {ip}: bench only targets loopback or private addresses")
+        ip = ipaddress.ip_address(parts.hostname)
+    except ValueError as exc:
+        raise AieError(f"{parts.hostname}: use an IP address (or localhost); host names are not benchmarked") from exc
+    if not (ip.is_loopback or ip.is_private) or ip.is_link_local or ip.is_multicast or ip in CLOUD_METADATA_V6:
+        raise AieError(f"{ip}: bench only targets loopback or private addresses")
 
 
 def percentile(sorted_values: list[float], q: float) -> float:
@@ -53,7 +55,7 @@ def bench(url: str, requests: int, concurrency: int, timeout: float) -> dict:
     if not 0 < timeout <= 60:
         raise AieError("--timeout must be in (0, 60]")
     check_target(url)
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)  # never via a proxy
 
     def one(_: int) -> tuple[float, int | None]:
         t0 = time.perf_counter()

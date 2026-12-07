@@ -87,7 +87,15 @@ Mode changes away from `monitor` are owner decisions (`operational-readiness`).
 | Invalid ruleset at startup | `init_by_lua` raises; OpenResty does not start (loud failure, caught by healthcheck/CI `aie waf rules-validate`) |
 | Ruleset missing at request time | pass, `waf: ruleset not loaded` at ERR |
 | Lua error in evaluate | pass, `waf: evaluation error` at ERR |
-| Shared dict full / nil | count treated as allowed, error returned to the caller |
+| Shared dict full / nil | count treated as allowed; the decision carries `store_error` and the adapter logs it at ERR |
+| Invalid `WAF_MODE` or a regex rule that does not compile | `init_by_lua` raises; OpenResty does not start |
+
+### Inspection limits (known blind spots)
+
+Only the first 100 query arguments and 60 headers are read (`ngx_adapter.lua`), at most 200 values
+per target (`inspectors.lua`), and each value is truncated to 8 KB before transforms
+(`normalize.lua`). A payload past those limits is not inspected; the upstream must still validate its
+input. Raise the limits only with a benchmark (`waf-performance-review`).
 
 ## 7. Performance budget
 

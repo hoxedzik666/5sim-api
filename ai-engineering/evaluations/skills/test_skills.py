@@ -71,7 +71,7 @@ def test_skill_tools_exist(system):
                 assert any(tool == c or tool.startswith(c + " ") for c in commands), (skill.name, tool)
         for mention in re.findall(r"`(aie [a-z][a-z -]*?)`", text):
             mention = mention.strip()
-            assert any(mention == c or mention.startswith(c + " ") or c.startswith(mention) for c in commands), \
+            assert any(mention == c or mention.startswith(c + " ") or c.startswith(mention + " ") for c in commands), \
                 (skill.name, mention)
 
 
