@@ -5,7 +5,7 @@ description: Procedure for any PostgreSQL change in the Delivery Hub - model cha
 # Safe schema change
 
 The schema is owned by Alembic (Flask-Migrate): `app/models.py` plus `migrations/versions/`
-(`0001_initial_schema`, `0002_legacy_data`). Never edit an applied migration; add a new one.
+(`0001`-`0011`; `flask db heads` shows the newest). Never edit an applied migration; add a new one.
 Flask CLI from the venv: `POSTGRES_HOST=localhost FLASK_APP=wsgi .venv/bin/flask ...`.
 
 1. **Inventory (read-only):** the models and every query on the tables involved; `flask db current`

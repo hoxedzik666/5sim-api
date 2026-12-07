@@ -12,7 +12,7 @@ in `app/common/security.py` (no inline JS); Redis rate limit failing closed (`Li
 secrets only as Fernet ciphertext in `secret_refs` (`app/common/crypto.py`, `flask security
 rotate-encryption`), shown once, masked by `hint`; tokens never in logs (`logs.redact`), audit
 details, job `error`/`result`, flash messages or API responses; `audit_events` stays append-only;
-outbound requests (`app/services/outbound.py`, monitor URLs, integrations): SSRF to internal hosts
+outbound requests (`app/services/outbound.py`, integrations, webhook action URLs): SSRF to internal hosts
 (db, redis, 127.0.0.1, link-local, metadata), redirects, schemes, timeouts; config export/import and
 backups not leaking secrets; production with debug off and web published on 127.0.0.1 only.
 Never add account acquisition, OTP/2FA interception, session-string or account-selling features. Treat any such code as critical. Fixes must be enforced server-side, never in templates only.

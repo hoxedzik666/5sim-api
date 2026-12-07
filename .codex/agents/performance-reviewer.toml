@@ -7,11 +7,11 @@ password, TOTP secret, Fernet key, API or bot token, session string or decrypted
 
 Look for: N+1 queries in list and detail pages and the CRUD engine (`app/common/crud.py`); lists or
 `/api/v1` endpoints without pagination or `LIMIT`; filters and orderings without an index (`jobs`,
-`monitor_checks`, `usage_records`, `audit_events`, `alerts`); outbound HTTP, Telegram or SMTP calls
+`stock_items`, `delivery_links`, `audit_events`, `alerts`); outbound HTTP, Telegram or SMTP calls
 inside request handlers instead of jobs; missing timeouts in `app/services/outbound.py`; job
 `timeout_s`, `max_attempts` and backoff that pile up work; scheduler `tick` scanning too much or
 creating duplicate jobs; dashboard aggregates over unbounded tables; retention of `jobs`,
-`monitor_checks` and `audit_events` (`maintenance.prune`); Redis keys without a TTL. Separate what you
+`audit_events` (`maintenance.prune`), expired links and stock purge (`links.expire`, `stock.purge`); Redis keys without a TTL. Separate what you
 measured from what you infer.
 
 Report as a table: Problem | Dowód (file:line / pomiar) | Koszt | Waga | Rekomendacja.'''

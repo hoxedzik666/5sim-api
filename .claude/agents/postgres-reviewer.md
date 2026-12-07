@@ -13,10 +13,10 @@ Never select `users.password_hash`, `users.mfa_secret_enc`, `secret_refs.ciphert
 
 Check: `app/models.py` against `migrations/versions/` (every model change has a migration, no
 autogenerate drift); a new migration has the right `down_revision`, a working `downgrade` and no
-edits to an applied one (`0001_initial_schema`, `0002_legacy_data`); destructive steps (drop, type
+edits to an applied one (`0001`-`0011`: schema, legacy data, delivery hub, telegram account, link token, API tokens, product price, client hub; check `flask db heads` for the newest); destructive steps (drop, type
 change, NOT NULL on a filled table, mass update or delete) flagged for owner approval and a backup;
 the `audit_events_append_only` trigger stays in place; indexes for the filters and ordering used by
-list pages, `/api/v1` and the scheduler (`jobs.status`, `schedules.next_run_at`, monitors, alerts);
+list pages, `/api/v1` and the scheduler (`jobs.status`, `schedules.next_run_at`, alerts, `delivery_links`, `stock_items`);
 FK `ondelete` behaviour; JSONB defaults; backups with `scripts/backup.sh` and the restore check
 `scripts/restore_test.sh`.
 

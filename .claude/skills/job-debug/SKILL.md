@@ -1,6 +1,6 @@
 ---
 name: job-debug
-description: Root-cause diagnosis of Delivery Hub background job problems - jobs stuck in queued or running, failures and retries, delivery actions (webhook, bot message), link expiry or secret purge that do not run, schedules, monitors or alerts that do not fire, worker or scheduler not running, notifications not sent. Use when a job, schedule, monitor check, alert notification, bot sync or backup misbehaves.
+description: Root-cause diagnosis of Delivery Hub background job problems - jobs stuck in queued or running, failures and retries, delivery actions (webhook, bot message), link expiry or secret purge that do not run, schedules or alerts that do not fire, worker or scheduler not running, notifications not sent. Use when a job, schedule, alert notification, bot message, delivery action or backup misbehaves.
 ---
 # Job debugging
 
@@ -14,16 +14,17 @@ call external services (integrations, Telegram Bot API, SMTP) to test a fix unle
 2. Queue: `push` puts only the job id on the RQ queue `hub-<dbname>` (`RQ_QUEUE` overrides), RQ id
    `<queue>-<job id>-<attempt>`. Redis down -> the job becomes `failed` / `queue_unavailable` (503).
 3. Worker (`flask jobs worker`): `run_job` sets `running`, increments `attempts` and calls the
-   handler from `app/jobs/handlers.py` (`integration.test`, `bot.sync`, `monitor.check`,
-   `alert.notify`, `budget.evaluate`, `maintenance.prune`, `backup.create`). Errors are redacted
+   handler from `app/jobs/handlers.py` (`integration.test`, `alert.notify`, `channel.test`,
+   `maintenance.prune`, `backup.create`, `delivery.action`, `links.expire`, `stock.purge`, `price.refresh`, and
+   the `tg_*` handlers on the separate `telegram` queue). Errors are redacted
    into `jobs.error`; retries go back to `queued` with backoff `BACKOFF_S` (delayed in RQ until the
    worker's built-in scheduler releases them) up to `max_attempts`; `PermanentJobError` fails at once;
    `timeout_s` stops slow work. Statuses: `queued|running|succeeded|failed|cancelled`.
 4. Scheduler (`flask jobs scheduler`, every 30 s): `tick` under `pg_try_advisory_xact_lock` creates
-   jobs for due `schedules` (`next_run_at`), enabled monitors past `interval_s` and `SYSTEM_JOBS`
-   (budgets hourly, prune daily). `flask jobs tick` runs one tick and creates jobs - only on purpose.
+   jobs for due `schedules` (`next_run_at`) and `SYSTEM_JOBS` (`links.expire` 5 min, `stock.purge` and
+   `price.refresh` hourly, `maintenance.prune` daily). `flask jobs tick` runs one tick and creates jobs - only on purpose.
 5. Outbound: `app/services/outbound.py` (HTTP checks, Telegram Bot API, SMTP, `OUTBOUND_TIMEOUT_SEC`);
-   results land in `monitor_checks`, `alerts`, `usage_records`.
+   results land in `alerts`, `delivery_links`, `stock_items` and the job `result`.
 6. View: `/jobs/<id>` and `/api/v1/jobs/<id>` (their cancel/retry actions change state - not for diagnosis).
 
 ## Evidence (read-only)
@@ -41,7 +42,7 @@ call external services (integrations, Telegram Bot API, SMTP) to test a fix unle
 ## Typical causes
 - `queued` forever: worker not running, web and worker on different databases/queues, Redis unreachable.
 - `running` forever: worker killed mid-job; check the worker log and `timeout_s`.
-- Schedule or monitor never runs: scheduler not running, `enabled` false, `next_run_at` empty or in
+- Schedule never runs: scheduler not running, `enabled` false, `next_run_at` empty or in
   the future, idempotency key already used for this time bucket.
 - The same failure on every attempt: a permanent error that should raise `PermanentJobError`.
 
