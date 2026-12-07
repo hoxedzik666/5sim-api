@@ -33,6 +33,8 @@ dist/
 coverage.xml
 htmlcov/
 *.log
+# synthetic fixture for the aie log analyzer evaluation (documentation IPs, placeholder token)
+!ai-engineering/evaluations/tools/sample_access.log
 node_modules/
 test-results/
 playwright-report/
