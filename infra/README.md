@@ -224,7 +224,7 @@ for n in $(python3 -c "import yaml;print(' '.join(yaml.safe_load(open('infra/com
 | 3 WAF control | waf-redis (`waf-redis/start.sh`), waf-db (`waf-db/initdb/`), panels-migrate, event-sink, waf-publisher, gateway `WAF_REDIS_*` | schedule `TARGET=waf DB_CONTAINER=platform-waf-db-1 bash scripts/backup.sh` next to the hub backup and copy both off the host |
 | 4 Panels | mgmt-gateway (`mgmt/nginx.conf`, `pki/`), waf-panel, infra-admin, infra-status, socket-proxy, `host/platform-status.*` | test from outside WireGuard and without a client certificate: closed |
 | 5-7 Deception | `gateway/*` | apps stay `monitor` until the owner switches |
-| 8 Next app | new `apps.d/<app>.conf`, `app-<n>-public`, `admin-<n>`, `data-<n>` networks | `docker-service-onboarding` workflow |
+| 8 Next app | an entry in `gateway/apps.json` (mode monitor) and an upstream in `gateway/upstreams.conf`, `app-<n>-public`, `admin-<n>`, `data-<n>` networks | `docker-service-onboarding` workflow |
 
 Rollback for every phase: the previous compose files in the repository root are unchanged; phase 4
 rollback = stop the management services (public site unaffected).
