@@ -55,7 +55,7 @@ cleanup() {
     if ((KEEP)); then echo "kept v2bak resources (--keep)" >&2; return; fi
     dc down -v --remove-orphans >/dev/null 2>&1 || true
     docker ps -aq --filter label=platform.backup=restore-verify --filter name=^/v2bak-verify- | xargs -r docker rm -f -v >/dev/null 2>&1 || true
-    rm -rf --one-file-system -- "$DRILL_DIR/root" "$DRILL_DIR/pm" "$DRILL_DIR/var" "$DRILL_DIR/dr" "$DRILL_DIR/secrets" \
+    rm -rf --one-file-system -- "${DRILL_DIR:?}/root" "${DRILL_DIR:?}/pm" "${DRILL_DIR:?}/var" "$DRILL_DIR/dr" "$DRILL_DIR/secrets" \
         "$DRILL_DIR/hubsrc" "$DRILL_DIR/s3.env" "$DRILL_DIR/dr-cache"
     echo "cleanup done (exit $rc); evidence in $EV" >&2
 }
@@ -64,7 +64,7 @@ trap cleanup EXIT
 # ------------------------------------------------------------------ 1. secrets and config tree
 say "1. throwaway secrets, repository files, fake recovery-config tree"
 dc down -v --remove-orphans >/dev/null 2>&1 || true
-rm -rf -- "$DRILL_DIR/root" "$DRILL_DIR/pm" "$DRILL_DIR/var" "$DRILL_DIR/dr" "$DRILL_DIR/secrets"
+rm -rf -- "${DRILL_DIR:?}/root" "${DRILL_DIR:?}/pm" "${DRILL_DIR:?}/var" "$DRILL_DIR/dr" "$DRILL_DIR/secrets"
 install -d -m 0700 "$DRILL_DIR/secrets"
 (umask 0222; for n in hub_db_password waf_db_password waf_panel_db_password waf_publisher_db_password \
         event_sink_db_password infra_admin_db_password; do
@@ -175,7 +175,7 @@ ls -l "$V/backups/platform/local" | tee -a "$EV/transcript.txt" >&2
 # Unchanged infra/host/platform-status.sh reads the local copies (BACKUP_SOURCES) as before.
 install -d -m 0750 "$V/lib/platform/status"
 STATUS_DIR=$V/lib/platform/status BACKUP_SOURCES="hub:$V/backups/platform/local:hub_*.dump waf:$V/backups/platform/local:waf_*.dump" \
-    RESTORE_TEST_STAMP=$V/lib/platform/last_restore_test CERT_FILES= CRL_FILES= \
+    RESTORE_TEST_STAMP=$V/lib/platform/last_restore_test CERT_FILES='' CRL_FILES='' \
     bash "$REPO/infra/host/platform-status.sh" 2>/dev/null || true
 cp "$V/lib/platform/status/backups.json" "$EV/platform-status.backups.json" 2>/dev/null || true
 
@@ -210,6 +210,7 @@ dr_restic_restore() {
     install -d -m 0700 "$DRILL_DIR/dr"
     # Same minimal environment as the scripts use; values from the files, never on argv.
     # Inherited AWS_* (this shell's other tooling) would win over the file in restic's chain: drop them.
+    # shellcheck disable=SC2034 # exported by set -a for restic
     (unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
      set -a; RESTIC_REPOSITORY=$(sed -n 's/^RESTIC_REPOSITORY=//p' "$ETC/backup.env"); RESTIC_PASSWORD_FILE=$ETC/restic.pass
      AWS_SHARED_CREDENTIALS_FILE=$ETC/restic-s3.credentials; AWS_PROFILE=platform-backup; AWS_DEFAULT_REGION=us-east-1
@@ -235,9 +236,11 @@ docker exec v2bak-waf-db-1 psql -X -U waf -d waf -At -c \
      UNION ALL SELECT 'grant event_sink INSERT waf.events', has_table_privilege('event_sink', 'waf.events', 'INSERT')
      UNION ALL SELECT 'grant infra_admin waf.users (must be false)', has_table_privilege('infra_admin', 'waf.users', 'SELECT')" \
     | tee "$EV/grants.txt" >&2
-(cd "$DRILL_DIR/dr$ROOT" && sha256sum --check --strict --quiet "$EV/config.before.sha256") > "$EV/config.compare.txt" 2>&1 \
-    && echo "config: every file restored byte-identical ($(wc -l < "$EV/config.before.sha256") files)" | tee -a "$EV/transcript.txt" >&2 \
-    || { echo "config: MISMATCH" | tee -a "$EV/transcript.txt" >&2; }
+if (cd "$DRILL_DIR/dr$ROOT" && sha256sum --check --strict --quiet "$EV/config.before.sha256") > "$EV/config.compare.txt" 2>&1; then
+    echo "config: every file restored byte-identical ($(wc -l < "$EV/config.before.sha256") files)" | tee -a "$EV/transcript.txt" >&2
+else
+    echo "config: MISMATCH" | tee -a "$EV/transcript.txt" >&2
+fi
 [[ ! -e $DRILL_DIR/dr$ETC/restic.pass && ! -e $DRILL_DIR/dr$ETC/backup.env && ! -e $DRILL_DIR/dr$ETC/restic-s3.credentials ]] \
     && echo "repository secrets NOT in the snapshot (restic.pass, backup.env, credentials)" | tee -a "$EV/transcript.txt" >&2
 

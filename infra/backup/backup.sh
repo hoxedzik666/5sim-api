@@ -331,7 +331,7 @@ cmd_run() {
         status_update '.last_forget_ok = $now'
     fi
 
-    STAGE=done
+    STAGE="done"
     trap - ERR
     unset -f pb_on_die
     local finished

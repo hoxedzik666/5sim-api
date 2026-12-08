@@ -32,14 +32,14 @@ pgv_split() {
 # the container, labelled so a stale one can be found. Waits until the final server accepts TCP on
 # 127.0.0.1 (the image's init-time server listens on the socket only).
 pgv_start() {
-    local name=$1 image=$2 i
+    local name=$1 image=$2
     docker run -d --name "$name" --network none \
         --label platform.backup=restore-verify \
         --security-opt no-new-privileges:true \
         --memory 1g --pids-limit 256 \
         -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=verify \
         "$image" >/dev/null
-    for i in $(seq 1 120); do
+    for _ in $(seq 1 120); do
         if docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres -d verify 2>/dev/null; then return 0; fi
         sleep 0.5
     done

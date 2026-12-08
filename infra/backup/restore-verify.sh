@@ -90,6 +90,7 @@ fail_and_record() { # <error code>
     exit 1
 }
 # Only the main shell records the failure (set -E also runs the trap inside $(...) subshells).
+# shellcheck disable=SC2154 # rc is assigned inside the trap string
 trap 'rc=$?; if ((BASH_SUBSHELL)); then exit "$rc"; fi; trap - ERR; fail_and_record "exit_${rc}_line_$LINENO"' ERR
 pb_on_die() { trap - ERR; fail_and_record "precondition: ${1:0:160}"; }
 

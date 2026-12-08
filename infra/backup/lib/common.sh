@@ -119,7 +119,9 @@ apply_defaults() {
     BACKUP_EXCLUDES=${BACKUP_EXCLUDES:-}
     ALLOW_FOREIGN_CONTAINER=${ALLOW_FOREIGN_CONTAINER:-0}
     BACKUP_ROOT=${BACKUP_ROOT:-/var/backups/platform}
+    # shellcheck disable=SC2034 # read by backup.sh and restore-verify.sh after sourcing
     STAGING_DIR=$BACKUP_ROOT/staging
+    # shellcheck disable=SC2034 # read by backup.sh after sourcing
     LOCAL_DIR=$BACKUP_ROOT/local
     STATE_DIR=${STATE_DIR:-/var/lib/platform/backup}
     TEXTFILE_DIR=${TEXTFILE_DIR:-/var/lib/node_exporter/textfile}
@@ -171,6 +173,7 @@ require_repo_config() {
         require_private_file "$AWS_SHARED_CREDENTIALS_FILE" "AWS_SHARED_CREDENTIALS_FILE"
     fi
     local k
+    # shellcheck disable=SC2163 # un-export the variable named by $k (indirect on purpose)
     for k in "${SECRET_KEYS[@]}" RESTIC_PASSWORD; do export -n "$k" 2>/dev/null || true; done
     unset RESTIC_PASSWORD
 }
