@@ -17,6 +17,10 @@ made in this file first, then in every side that uses it.
 | D6 | Cloudflare export | **manual**: the panel lists `confirmed` + exportable IPs and offers a CSV; no Cloudflare API token anywhere in the stack (`cf-exporter` and `egress-cf` are removed) |
 | D7 | Monitoring | charts inside the WAF panel from `waf-db`; **no Grafana/Prometheus** service |
 | D8 | LFI decoy | plain **404** decoy; `fake_passwd` stays `false` and is not offered in the panel |
+| D9 (2026-12-08, replaces D7) | Monitoring | **Prometheus + Alertmanager + Loki + Grafana** on the management plane (`grafana.internal` through `mgmt-gateway` mTLS only; nothing published). No Docker socket for monitoring: container metrics come from `infra-status` `/metrics` (token), host from node-exporter (read-only host mounts), logs from the host journal (containers log to journald) read by the log shipper. Alerts to the owner's Telegram (bot token as a Compose secret) |
+| D10 | Off-site backups | **restic** (client-side encryption) to an **S3-compatible** bucket; repository password and S3 keys only on the VPS (root-only files) and in the owner's password manager; retention and verification in `infra/backup/` |
+| D11 | Deployments | **Push from GitHub Actions**: release workflow builds, tests and pushes images to GHCR; a manually approved `production` environment job connects over WireGuard + SSH (pinned host key, deploy-only user) and runs `infra/deploy/deploy.sh <tag>` (backup, pull, migrate, health-gated start, automatic rollback to the previous tag) |
+| D12 | Domain | placeholder `shop.example.com` (one variable, `PUBLIC_HOST`) until the owner names the domain |
 
 ## 1. Images and entry points
 
