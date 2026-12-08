@@ -74,31 +74,34 @@ class Settings:
     restart_allow: frozenset[str]
     host_status_dir: str
     token: str = field(repr=False)
+    # Optional second token that authorises GET /metrics only (D9: Prometheus never holds the token
+    # that can restart services). None = /metrics accepts the main token only.
+    metrics_token: str | None = field(default=None, repr=False)
 
 
-def _read_token(path: str) -> str:
+def _read_token(path: str, var: str = "INFRA_STATUS_TOKEN_FILE") -> str:
     if not path:
-        raise ConfigError("INFRA_STATUS_TOKEN_FILE is required")
+        raise ConfigError(f"{var} is required")
     try:
         with open(path, "rb") as fh:
             raw = fh.read(TOKEN_FILE_MAX_BYTES + 1)
     except OSError as exc:
-        raise ConfigError(f"INFRA_STATUS_TOKEN_FILE cannot be read ({type(exc).__name__})") from None
+        raise ConfigError(f"{var} cannot be read ({type(exc).__name__})") from None
     if len(raw) > TOKEN_FILE_MAX_BYTES:
-        raise ConfigError("INFRA_STATUS_TOKEN_FILE is too large")
+        raise ConfigError(f"{var} is too large")
     try:
         text = raw.decode("ascii")
     except UnicodeDecodeError:
-        raise ConfigError("INFRA_STATUS_TOKEN_FILE must contain ASCII only") from None
+        raise ConfigError(f"{var} must contain ASCII only") from None
     # Strip exactly one trailing newline (LF or CRLF), nothing else.
     if text.endswith("\r\n"):
         text = text[:-2]
     elif text.endswith("\n"):
         text = text[:-1]
     if not _TOKEN_RE.match(text):
-        raise ConfigError("INFRA_STATUS_TOKEN_FILE must hold one token without whitespace")
+        raise ConfigError(f"{var} must hold one token without whitespace")
     if len(text) < TOKEN_MIN_LENGTH:
-        raise ConfigError(f"INFRA_STATUS_TOKEN_FILE token must be at least {TOKEN_MIN_LENGTH} characters")
+        raise ConfigError(f"{var} token must be at least {TOKEN_MIN_LENGTH} characters")
     return text
 
 
@@ -135,4 +138,12 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         restart_allow=_restart_allow(env.get("INFRA_RESTART_ALLOW")),
         host_status_dir=host_dir,
         token=_read_token(env.get("INFRA_STATUS_TOKEN_FILE", "")),
+        metrics_token=_metrics_token(env.get("INFRA_STATUS_METRICS_TOKEN_FILE", "")),
     )
+
+
+def _metrics_token(path: str) -> str | None:
+    """Unset or blank -> None; otherwise the same rules as the main token."""
+    if not path.strip():
+        return None
+    return _read_token(path, "INFRA_STATUS_METRICS_TOKEN_FILE")

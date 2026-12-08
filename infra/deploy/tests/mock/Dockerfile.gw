@@ -1,0 +1,9 @@
+# Mock gateway image for infra/deploy/tests (project v2dep): OpenResty routing /healthz by Host to
+# shop:5000, /waf-health locally - like waf-gateway. busybox wget is used by the smoke probe.
+ARG OPENRESTY_IMAGE=openresty/openresty:1.27.1.2-alpine
+FROM ${OPENRESTY_IMAGE}
+ARG VERSION=dev
+RUN echo "${VERSION}" > /etc/mock-version
+COPY gw.conf /usr/local/openresty/nginx/conf/nginx.conf
+USER nobody
+CMD ["openresty", "-g", "daemon off;"]

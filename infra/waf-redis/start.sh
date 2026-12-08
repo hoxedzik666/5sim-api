@@ -1,5 +1,5 @@
 #!/bin/sh
-# PROPOSED — not deployed; see .docs/architecture/INFRA_V2_CONTRACTS.md section 4.
+# PROPOSED — not deployed; see .docs/architecture/INFRA_V2_CONTRACTS.md section 4 (+ D9 metrics user).
 # Entry point of the waf-redis container (redis:7-alpine, busybox sh, uid 999), mounted read-only at
 # /usr/local/etc/waf-redis/start.sh by infra/compose.yml.
 #
@@ -44,6 +44,12 @@ gateway_hash=$(secret_hash waf_redis_gateway_password)
 publisher_hash=$(secret_hash waf_redis_publisher_password)
 panel_hash=$(secret_hash waf_redis_panel_password)
 sink_hash=$(secret_hash waf_redis_sink_password)
+# Optional (D9, infra/compose.monitoring.yml): read-only user for redis_exporter. Absent secret = no
+# user, so the stack without the monitoring overlay starts exactly as before.
+metrics_hash=""
+if [ -e "$SECRETS/waf_redis_metrics_password" ]; then
+    metrics_hash=$(secret_hash waf_redis_metrics_password)
+fi
 
 rm -f "$ACL_FILE" "$CONF_FILE"
 {
@@ -56,6 +62,12 @@ rm -f "$ACL_FILE" "$CONF_FILE"
     echo "user panel reset on #$panel_hash resetchannels ~waf:config:current +get +ping (~waf:events ~waf:payloads +xinfo +xlen)"
     # sink: consumer group work and retention trimming on the two streams; PING.
     echo "user sink reset on #$sink_hash resetchannels ~waf:events ~waf:payloads +xgroup +xreadgroup +xack +xautoclaim +xinfo +xtrim +xlen +ping"
+    # metrics (redis_exporter, D9): server stats only - INFO, PING, CLIENT LIST (connected clients),
+    # SLOWLOG/LATENCY reads - plus stream/group/lag info on the two streams (no XRANGE/XREAD: entry
+    # contents never leave Redis) and TYPE/XLEN there. No key reads, no writes, no CONFIG, no SCAN.
+    if [ -n "$metrics_hash" ]; then
+        echo "user metrics reset on #$metrics_hash resetchannels +ping +info +client|list +slowlog|get +slowlog|len +latency|latest +dbsize (~waf:events ~waf:payloads +type +xlen +xinfo|stream +xinfo|groups +xinfo|consumers)"
+    fi
 } > "$ACL_FILE"
 
 {

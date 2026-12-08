@@ -1,0 +1,106 @@
+# Mock stack for the local deploy test (infra/deploy/tests/run-mock-test.sh). Compose project v2dep
+# ONLY; tiny locally built images from a local registry on 127.0.0.1. Never used in production.
+# Mirrors the shapes of infra/compose.yml: data service, one-shot migrations, health-gated app
+# services, gateway on an edge network with a fixed address, both image reference styles
+# (local name + tag with pull_policy never, and a digest variable).
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: mockdb
+      POSTGRES_USER: mock
+      POSTGRES_PASSWORD_FILE: /run/secrets/mock_db_password
+    secrets: [mock_db_password]
+    tmpfs:
+      - /var/lib/postgresql/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mock -d mockdb"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: v2dep-operations-hub:${HUB_TAG:?}
+    pull_policy: never
+    command: ["python", "/srv/app.py", "migrate"]
+    restart: "no"
+    networks: [data]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  shop:
+    image: ${HUB_IMAGE:?}
+    pull_policy: never
+    restart: unless-stopped
+    networks: [app, data]
+    healthcheck: &http
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=2).status == 200 else 1)"]
+      interval: 2s
+      timeout: 3s
+      retries: 2
+      start_period: 1s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+
+  waf-gateway:
+    image: v2dep-waf-gateway:${WAF_TAG:?}
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    networks:
+      edge:
+        ipv4_address: 10.251.0.20
+      app: {}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/waf-health"]
+      interval: 2s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      shop:
+        condition: service_healthy
+
+  panels-migrate:
+    image: ${PANEL_IMAGE:?}
+    pull_policy: never
+    command: ["python", "/srv/app.py", "migrate"]
+    restart: "no"
+    networks: [data]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  waf-panel:
+    image: v2dep-platform-panels:${PANEL_TAG:?}
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      PORT: "8000"
+    networks: [data]
+    healthcheck:
+      <<: *http
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).status == 200 else 1)"]
+    depends_on:
+      panels-migrate:
+        condition: service_completed_successfully
+
+secrets:
+  mock_db_password:
+    file: ${V2DEP_SECRETS_DIR:?}/mock_db_password
+
+networks:
+  edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.251.0.0/24
+  app:
+    internal: true
+  data:
+    internal: true

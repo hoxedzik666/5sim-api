@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, stepup_field %}
+{% from "infra/_infra.html" import onboard_status %}
+{% block title %}{{ t("infra.nav.apps") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("onboard.title") }}</h1><div class="muted">{{ t("onboard.intro") }}</div></div></div>
+<section class="panel">
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>#</th><th>{{ t("onboard.app_id") }}</th><th>{{ t("onboard.image") }}</th><th>{{ t("onboard.hosts") }}</th><th>{{ t("onboard.status") }}</th><th>{{ t("onboard.created") }}</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td><a href="{{ url_for('infra.apps_detail', row_id=r.id) }}">{{ r.id }}</a></td>
+      <td><code>{{ r.app_id }}</code></td>
+      <td><code>{{ r.image | inert }}</code></td>
+      <td>{% for h in r.hosts %}<span class="chip">{{ h | inert }}</span>{% endfor %}</td>
+      <td>{{ onboard_status(r.status) }}</td>
+      <td class="nowrap">{{ r.created_at | dt }} · {{ r.created_by_label | inert }}</td>
+    </tr>
+    {% else %}<tr><td colspan="6" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% if has_role("owner") %}
+<section class="panel stepup">
+  <h3>{{ t("onboard.new_title") }}</h3>
+  <p class="subtle">{{ t("onboard.new_help") }}</p>
+  <form method="post" action="{{ url_for('infra.apps_create') }}" class="form-stack onboard-form">{{ csrf() }}
+    {% macro field(name, label, help, wide=false, maxlength=none, inputmode=none) %}
+    <label>{{ t(label) }}
+      <input class="input{{ ' input-wide' if wide else '' }}" name="{{ name }}" value="{{ form.get(name, '') }}" required{% if maxlength %} maxlength="{{ maxlength }}"{% endif %}{% if inputmode %} inputmode="{{ inputmode }}"{% endif %}>
+    </label>
+    <p class="subtle">{{ t(help) }}</p>
+    {% if errors.get(name) %}<p class="field-error">{{ t(errors[name]) }}</p>{% endif %}
+    {% endmacro %}
+    {{ field("app_id", "onboard.app_id", "onboard.app_id_help", maxlength=8) }}
+    {{ field("image", "onboard.image", "onboard.image_help", wide=true, maxlength=255) }}
+    <fieldset class="limits">
+      <legend>{{ t("onboard.service") }}</legend>
+      <div>{{ field("port", "onboard.port", "onboard.port_help", inputmode="numeric") }}</div>
+      <div>{{ field("health_path", "onboard.health_path", "onboard.health_path_help", maxlength=127) }}</div>
+    </fieldset>
+    {{ field("hosts", "onboard.hosts", "onboard.hosts_help", wide=true) }}
+    <label>{{ t("onboard.public_paths") }}
+      <textarea class="textarea" name="public_paths" rows="4" required>{{ form.get("public_paths", "") }}</textarea>
+    </label>
+    <p class="subtle">{{ t("onboard.public_paths_help") }}</p>
+    {% if errors.get("public_paths") %}<p class="field-error">{{ t(errors["public_paths"]) }}</p>{% endif %}
+    <fieldset class="limits">
+      <legend>{{ t("onboard.limits") }}</legend>
+      <div>{{ field("cpus", "onboard.cpus", "onboard.cpus_help", inputmode="decimal") }}</div>
+      <div>{{ field("memory_mb", "onboard.memory", "onboard.memory_help", inputmode="numeric") }}</div>
+      <div>{{ field("pids", "onboard.pids", "onboard.pids_help", inputmode="numeric") }}</div>
+    </fieldset>
+    <label class="check"><input type="checkbox" name="needs_egress" value="1"{% if form.get("needs_egress") == "1" %} checked{% endif %}> {{ t("onboard.needs_egress") }}</label>
+    <label class="check"><input type="checkbox" name="needs_database" value="1"{% if form.get("needs_database") == "1" %} checked{% endif %}> {{ t("onboard.needs_database") }}</label>
+    {{ stepup_field(always=true) }}
+    <div><button class="btn btn-primary" type="submit">{{ t("onboard.create") }}</button></div>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

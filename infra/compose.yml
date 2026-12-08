@@ -185,10 +185,14 @@ services:
     # User `nobody` from the image. Config overrides, all read-only:
     #  - realip.conf: trust CF-Connecting-IP only from cloudflared's fixed address (replaces the v1
     #    10/8 + 172.16/12 recursive-XFF file, threat model C3)
-    #  - waf.conf:    replaces the image's v1 server block; includes limits.conf and apps.d/*.conf
+    #  - waf.conf:    includes limits.conf, upstreams.conf and the image's public.conf (generic
+    #                 server; apps.d/ removed)
+    #  - apps.json:   the owner's app registry (created from waf/apps/apps.example.json with the real
+    #                 hosts; gitignored). Without it the image default (apps.example.json) applies.
     volumes:
       - ./gateway/realip.conf:/etc/openresty/waf/conf/realip.conf:ro
       - ./gateway/waf.conf:/etc/openresty/waf/conf/waf.conf:ro
+      - ./gateway/apps.json:/etc/openresty/waf/apps/apps.json:ro
       - ./gateway:/etc/openresty/infra:ro
     networks:
       edge:

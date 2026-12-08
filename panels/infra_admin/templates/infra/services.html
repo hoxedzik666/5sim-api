@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, stepup_field %}
+{% from "infra/_infra.html" import status_banner, health %}
+{% block title %}{{ t("infra.nav.services") }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>{{ t("infra.services.title") }}</h1><div class="muted">{{ t("infra.services.intro") }}</div></div>
+  <span class="subtle">{{ t("infra.services.count", n=total) }}</span>
+</div>
+{{ status_banner(status_error) }}
+{% for plane, rows in groups %}
+<section class="panel plane-group">
+  <h3>{{ t("infra.plane." ~ plane) }}</h3>
+  <div class="services">
+  {% for r in rows %}
+    <div class="service">
+      <div class="name">{{ (r.service or r.name or "?") | inert }}{% if r.app %} <span class="chip">{{ r.app | inert }}</span>{% endif %}</div>
+      {{ health(r) }}
+      <dl class="kv service-kv">
+        <dt>{{ t("infra.services.image") }}</dt><dd><code title="{{ (r.image or '') | inert }}">{{ r.tag | inert }}</code></dd>
+        <dt>{{ t("infra.services.uptime") }}</dt><dd>{{ r.uptime(now) }}</dd>
+        <dt>{{ t("infra.services.restarts") }}</dt><dd class="{{ 'text-warning' if (r.restart_count or 0) > 0 else '' }}">{{ r.restart_count if r.restart_count is not none else "—" }}</dd>
+        {% if plane == "other" and r.plane %}<dt>{{ t("infra.services.plane") }}</dt><dd>{{ r.plane | inert }}</dd>{% endif %}
+      </dl>
+      {% if has_role("owner") and r.service in restartable %}
+      <details class="row-actions"><summary class="btn btn-sm btn-ghost stepup-btn">&#128274; {{ t("infra.restart.button") }}</summary>
+        <form method="post" action="{{ url_for('infra.restart', service=r.service) }}" class="form-stack">{{ csrf() }}
+          <p class="confirm-text">{{ t("infra.restart.confirm_text", service=r.service) }}</p>
+          <label class="check"><input type="checkbox" name="confirm" value="{{ r.service }}" required> {{ t("infra.restart.confirm_box", service=r.service) }}</label>
+          {{ stepup_field(always=true) }}
+          <button class="btn btn-primary" type="submit">{{ t("infra.restart.submit", service=r.service) }}</button>
+        </form>
+      </details>
+      {% endif %}
+    </div>
+  {% endfor %}
+  </div>
+</section>
+{% else %}
+{% if not status_error %}<section class="panel"><p class="muted">{{ t("common.empty") }}</p></section>{% endif %}
+{% endfor %}
+<p class="subtle">{{ t("infra.restart.policy") }}</p>
+{% endblock %}

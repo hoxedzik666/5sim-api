@@ -1,0 +1,17 @@
+{% macro status_banner(error) %}{% if error %}
+<div class="flash flash-danger status-banner" role="alert">
+  <strong>{{ t("infra.status_down") }}</strong> {{ t("infra.status_down_help") }}
+  <span class="subtle">({{ error | inert }})</span>
+</div>{% endif %}{% endmacro %}
+
+{% macro no_data() %}<p class="muted no-data">{{ t("infra.no_data") }}</p>{% endmacro %}
+
+{% macro stale_note(stale) %}{% if stale %}<p class="flash flash-warning">{{ t("infra.host_stale") }}</p>{% endif %}{% endmacro %}
+
+{% macro health(row) %}<span class="health is-{{ row.dot }}">{{ row.state or t("infra.state_unknown") }}{% if row.health and row.health != "none" %} · {{ row.health }}{% endif %}</span>{% endmacro %}
+
+{% macro meter(m, text) %}<span class="meter" aria-hidden="true"><span class="meter-fill is-{{ m.level }} v-{{ m.step }}"></span></span> <span class="meter-text">{{ text }}</span>{% endmacro %}
+
+{% macro level_badge(level, text) %}<span class="badge badge-{{ level if level in ('success','warning','danger','info') else 'neutral' }}">{{ text }}</span>{% endmacro %}
+
+{% macro onboard_status(s) %}<span class="badge {{ {'draft':'badge-neutral','approved':'badge-info','applied':'badge-success','cancelled':'badge-warning'}.get(s, 'badge-neutral') }}">{{ t("onboard.status." ~ s) }}</span>{% endmacro %}

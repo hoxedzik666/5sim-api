@@ -95,7 +95,7 @@ def test_migrate_is_idempotent_and_matches_models(engine):
     from panels import migrate
     from panels.common.extensions import db
 
-    assert migrate.upgrade(engine) == ["waf"]  # infra tree absent until the infra admin adds it
+    assert migrate.upgrade(engine) == ["waf", "infra"]  # both trees (the infra admin added schema infra)
     assert migrate.current(engine)["waf"] == "waf_0001"
     insp = sa.inspect(engine)
     for table in db.metadata.sorted_tables:

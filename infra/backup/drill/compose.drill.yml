@@ -1,0 +1,83 @@
+# Backup/restore DRILL only (infra/backup/drill/drill.sh) - never production. Compose project `v2bak`.
+# Mirrors the v2 data services (infra/compose.yml: postgres:16-alpine as uid 70, read-only root,
+# file secrets, waf-db init script) plus a local S3 stand-in. Everything is bound to 127.0.0.1;
+# the database ports exist only so the drill can run the repository's migrations from the host venv.
+# DRILL_DIR (outside the repository) holds the throwaway secrets and the S3 key file.
+name: v2bak
+
+x-pg: &pg
+  image: postgres:16-alpine
+  user: "70:70"
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+    - /var/run/postgresql:size=1m,mode=1777
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+services:
+  s3:
+    # S3-compatible stand-in (`rclone serve s3`, path-style, local disk). MinIO images were not
+    # resolvable through the registry mirror in this environment; restic speaks plain S3 to both.
+    image: rclone/rclone:1.69
+    command: ["serve", "s3", "--addr", ":9000", "/data"]
+    env_file: ${DRILL_DIR:?set DRILL_DIR}/s3.env      # RCLONE_AUTH_KEY=<access>,<secret> (throwaway)
+    ports:
+      - "127.0.0.1:${S3_PORT:-19000}:9000"
+    volumes:
+      - s3data:/data
+    security_opt: ["no-new-privileges:true"]
+
+  db:
+    <<: *pg
+    environment:
+      POSTGRES_DB: appdb
+      POSTGRES_USER: appuser
+      POSTGRES_PASSWORD_FILE: /run/secrets/hub_db_password
+    secrets: [hub_db_password]
+    ports:
+      - "127.0.0.1:${HUB_PG_PORT:-15432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  waf-db:
+    <<: *pg
+    environment:
+      POSTGRES_DB: waf
+      POSTGRES_USER: waf
+      POSTGRES_PASSWORD_FILE: /run/secrets/waf_db_password
+    secrets:
+      - waf_db_password
+      - waf_panel_db_password
+      - waf_publisher_db_password
+      - event_sink_db_password
+      - infra_admin_db_password
+    ports:
+      - "127.0.0.1:${WAF_PG_PORT:-15433}:5432"
+    volumes:
+      - waf_db_data:/var/lib/postgresql/data
+      - ../../waf-db/initdb:/docker-entrypoint-initdb.d:ro
+
+secrets:
+  hub_db_password:
+    file: ${DRILL_DIR}/secrets/hub_db_password
+  waf_db_password:
+    file: ${DRILL_DIR}/secrets/waf_db_password
+  waf_panel_db_password:
+    file: ${DRILL_DIR}/secrets/waf_panel_db_password
+  waf_publisher_db_password:
+    file: ${DRILL_DIR}/secrets/waf_publisher_db_password
+  event_sink_db_password:
+    file: ${DRILL_DIR}/secrets/event_sink_db_password
+  infra_admin_db_password:
+    file: ${DRILL_DIR}/secrets/infra_admin_db_password
+
+volumes:
+  s3data:
+  postgres_data:
+  waf_db_data:

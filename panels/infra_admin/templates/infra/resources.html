@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% from "infra/_infra.html" import status_banner, meter %}
+{% block title %}{{ t("infra.nav.resources") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("infra.resources.title") }}</h1><div class="muted">{{ t("infra.resources.intro") }}</div></div></div>
+{{ status_banner(status_error) }}
+<section class="panel">
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("infra.col.service") }}</th><th>{{ t("infra.resources.cpu") }}</th><th>{{ t("infra.resources.mem") }}</th><th>{{ t("infra.resources.pids") }}</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td><code>{{ (r.service or "?") | inert }}</code></td>
+      <td class="nowrap">{% if r.cpu.value is not none %}{{ meter(r.cpu, "%.1f %%" | format(r.cpu.value)) }}{% else %}<span class="muted">{{ t("infra.resources.not_running") }}</span>{% endif %}</td>
+      <td class="nowrap">{% if r.mem.value is none %}—{% elif r.mem.limit %}{{ meter(r.mem, fmt_bytes(r.mem.value) ~ " / " ~ fmt_bytes(r.mem.limit) ~ " (" ~ r.mem.pct ~ " %)") }}{% else %}{{ fmt_bytes(r.mem.value) }} <span class="badge badge-warning">{{ t("infra.resources.no_limit") }}</span>{% endif %}</td>
+      <td class="nowrap">{% if r.pids.value is none %}—{% elif r.pids.limit %}{{ meter(r.pids, (r.pids.value | int) ~ " / " ~ (r.pids.limit | int)) }}{% else %}{{ r.pids.value | int }} <span class="badge badge-warning">{{ t("infra.resources.no_limit") }}</span>{% endif %}</td>
+    </tr>
+    {% else %}<tr><td colspan="4" class="muted">{{ t("infra.no_data") if status_error else t("common.empty") }}</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  <p class="subtle">{{ t("infra.resources.legend") }}</p>
+</section>
+{% endblock %}

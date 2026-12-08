@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "infra/_infra.html" import status_banner, no_data, stale_note, level_badge %}
+{% block title %}{{ t("infra.nav.backups") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("infra.backups.title") }}</h1><div class="muted">{{ t("infra.backups.intro") }}</div></div></div>
+{{ status_banner(status_error) }}
+{% if not status_error %}
+<section class="panel">
+  {% if view is none %}{{ no_data() }}{% else %}{% set rows, restore_age, restore_old = view %}
+  {{ stale_note(stale) }}
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("infra.backups.database") }}</th><th>{{ t("infra.backups.last") }}</th><th class="num">{{ t("infra.backups.size") }}</th><th>{{ t("infra.backups.file") }}</th></tr></thead>
+    <tbody>
+    {% for b in rows %}
+    <tr>
+      <td><code>{{ b.database | inert }}</code></td>
+      <td>{% if b.age is none %}{{ level_badge("danger", t("infra.backups.none")) }}{% else %}{{ level_badge("warning" if b.too_old else "success", t("infra.ago", age=fmt_duration(b.age))) }}{% if b.too_old %} <span class="subtle">{{ t("infra.backups.too_old") }}</span>{% endif %}{% endif %}</td>
+      <td class="num">{{ fmt_bytes(b.size) }}</td>
+      <td><code>{{ (b.file or "—") | inert }}</code></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <dl class="kv restore">
+    <dt>{{ t("infra.backups.restore_test") }}</dt>
+    <dd>{% if restore_age is none %}{{ level_badge("warning", t("infra.backups.restore_never")) }}{% else %}{{ level_badge("warning" if restore_old else "success", t("infra.ago", age=fmt_duration(restore_age))) }}{% endif %}</dd>
+  </dl>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

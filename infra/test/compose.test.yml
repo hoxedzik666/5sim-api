@@ -1,0 +1,139 @@
+# v2test overlay - LOCAL TEST STAND-INS ONLY, never for production (infra/test/README.md).
+#
+#   docker compose -p v2test --env-file $V2TEST_DIR/compose.env \
+#       -f infra/compose.yml -f infra/test/compose.test.yml ...      (use infra/test/run.sh)
+#
+# What it replaces, and nothing else (every hardening property of infra/compose.yml stays):
+#  - cloudflared   -> disabled (profile); `test-client` takes its fixed edge address 172.30.0.10 so
+#                     the gateway's real-IP trust (set_real_ip_from 172.30.0.10/32) applies to it
+#  - ../.env       -> $V2TEST_DIR/hub.env (dummy values; the real .env is never referenced)
+#  - secrets       -> $V2TEST_DIR/secrets/<name> (random throwaway values)
+#  - external hub volumes, ../sessions, /var/lib/platform/status -> fresh v2test volumes / scratch
+#  - mgmt TLS      -> throwaway PKI made by infra/pki/pki.sh in $V2TEST_DIR (outside the repository)
+#  - mgmt nginx.conf -> generated copy of infra/mgmt/nginx.conf whose only change is one extra
+#                     `allow` for the mgmt-ingress bridge gateway (172.30.7.1): with Docker's
+#                     userland proxy a loopback client arrives from that address, not from 10.66.0.x
+#  - gateway keys  -> $V2TEST_DIR/gw-keys (throwaway Ed25519 public key; never waf/keys/)
+#  - gateway apps  -> $V2TEST_DIR/apps.json (apps.example.json with PUBLIC_HOST)
+#  - bridge names  -> v2t-* (the daemon is shared; br-* names stay free for the real stack)
+# Relative paths resolve from infra/ (the first compose file's directory).
+
+name: v2test
+
+services:
+  cloudflared:
+    profiles: ["v2test-disabled"]      # no tunnel/account here; replaced by test-client
+
+  test-client:
+    # Stand-in for cloudflared: same network, same fixed address, sends CF-* headers itself.
+    image: python:3.13-slim-bookworm
+    pull_policy: never
+    user: "65534:65534"
+    init: true
+    command: ["python", "-c", "import time; time.sleep(10**9)"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - ./test/probe.py:/v2test/probe.py:ro
+    networks:
+      edge:
+        ipv4_address: 172.30.0.10
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('waf-gateway', 8080), 3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: "no"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64m
+          pids: 32
+    logging:
+      driver: json-file
+      options: {max-size: "1m", max-file: "2"}
+    labels:
+      platform.plane: public
+      v2test.role: cloudflared-stand-in
+    depends_on:
+      waf-gateway:
+        condition: service_healthy
+
+  waf-gateway:
+    volumes:
+      - ${V2TEST_DIR:?}/gw-keys:/etc/openresty/waf/keys:ro
+      - ${V2TEST_DIR:?}/apps.json:/etc/openresty/waf/apps/apps.json:ro
+
+  migrate:
+    env_file: !override ["${V2TEST_DIR:?}/hub.env"]
+  shop:
+    env_file: !override ["${V2TEST_DIR:?}/hub.env"]
+  web:
+    env_file: !override ["${V2TEST_DIR:?}/hub.env"]
+    volumes:
+      - hub_sessions:/app/sessions
+  worker:
+    env_file: !override ["${V2TEST_DIR:?}/hub.env"]
+    volumes:
+      - hub_sessions:/app/sessions
+  worker-telegram:
+    env_file: !override ["${V2TEST_DIR:?}/hub.env"]
+    volumes:
+      - hub_sessions:/app/sessions
+  scheduler:
+    env_file: !override ["${V2TEST_DIR:?}/hub.env"]
+
+  infra-status:
+    environment:
+      COMPOSE_PROJECT: v2test          # equals this overlay's `name:`
+    volumes:
+      - ${V2TEST_DIR:?}/host-status:/host-status:ro
+
+  mgmt-gateway:
+    volumes:
+      - ${V2TEST_DIR:?}/mgmt-nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - ${V2TEST_DIR:?}/tls:/etc/openresty/mgmt-tls:ro
+
+secrets:
+  tunnel_token: {file: "${V2TEST_DIR:?}/secrets/tunnel_token"}
+  hub_db_password: {file: "${V2TEST_DIR:?}/secrets/hub_db_password"}
+  hub_redis_password: {file: "${V2TEST_DIR:?}/secrets/hub_redis_password"}
+  waf_db_password: {file: "${V2TEST_DIR:?}/secrets/waf_db_password"}
+  waf_panel_db_password: {file: "${V2TEST_DIR:?}/secrets/waf_panel_db_password"}
+  waf_publisher_db_password: {file: "${V2TEST_DIR:?}/secrets/waf_publisher_db_password"}
+  event_sink_db_password: {file: "${V2TEST_DIR:?}/secrets/event_sink_db_password"}
+  infra_admin_db_password: {file: "${V2TEST_DIR:?}/secrets/infra_admin_db_password"}
+  waf_redis_gateway_password: {file: "${V2TEST_DIR:?}/secrets/waf_redis_gateway_password"}
+  waf_redis_publisher_password: {file: "${V2TEST_DIR:?}/secrets/waf_redis_publisher_password"}
+  waf_redis_panel_password: {file: "${V2TEST_DIR:?}/secrets/waf_redis_panel_password"}
+  waf_redis_sink_password: {file: "${V2TEST_DIR:?}/secrets/waf_redis_sink_password"}
+  waf_config_signing_key: {file: "${V2TEST_DIR:?}/secrets/waf_config_signing_key"}
+  waf_panel_secret_key: {file: "${V2TEST_DIR:?}/secrets/waf_panel_secret_key"}
+  waf_panel_fernet_key: {file: "${V2TEST_DIR:?}/secrets/waf_panel_fernet_key"}
+  infra_admin_secret_key: {file: "${V2TEST_DIR:?}/secrets/infra_admin_secret_key"}
+  infra_admin_fernet_key: {file: "${V2TEST_DIR:?}/secrets/infra_admin_fernet_key"}
+  infra_status_token: {file: "${V2TEST_DIR:?}/secrets/infra_status_token"}
+
+networks:
+  edge:           {driver_opts: {com.docker.network.bridge.name: v2t-edge}}
+  app-hub-public: {driver_opts: {com.docker.network.bridge.name: v2t-hub-pub}}
+  admin-hub:      {driver_opts: {com.docker.network.bridge.name: v2t-hub-adm}}
+  data-hub:       {driver_opts: {com.docker.network.bridge.name: v2t-hub-data}}
+  egress-hub:     {driver_opts: {com.docker.network.bridge.name: v2t-hub-egr}}
+  waf-control:    {driver_opts: {com.docker.network.bridge.name: v2t-waf-ctl}}
+  waf-gw:         {driver_opts: {com.docker.network.bridge.name: v2t-waf-gw}}
+  mgmt:           {driver_opts: {com.docker.network.bridge.name: v2t-mgmt}}
+  socket:         {driver_opts: {com.docker.network.bridge.name: v2t-socket}}
+  status:         {driver_opts: {com.docker.network.bridge.name: v2t-status}}
+  mgmt-ingress:   {driver_opts: {com.docker.network.bridge.name: v2t-mgmt-in}}
+
+volumes:
+  # Fresh, project-owned volumes instead of the owner's external hub volumes.
+  postgres_data: {external: false, name: v2test_postgres_data}
+  hub_backups: {external: false, name: v2test_hub_backups}
+  hub_sessions: {name: v2test_hub_sessions}
