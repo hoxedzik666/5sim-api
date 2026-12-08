@@ -117,7 +117,7 @@ install_file() {
     fi
     if [[ -f $dest ]]; then run cp -a -- "$dest" "$dest.platform-bak.$TS"; fi
     run install -D -m "$mode" -o "${owner%%:*}" -g "${owner##*:}" -- "$src" "$dest"
-    log "  installed: $dest ($mode)"
+    if [[ $APPLY == 1 ]]; then log "  installed: $dest ($mode)"; else log "  would install: $dest ($mode)"; fi
     return 0
 }
 # install_rendered DEST MODE  (content on stdin; rendered into a temp file first)
@@ -286,9 +286,10 @@ if step_selected deploy-user; then
     if id -nG deploy 2>/dev/null | tr ' ' '\n' | grep -qx docker; then run gpasswd -d deploy docker; fi
     if [[ -n $DEPLOY_PUBKEY ]]; then
         [[ -f $DEPLOY_PUBKEY ]] || die 2 "--deploy-pubkey file not found"
+        if grep -q 'PRIVATE KEY' "$DEPLOY_PUBKEY"; then die 3 "--deploy-pubkey looks like a PRIVATE key - never copy that to the host"; fi
+        command -v ssh-keygen >/dev/null 2>&1 || die 3 "ssh-keygen (openssh-client) is required to check --deploy-pubkey"
         ssh-keygen -l -f "$DEPLOY_PUBKEY" >/dev/null 2>&1 || die 3 "--deploy-pubkey is not a public key"
         [[ $(grep -cv '^\s*$' "$DEPLOY_PUBKEY") == 1 ]] || die 3 "--deploy-pubkey must hold exactly one key"
-        grep -q 'PRIVATE KEY' "$DEPLOY_PUBKEY" && die 3 "--deploy-pubkey looks like a PRIVATE key - never copy that to the host"
         key=$(grep -v '^\s*$' "$DEPLOY_PUBKEY" | awk '{print $1" "$2}')
         [[ $key =~ ^(ssh-ed25519|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh.com)\ [A-Za-z0-9+/=]+$ ]] || die 3 "unsupported key type (use ed25519)"
         printf 'restrict,command="/usr/local/sbin/platform-deploy-gate",from="%s/32" %s github-actions-deploy\n' "$CI_PEER_IP" "$key" \

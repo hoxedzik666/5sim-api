@@ -29,6 +29,7 @@ POSTGRES_DB=dummy
 POSTGRES_USER=dummy
 WAF_KEY_ID=k0
 PUBLIC_HOST=shop.example.com
+JOURNAL_GID=999
 EOF
 
 rc=0

@@ -14,10 +14,18 @@ from datetime import timedelta
 import sqlalchemy as sa
 from flask import current_app
 
-from panels.common import runtime
+from panels.common import migration_ops, runtime
 from panels.common.extensions import db
 from panels.common.models import utcnow
 
+_UPSERT_SQL = """
+INSERT INTO {schema}.auth_throttle AS t (key, count, reset_at)
+VALUES (:k, 1, :reset)
+ON CONFLICT (key) DO UPDATE SET
+    count = CASE WHEN t.reset_at <= :now THEN 1 ELSE t.count + 1 END,
+    reset_at = CASE WHEN t.reset_at <= :now THEN :reset ELSE t.reset_at END
+RETURNING count
+"""
 
 def _key(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:64]
@@ -28,16 +36,9 @@ def hit(raw_key: str, limit: int, window_s: int) -> bool:
     table = runtime.models().Throttle.__table__
     now = utcnow()
     reset = now + timedelta(seconds=window_s)
-    stmt = sa.text(
-        f"""
-        INSERT INTO {table.schema}.auth_throttle AS t (key, count, reset_at)
-        VALUES (:k, 1, :reset)
-        ON CONFLICT (key) DO UPDATE SET
-            count = CASE WHEN t.reset_at <= :now THEN 1 ELSE t.count + 1 END,
-            reset_at = CASE WHEN t.reset_at <= :now THEN :reset ELSE t.reset_at END
-        RETURNING count
-        """  # noqa: S608 - schema name is a validated code constant
-    )
+    # The schema name is a code constant from the model, quoted as an identifier; values are bound.
+    schema = migration_ops.ident(table.schema)
+    stmt = sa.text(_UPSERT_SQL.replace("{schema}", schema))
     count = db.session.execute(stmt, {"k": _key(raw_key), "reset": reset, "now": now}).scalar_one()
     db.session.commit()
     return int(count) <= limit
