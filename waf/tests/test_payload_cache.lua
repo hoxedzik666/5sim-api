@@ -257,4 +257,35 @@ function T.programmer_errors_raise(t)
   t.raises(function() pc.record(store(), VALIDATED, "x", ctx(), "now") end, "now")
 end
 
+function T.export_keeps_contract_fields_only(t)
+  local st = store()
+  local id = assert(pc.record(st, VALIDATED, "1 union select 2", ctx(), 5))
+  local e = entry(st, id)
+  t.ok(type(e.h2) == "string", "h2 stays in the stored entry (collision check)")
+  local x = assert(pc.export(e))
+  t.eq(x.h2, nil, "h2 never leaves the gateway")
+  for _, k in ipairs({ "id", "rule", "category", "target", "app", "stage", "first", "last", "count", "excerpt_b64", "display" }) do
+    t.ok(x[k] ~= nil, "export keeps " .. k)
+  end
+  t.eq(x.ips[1], "203.0.113.7")
+  local allowed = {}
+  for _, k in ipairs(pc.EXPORT_FIELDS) do allowed[k] = true end
+  for k in pairs(x) do t.ok(allowed[k], "unexpected exported field " .. k) end
+  local s = json.encode(x)
+  t.ok(not s:find('"h2"', 1, true))
+  -- experimental entries export without excerpt or ips; an empty ips list stays a JSON array
+  local xid = assert(pc.record(st, EXPERIMENTAL, "<script>", ctx(), 5))
+  local xe = assert(pc.export(entry(st, xid)))
+  t.eq(xe.excerpt_b64, nil); t.eq(xe.ips, nil); t.eq(xe.stage, "experimental")
+  local empty = assert(pc.export({ id = "0123abcd", count = 1, first = 1, ips = {} }))
+  t.ok(json.encode(empty):find('"ips":[]', 1, true))
+end
+
+function T.export_rejects_malformed_entries(t)
+  t.eq(pc.export(nil), nil); t.eq(pc.export("x"), nil); t.eq(pc.export({}), nil)
+  t.eq(pc.export({ id = "a", count = "1", first = 1 }), nil)
+  local x = assert(pc.export({ id = "a", count = 1, first = 1, rule = { "nested" }, extra = "drop",
+                               ips = { "1.2.3.4", 5, { "x" } } }))
+  t.eq(x.rule, nil, "non-scalar field dropped"); t.eq(x.extra, nil); t.eq(#x.ips, 1)
+end
 return T

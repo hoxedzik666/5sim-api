@@ -32,6 +32,7 @@
 --       reputation     { score, state } BEFORE this request
 --       payload_ids    payload-cache fingerprints recorded for this request
 --       ratelimited, allowlisted, never_deceive, ip_untrusted   booleans
+--       not_public     true when route is deny because the path is outside public_paths
 --       client_key     "<ipv4>" or "<first four hextets>::/64" (nil when the client IP is unusable);
 --                      use it for tarpit counters
 --       store_errors   short strings (log them as "waf: store_error ..."; the request fails open)
@@ -41,14 +42,16 @@
 --
 --   observe_response(compiled, decision, status, ctx) -> added_signals, err      (log phase)
 --     ctx = { now, stores = { behavior, reputation }, request = the request given to decide }
---     Counts distinct 404 paths per client on proxied responses; at BURST_404.threshold distinct
+--     Counts distinct 404 paths per client on proxied responses and on the deny route (deny_paths and
+--     paths outside public_paths: deterministic per path, so no feedback loop; decoys for unknown
+--     hosts or attacks are not counted); at BURST_404.threshold distinct
 --     paths within BURST_404.window seconds the client gets the "404-burst" reputation signal (once per
 --     window) and "404-burst" is appended to decision.signals.
 --
 --   event(request, decision, ctx) -> schema 2 event table (waf.event.build); ctx = { ts, request_id,
 --     array_mt, status }
---   fallback(request, compiled) -> decision   no stores, no scoring: unknown host -> decoy, deny path ->
---     deny, anything else -> proxy. For the adapter when decide() raised (fail open, guards kept).
+--   fallback(request, compiled) -> decision   no stores, no scoring: unknown host -> decoy, deny path or
+--     path outside public_paths -> deny, anything else -> proxy. For the adapter when decide() raised (fail open, guards kept).
 --   wants_body(compiled) -> bool              false while settings.under_attack (body inspection off)
 --   apply_ip_clear(compiled, stores, now) -> cleared, errs   run once per accepted config (timer):
 --     deletes the reputation entry (and behaviour flag) of every settings.ip_clear {ip, at} not yet
@@ -66,6 +69,9 @@
 -- experimental matches are scored into score_total and recorded (fingerprint only) but never act.
 --   unknown host            decoy "default" (404), never proxied, in every mode
 --   deny_paths              deny: decoy "default" (404), never proxied, in every mode, even allowlisted
+--   outside public_paths    same as deny_paths when the app's public_paths is non-empty ("/" = root
+--                           only, "x/" = prefix, else exact; waf.apps.path_public); decision.not_public
+--                           = true. Empty/absent public_paths: no restriction (only deny_paths apply)
 --   allowlisted client      proxy; no reputation, no rate limit, no payload recording
 --   monitor                 proxy always; action log when deceive mode would act or score recommends
 --   deceive                 decoy when the validated recommendation is not allow, reputation is
@@ -157,6 +163,7 @@ local function new_decision(compiled)
   return { app = "default", mode = "monitor", route = "proxy", action = "allow", matches = {}, skipped = {},
            score = 0, score_total = 0, recommended = "allow", signals = {}, reputation = { score = 0, state = "clean" },
            payload_ids = {}, ratelimited = false, allowlisted = false, never_deceive = false, ip_untrusted = false,
+           not_public = false,
            store_errors = {}, ruleset_version = compiled.ruleset_version, config_serial = compiled.serial or 0 }
 end
 
@@ -412,11 +419,14 @@ function M.decide(request, compiled, ctx)
   d.never_deceive = st.never_deceive
 
   local route, kind, action
+  local denied = app ~= nil and apps.path_denied(app, req.uri)
+  local public = app ~= nil and not denied and apps.path_public(app, req.uri)
   if not app then
     route, kind, action = "decoy", "default", "deceive"
     if d.mode == "monitor" then d.would = "deceive" end
-  elseif apps.path_denied(app, req.uri) then
+  elseif denied or not public then
     route, kind, action = "deny", "default", "deceive"
+    d.not_public = not denied
     if d.mode == "monitor" then d.would = "deceive" end
   elseif allowlisted then
     route, action = "proxy", "allow"
@@ -465,7 +475,8 @@ end
 -- observe_response ------------------------------------------------------------------------------------
 function M.observe_response(compiled, decision, status, ctx)
   local added = {}
-  if type(decision) ~= "table" or status ~= 404 or decision.route ~= "proxy" or decision.allowlisted
+  if type(decision) ~= "table" or status ~= 404 or (decision.route ~= "proxy" and decision.route ~= "deny")
+      or decision.allowlisted
       or type(decision.client_key) ~= "string" then
     return added
   end
@@ -510,7 +521,7 @@ function M.fallback(request, compiled)
   local seed = deception.seed(d.app, path_of(req.uri), req.client_ip, 0)
   if not app then
     d.route, d.action = "decoy", "deceive"
-  elseif apps.path_denied(app, req.uri) then
+  elseif apps.path_denied(app, req.uri) or not apps.path_public(app, req.uri) then
     d.route, d.action = "deny", "deceive"
   else
     d.upstream = app.upstream

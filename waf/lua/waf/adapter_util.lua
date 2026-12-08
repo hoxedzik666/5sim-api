@@ -27,6 +27,7 @@
 --   content_length(v) -> integer | nil                            strict decimal Content-Length
 --   unknown_upstreams(apps, known) -> { app_id }                  apps whose upstream nginx does not define
 --   strip_line(s) -> s                                            secret file value without CR/LF
+local payload_cache = require "waf.payload_cache"
 local reputation = require "waf.reputation"
 
 local M = {}
@@ -34,8 +35,7 @@ local M = {}
 local sub, match, gsub = string.sub, string.match, string.gsub
 
 M.TARPIT_KEY_TTL = 300          -- safety TTL so a slot leaked by a crashed worker frees itself
-M.PAYLOAD_FIELDS = { "id", "rule", "category", "target", "app", "stage", "first", "last", "count",
-                     "excerpt_b64", "display", "ips" }
+M.PAYLOAD_FIELDS = payload_cache.EXPORT_FIELDS   -- kept as an alias for callers/tests
 M.MAX_PAYLOAD_ENTRY = 8192      -- event-sink MAX_PAYLOAD_BYTES
 
 function M.ip_untrusted(remote_addr, realip_remote_addr, cf_connecting_ip)
@@ -104,9 +104,9 @@ function M.payload_entry(raw, decode, encode)
   if type(raw) ~= "string" or raw == "" then return nil end
   local ok, e = pcall(decode, raw)
   if not ok or type(e) ~= "table" then return nil end
-  local out = {}
-  for _, k in ipairs(M.PAYLOAD_FIELDS) do out[k] = e[k] end
-  if type(out.id) ~= "string" or type(out.count) ~= "number" then return nil end
+  -- one field list: payload_cache.export (contract section 4; drops the internal h2 check hash)
+  local out = payload_cache.export(e)
+  if not out then return nil end
   local ok_enc, s = pcall(encode, out)
   if not ok_enc or type(s) ~= "string" or #s > M.MAX_PAYLOAD_ENTRY then return nil end
   return s

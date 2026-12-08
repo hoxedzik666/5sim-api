@@ -137,7 +137,7 @@ the rest.
 {"schema": 1, "version": "2026.12.07-1",
  "apps": [
   {"id": "hub", "hosts": ["shop.example.com"], "upstream": "hub_shop", "mode": "monitor",
-   "public_paths": ["/d/", "/static/", "/healthz", "/contact", "/pgp.asc", "/lang/"],
+   "public_paths": ["/", "/d/", "/static/", "/healthz", "/contact", "/pgp.asc", "/lang/"],
    "deny_paths": ["/admin", "/api/v1"],
    "never_deceive": ["/d/"],
    "deception_profile": "soft-200", "llm": false,

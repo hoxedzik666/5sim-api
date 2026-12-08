@@ -81,7 +81,7 @@ change the route or action in any mode. Switching away from monitor is an owner 
 | Regex operator | works only in OpenResty (`ngx.re`); reported as skipped offline |
 | Challenge provider, admin API, control plane, metrics exporter | proposed, not implemented |
 | WAF v2 pipeline (`waf.pipeline`, `apps`, `deception`, `reputation`, `payload_cache`, `config`, `ed25519`) | pure modules with unit tests; **wired** through `ngx_adapter` (signed snapshots from waf-redis, events to `waf:events`) |
-| `public_paths` | validated in `apps.json` but **not enforced** by the pipeline: every path of a known host except `deny_paths` is proxied (the old hand-written allow-list in infra/gateway is gone) |
+| `public_paths` | **enforced** allow-list (`waf.apps.path_public`): on a known host, a path outside a non-empty list gets the 404 decoy in every mode (entry `/` = root only, trailing `/` = prefix, otherwise exact); an empty list means no restriction. `/readyz` stays internal. A new public Hub route must be added to the list |
 | Rules for scanners, expansion (Exim/Log4j), open redirect, prompt injection (WAF-1003..2002) | `experimental`, covered by attack and benign fixtures; engine gaps: no `arg:NAME` target, no per-rule `apps` filter, non-standard methods rejected by fixture validation |
 
 ## Residual risks (open, for the owner)
