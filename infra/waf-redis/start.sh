@@ -62,11 +62,14 @@ rm -f "$ACL_FILE" "$CONF_FILE"
     echo "user panel reset on #$panel_hash resetchannels ~waf:config:current +get +ping (~waf:events ~waf:payloads +xinfo +xlen)"
     # sink: consumer group work and retention trimming on the two streams; PING.
     echo "user sink reset on #$sink_hash resetchannels ~waf:events ~waf:payloads +xgroup +xreadgroup +xack +xautoclaim +xinfo +xtrim +xlen +ping"
-    # metrics (redis_exporter, D9): server stats only - INFO, PING, CLIENT LIST (connected clients),
-    # SLOWLOG/LATENCY reads - plus stream/group/lag info on the two streams (no XRANGE/XREAD: entry
-    # contents never leave Redis) and TYPE/XLEN there. No key reads, no writes, no CONFIG, no SCAN.
+    # metrics (redis_exporter v1.80, D9; command set taken from a live run with ACL denials checked):
+    # INFO, PING, SELECT (the exporter selects db 0 before the stream checks), SLOWLOG LEN and LATENCY
+    # LATEST/HISTOGRAM, plus XINFO STREAM/GROUPS/CONSUMERS on the two streams for length, group lag and pending.
+    # Deliberately NOT granted: SLOWLOG GET (slow-log entries carry command arguments, i.e. event
+    # JSON), CLIENT LIST, CONFIG, SCAN, any key read (GET/XRANGE/XREAD) and any write. The exporter
+    # logs the missing SLOWLOG GET once and keeps scraping.
     if [ -n "$metrics_hash" ]; then
-        echo "user metrics reset on #$metrics_hash resetchannels +ping +info +client|list +slowlog|get +slowlog|len +latency|latest +dbsize (~waf:events ~waf:payloads +type +xlen +xinfo|stream +xinfo|groups +xinfo|consumers)"
+        echo "user metrics reset on #$metrics_hash resetchannels +ping +info +select +slowlog|len +latency|latest +latency|histogram (~waf:events ~waf:payloads +xinfo|stream +xinfo|groups +xinfo|consumers)"
     fi
 } > "$ACL_FILE"
 

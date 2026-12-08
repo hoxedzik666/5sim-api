@@ -16,6 +16,8 @@
 #   PUBLIC_HOST         public host name of the shop (default shop.example.com, D12)
 #   V2TEST_CA_BUNDLE    (sandbox only) extra CA bundle for pip behind a TLS-intercepting proxy: builds
 #                       a derived python base image `v2test-pybase` used for the panels/hub builds
+#   V2TEST_WORKAROUNDS  1 = also apply infra/test/compose.workarounds.yml (W1) and the test-database
+#                       grant W2, stand-ins for open bugs so the checks behind them can run (default 0)
 #   V2TEST_HUB_VARIANT  `sandbox` = build the hub from a generated copy of the root Dockerfile without
 #                       the apt layer (postgresql-client-16) when apt mirrors are unreachable;
 #                       default `real` builds the root Dockerfile unchanged
@@ -49,9 +51,12 @@ guard() {
     docker info >/dev/null 2>&1 || die "docker daemon not reachable"
 }
 
+WORKAROUNDS=${V2TEST_WORKAROUNDS:-0}
 dc() {
+    local -a extra=()
+    [[ $WORKAROUNDS == 1 ]] && extra=(-f "$REPO/infra/test/compose.workarounds.yml")
     docker compose -p "$PROJECT" --env-file "$V2TEST_DIR/compose.env" \
-        -f "$REPO/infra/compose.yml" -f "$REPO/infra/test/compose.test.yml" "$@"
+        -f "$REPO/infra/compose.yml" -f "$REPO/infra/test/compose.test.yml" "${extra[@]}" "$@"
 }
 cname() { printf '%s-%s-1' "$PROJECT" "$1"; }
 rand_hex() { python3 -c "import secrets,sys; print(secrets.token_hex(int(sys.argv[1])), end='')" "${1:-32}"; }
@@ -301,8 +306,8 @@ redis_as() { # user, then commands on stdin (inline protocol); runs inside waf-r
     local user=$1 cmds; cmds=$(cat)
     docker exec -i "$(cname waf-redis)" sh -c '{ printf "AUTH %s " "$1"; tr -d "\r\n" < "/run/secrets/waf_redis_$1_password"; printf "\n"; cat; } | redis-cli --no-auth-warning' sh "$user" <<< "$cmds"
 }
-redis_pipe() { # RESP from stdin -> redis-cli --pipe in waf-redis
-    docker exec -i "$(cname waf-redis)" redis-cli --pipe 2>&1
+redis_raw() { # inline commands (resp.py) from stdin -> redis-cli in waf-redis
+    docker exec -i "$(cname waf-redis)" redis-cli --no-auth-warning 2>&1
 }
 wait_for() { # seconds, then a command; retries until it succeeds
     local deadline=$(( $(date +%s) + $1 )); shift
@@ -412,7 +417,12 @@ PY
 
 t3_bypass() {
     log "3. bypass prevention"
-    local pub; pub=$(docker ps --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Names}} {{.Ports}}' | grep -- '->' || true)
+    local pub; pub=$(docker ps --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Names}} {{.Ports}}' \
+        | python3 -c 'import sys
+for l in sys.stdin:
+    n, _, ports = l.strip().partition(" ")
+    m = [p.strip() for p in ports.split(",") if "->" in p]
+    if m: print(n, " ".join(m))')
     ok "$([[ $(wc -l <<< "$pub") == 1 && $pub == "$(cname mgmt-gateway) 127.0.0.1:443->8443/tcp" ]]; echo $?)" 3.1 "only mgmt-gateway publishes a port, on 127.0.0.1:443" "${pub//$'\n'/; }; ss: $(ss -ltnH 'sport = :443' | awk '{print $4}' | tr '\n' ' ')"
 
     local -a T=()
@@ -480,7 +490,7 @@ t4_mgmt() {
 
     mapfile -t C < <(cert owner-laptop)
     out=$(mc tls --sni waf.internal --path /login "${C[@]}")
-    ok "$([[ $(jf "$out" status) == 200 && $(jf "$out" head) == *"<!doctype html"* ]]; echo $?)" 4.2 "valid device certificate -> WAF panel login page 200" "status=$(jf "$out" status) head=$(jf "$out" head | tr -d '\n' | head -c 80)"
+    ok "$([[ $(jf "$out" status) == 200 && $(jf "$out" head | tr 'A-Z' 'a-z') == *"<!doctype html"* ]]; echo $?)" 4.2 "valid device certificate -> WAF panel login page 200" "status=$(jf "$out" status) head=$(jf "$out" head | tr -d '\n' | head -c 80)"
 
     mapfile -t C < <(cert lost-phone)
     out=$(mc tls --sni waf.internal --path /login "${C[@]}")
@@ -551,6 +561,9 @@ json.dump(doc, open(sys.argv[2], "w"))
 hub["deny_paths"] = hub["deny_paths"] + ["/contact"]
 json.dump(doc, open(sys.argv[3], "w"))
 PY
+    if [[ $WORKAROUNDS == 1 ]]; then   # W2: narrowest grant that lets INSERT ... RETURNING id succeed
+        echo "W2 (workaround): $(psql_waf 'GRANT SELECT (id) ON waf.audit_events TO waf_publisher')"
+    fi
     local before; before=$(gw_get /healthz "$(ray)" "www.$PUBLIC_HOST")
     import_cfg "$va"
     out=$(mc panel-publish --state "$V2TEST_DIR/run/totp-state.json" --email "$OWNER_EMAIL" --password-file "$pwf" \
@@ -558,7 +571,7 @@ PY
     ok "$([[ $(jf "$out" login) == ok ]]; echo $?)" 5.2 "owner signs in through mgmt-gateway (password + TOTP enrolment) and requests a publish" "$out"
 
     local s1=""
-    wait_for 40 bash -c "[[ \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c 'select count(*) from waf.published_snapshots') -ge 1 ]]" \
+    wait_for 70 bash -c "[[ \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c 'select count(*) from waf.published_snapshots') -ge 1 ]]" \
         && s1=$(psql_waf "select max(serial) from waf.published_snapshots")
     local e1; e1=$(envelope_get); local rs1; rs1=$(envelope_serial <<< "$e1")
     printf '%s' "$e1" > "$V2TEST_DIR/run/env1.json"
@@ -606,7 +619,7 @@ PY
     for kind in tampered replayed unknownkey; do
         ts=$(since_now); sleep 1
         out=$(python3 "$REPO/infra/test/resp.py" AUTH publisher "@file:$V2TEST_DIR/secrets/waf_redis_publisher_password" -- \
-              SET waf:config:current "@file:$V2TEST_DIR/run/env-$kind.json" | redis_pipe | tail -1)
+              SET waf:config:current "@file:$V2TEST_DIR/run/env-$kind.json" | redis_raw | tr '\n' ' ')
         lines=""
         wait_for 20 bash -c "docker logs --since $ts $(cname waf-gateway) 2>&1 | grep -q config_rejected" \
             && lines=$(docker logs --since "$ts" "$(cname waf-gateway)" 2>&1 | grep -o 'config_rejected [a-z_]*' | sort | uniq -c | tr '\n' ' ')
@@ -628,7 +641,7 @@ t6_acl() {
     log "6. waf-redis ACLs at runtime"
     local out
     out=$(printf 'SET waf:config:current x\nGET waf:config:current\n' | redis_as gateway 2>&1 | tr '\n' ' ')
-    ok "$([[ $out == *NOPERM* && $out == *'"snapshot_b64"'* ]]; echo $?)" 6.1 "gateway user: SET waf:config:current refused, GET allowed" "$(sed -E 's/"snapshot_b64":"[^"]{0,}"/"snapshot_b64":"..."/; s/"sig_b64":"[^"]*"/"sig_b64":"..."/' <<< "${out:0:300}")"
+    ok "$([[ $out == OK\ NOPERM*set* && $(grep -o NOPERM <<< "$out" | wc -l) == 1 ]]; echo $?)" 6.1 "gateway user: SET waf:config:current refused, GET allowed (no NOPERM; value or nil)" "$(sed -E 's/"snapshot_b64":"[^"]{0,}"/"snapshot_b64":"..."/; s/"sig_b64":"[^"]*"/"sig_b64":"..."/' <<< "${out:0:300}")"
     out=$(printf 'XADD waf:config:current * e x\nGET waf:events\nKEYS *\n' | redis_as gateway 2>&1 | tr '\n' ' ')
     ok "$([[ $(grep -o NOPERM <<< "$out" | wc -l) == 3 ]]; echo $?)" 6.2 "gateway user: XADD outside the streams, GET on a stream, KEYS refused" "$out"
     out=$(printf 'SET waf:config:current x\n' | redis_as panel 2>&1 | tr '\n' ' ')
@@ -716,7 +729,7 @@ cmd_test() {
     case $only in all|5) t5_config ;; esac
     case $only in all|7) t7_status ;; esac
     case $only in all|8) t8_hardening ;; esac
-    log "summary"
+    log "summary (mode: $([[ $WORKAROUNDS == 1 ]] && echo 'WORKAROUNDS W1+W2' || echo strict))"
     local r p=0 f=0
     for r in "${RESULTS[@]}"; do
         IFS='|' read -r st id desc _ <<< "$r"

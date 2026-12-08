@@ -249,13 +249,19 @@ for r in "operations-hub:good1" "platform-panels:good1" "waf-gateway:good1"; do
     repo=${r%%:*}
     docker image rm -f "$PREFIX$repo@${DIGEST[$r]}" "v2dep-$repo:v1.0.0" >/dev/null 2>&1 || true
 done
-[[ $(id_of "${PREFIX}operations-hub@${DIGEST[operations-hub:good1]}") == missing ]] && ok "v1.0.0 hub image removed locally" || bad "image still present"
+# Informational: with the containerd image store a digest reference can survive `image rm -f`; the
+# assertion below is on what the rollback actually had to pull (from its own log).
+for r in "operations-hub:good1" "platform-panels:good1" "waf-gateway:good1"; do
+    printf 'note  after prune %s: %s\n' "$r" "$(id_of "$PREFIX${r%%:*}@${DIGEST[$r]}" | cut -c1-19)"
+done
 run rollback-previous 0 bash "$D/rollback.sh" previous
 expect_eq "current" "$(current)" v1.0.0
 expect_eq "previous" "$(previous)" v1.1.0
 expect_eq "shop image" "$(image_of shop)" "$(id_of "${PREFIX}operations-hub@${DIGEST[operations-hub:good1]}")"
 expect_eq "waf-panel image" "$(image_of waf-panel)" "$(id_of "${PREFIX}platform-panels@${DIGEST[platform-panels:good1]}")"
-grep -q 'pulling' "$WORK/logs/rollback-previous.log" && ok "rollback re-pulled the pruned digests" || bad "no pull in rollback"
+pulled=$(grep -c 'rollback: pulling ' "$WORK/logs/rollback-previous.log" || true)
+grep 'rollback: pulling ' "$WORK/logs/rollback-previous.log" | sed 's/^.*pulling /note  re-pulled /' | cut -c1-110 || true
+[[ $pulled -ge 1 ]] && ok "rollback re-pulled $pulled pruned digest(s) through the registry login" || bad "no pull in rollback"
 
 say "9 rollback.sh <tag>, unknown tag, dry-run"
 run rollback-unknown 2 bash "$D/rollback.sh" v7.7.7

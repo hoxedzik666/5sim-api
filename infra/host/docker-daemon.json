@@ -1,0 +1,13 @@
+{
+  "userland-proxy": false,
+  "live-restore": true,
+  "ip": "127.0.0.1",
+  "log-driver": "journald",
+  "log-opts": {
+    "tag": "{{.Name}}"
+  },
+  "no-new-privileges": true,
+  "default-address-pools": [
+    {"base": "10.200.0.0/16", "size": 24}
+  ]
+}

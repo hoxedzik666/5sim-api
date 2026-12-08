@@ -1,0 +1,19 @@
+# v2test ONLY, opt-in (V2TEST_WORKAROUNDS=1): stand-in for a missing fix so the checks behind it can
+# run. Not a proposed production change; the real fix belongs to the owner of the file named below.
+#
+# W1 - waf-gateway cannot resolve "waf-redis": the gateway nginx config has no `resolver` directive,
+#      so cosocket connects to a host name fail ("no resolver defined to resolve "waf-redis"") and
+#      events/config never reach Redis. Fix belongs in waf/conf/nginx.conf or infra/gateway/waf.conf
+#      (`resolver 127.0.0.11 valid=30s ipv6=off;`). Workaround here: pin waf-redis on waf-gw and give
+#      the gateway the address instead of the name.
+# (W2 - the waf_publisher grant - is applied by run.sh in the test database, not here.)
+
+services:
+  waf-redis:
+    networks:
+      waf-gw:
+        ipv4_address: 172.30.8.10
+      waf-control: {}
+  waf-gateway:
+    environment:
+      WAF_REDIS_HOST: 172.30.8.10

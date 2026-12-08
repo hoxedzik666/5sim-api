@@ -1,0 +1,31 @@
+# PROPOSED — not deployed (D9). blackbox_exporter modules (blackbox-edge and blackbox-mgmt). Targets
+# are fixed in prometheus.yml; nothing here follows redirects to other hosts or sends credentials.
+modules:
+  http_2xx:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      follow_redirects: false
+      preferred_ip_protocol: ip4
+      headers:
+        User-Agent: platform-blackbox
+  # Through the public gateway with the public Host header (placeholder shop.example.com, D12 -
+  # change together with PUBLIC_HOST). 200 from the shop's /healthz = WAF + upstream path works.
+  gateway_http:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      follow_redirects: false
+      preferred_ip_protocol: ip4
+      headers:
+        Host: shop.example.com
+        User-Agent: platform-blackbox
+  tcp_connect:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: ip4

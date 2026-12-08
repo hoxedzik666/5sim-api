@@ -5,7 +5,8 @@
 # Configuration comes from a root-only env file (BACKUP_ENV_FILE, default /etc/platform/backup.env,
 # mode 0600, owner = the user running the script). It is PARSED, never sourced or eval'ed: only the
 # keys in BACKUP_ENV_KEYS are accepted, values are taken literally (one optional pair of surrounding
-# quotes is removed). A variable already set in the process environment wins over the file.
+# quotes is removed). For settings a variable already set in the process environment wins over the
+# file; repository and credential keys (REPO_KEYS) are taken from the file ONLY.
 #
 # Secrets (restic password, S3 keys) are kept in unexported shell variables and handed only to the
 # restic process (restic_run: a subshell that drops every other exported variable, exports the few
@@ -31,6 +32,10 @@ BACKUP_ENV_KEYS=(
     VERIFY_IMAGE VERIFY_PREFIX VERIFY_WORK_DIR VERIFY_CONFIG HUB_REQUIRED_TABLES WAF_REQUIRED_TABLES
 )
 SECRET_KEYS=(AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY)
+# Never taken from the process environment when the env file exists (see load_env_file).
+REPO_KEYS=(RESTIC_REPOSITORY RESTIC_PASSWORD_FILE RESTIC_PASSWORD RESTIC_PASSWORD_COMMAND RESTIC_CACERT
+    AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SHARED_CREDENTIALS_FILE AWS_PROFILE
+    AWS_DEFAULT_REGION)
 
 PB_MODE=${PB_MODE:-backup}
 
@@ -62,6 +67,12 @@ load_env_file() {
         return 0
     fi
     require_private_file "$f" "BACKUP_ENV_FILE"
+    # Repository and credential keys come ONLY from the file: an inherited AWS_* or RESTIC_* value
+    # (other tooling in root's shell) would otherwise win and send backups to the wrong account.
+    for key in "${REPO_KEYS[@]}"; do
+        if [[ -n ${!key:-} ]]; then warn "ignoring $key from the process environment (the env file is authoritative)"; fi
+        unset "$key"
+    done
     while IFS= read -r line || [[ -n $line ]]; do
         n=$((n + 1))
         line=${line%$'\r'}

@@ -1,0 +1,114 @@
+# PROPOSED — not deployed (D9). Prometheus for infrastructure v2; mounted read-only at /etc/prometheus.
+# Targets are Compose service names; each resolves to the address on the one monitoring network the
+# target shares with Prometheus (see infra/compose.monitoring.yml). No target needs the Docker socket.
+#
+# Label rules (prometheus-metrics skill): fixed, low-cardinality labels only - job, instance, db,
+# probe_group, target_service. Never client IP, path, user agent or container id.
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+  external_labels:
+    platform: v2
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # ------------------------------------------------------------------ monitoring stack itself
+  - job_name: prometheus
+    static_configs:
+      - targets: ["172.30.20.10:9090"]      # bound to its monitoring address only
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
+  - job_name: alloy
+    static_configs:
+      - targets: ["alloy:12345"]
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]
+
+  # ------------------------------------------------------------------ host and containers
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+        labels: {instance: host}
+  - job_name: infra-status
+    # Container cpu/memory/pids/restarts/health and host status (backups, certs, WireGuard) from the
+    # infra-status sidecar (D1: the only Docker API client). Stats calls take 1-2 s per container with
+    # 4 in parallel, hence the longer interval and timeout. Metrics-only bearer token.
+    scrape_interval: 60s
+    scrape_timeout: 40s
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/infra_status_metrics_token
+    static_configs:
+      - targets: ["infra-status:8000"]
+        labels: {instance: infra-status}
+
+  # ------------------------------------------------------------------ data stores
+  - job_name: postgres
+    static_configs:
+      - targets: ["pg-exporter-hub:9187"]
+        labels: {db: hub, instance: hub-db}
+      - targets: ["pg-exporter-waf:9187"]
+        labels: {db: waf, instance: waf-db}
+  - job_name: redis
+    static_configs:
+      - targets: ["redis-exporter-hub:9121"]
+        labels: {db: hub, instance: hub-redis}
+      - targets: ["redis-exporter-waf:9121"]
+        labels: {db: waf, instance: waf-redis}
+
+  # ------------------------------------------------------------------ black-box probes
+  # Public path, from app-hub-public through blackbox-edge. gateway_http goes THROUGH the WAF with the
+  # public Host (PUBLIC_HOST placeholder shop.example.com, D12) to the shop's /healthz: it proves
+  # gateway + shop end to end. It arrives from an untrusted peer (not cloudflared), so the gateway
+  # treats it as ip_untrusted; 60 s keeps it far below any rate limit.
+  - job_name: probe-public
+    scrape_interval: 60s
+    metrics_path: /probe
+    static_configs:
+      - targets: ["http://waf-gateway:8080/healthz"]
+        labels: {probe_group: public, target_service: waf-gateway, __param_module: gateway_http}
+      - targets: ["waf-gateway:8080"]
+        labels: {probe_group: public, target_service: waf-gateway-tcp, __param_module: tcp_connect}
+      - targets: ["http://shop:5000/healthz"]
+        labels: {probe_group: public, target_service: shop, __param_module: http_2xx}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [target_service]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-edge:9115
+  - job_name: probe-mgmt
+    scrape_interval: 60s
+    metrics_path: /probe
+    static_configs:
+      - targets: ["http://web:5000/healthz"]
+        labels: {probe_group: mgmt, target_service: web, __param_module: http_2xx}
+      - targets: ["http://waf-panel:8000/healthz"]
+        labels: {probe_group: mgmt, target_service: waf-panel, __param_module: http_2xx}
+      - targets: ["http://infra-admin:8000/healthz"]
+        labels: {probe_group: mgmt, target_service: infra-admin, __param_module: http_2xx}
+      - targets: ["http://grafana:3000/api/health"]
+        labels: {probe_group: mgmt, target_service: grafana, __param_module: http_2xx}
+      - targets: ["mgmt-gateway:8443"]
+        labels: {probe_group: mgmt, target_service: mgmt-gateway, __param_module: tcp_connect}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [target_service]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-mgmt:9115

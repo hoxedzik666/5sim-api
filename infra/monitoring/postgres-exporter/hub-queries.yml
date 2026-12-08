@@ -1,0 +1,74 @@
+# PROPOSED — not deployed (D9). Custom queries for pg-exporter-hub (role hub_monitor, database
+# POSTGRES_DB). Columns read: jobs(type, status, queued_at, finished_at), schedules(enabled,
+# next_run_at) - column-level grants only (integration/hub-monitor-role.sql); params/result/error and
+# every other table stay unreadable. Table/column names checked against app/models.py (Job, Schedule)
+# and migrations/versions/0001_initial_schema.py.
+#
+# Queue: the jobs table has no queue column. app/jobs/handlers.py routes the tg_* handlers to the
+# `telegram` RQ queue and everything else to the app default queue (hub-<POSTGRES_DB>, reported here
+# as `default`). Keep the list below in step with @handler(..., queue="telegram").
+# Label values are fixed vocabularies (queue: 2, status: 5, type: the registered handlers).
+
+hub_jobs_active:
+  query: |
+    WITH q(queue) AS (VALUES ('default'), ('telegram')),
+         s(status) AS (VALUES ('queued'), ('running')),
+         j AS (
+           SELECT CASE WHEN type IN ('tg_generator', 'tg_manual_login', 'tg_import_session', 'tg_handoff', 'tg_cleanup')
+                       THEN 'telegram' ELSE 'default' END AS queue,
+                  status, queued_at
+           FROM jobs WHERE status IN ('queued', 'running'))
+    SELECT q.queue, s.status,
+           count(j.status)::float8 AS count,
+           COALESCE(EXTRACT(EPOCH FROM now() - min(j.queued_at)), 0)::float8 AS oldest_age_seconds
+    FROM q CROSS JOIN s LEFT JOIN j ON j.queue = q.queue AND j.status = s.status
+    GROUP BY q.queue, s.status
+  master: true
+  metrics:
+    - queue: {usage: LABEL, description: "RQ queue (default = hub-<db>, telegram)"}
+    - status: {usage: LABEL, description: "queued or running"}
+    - count: {usage: GAUGE, description: "Jobs currently in this status"}
+    - oldest_age_seconds: {usage: GAUGE, description: "Age of the oldest job in this status since queued_at (retries keep queued_at)"}
+
+hub_jobs_finished_1h:
+  query: |
+    WITH q(queue) AS (VALUES ('default'), ('telegram')),
+         s(status) AS (VALUES ('succeeded'), ('failed'), ('cancelled')),
+         j AS (
+           SELECT CASE WHEN type IN ('tg_generator', 'tg_manual_login', 'tg_import_session', 'tg_handoff', 'tg_cleanup')
+                       THEN 'telegram' ELSE 'default' END AS queue,
+                  status
+           FROM jobs
+           WHERE status IN ('succeeded', 'failed', 'cancelled') AND finished_at > now() - interval '1 hour')
+    SELECT q.queue, s.status, count(j.status)::float8 AS count
+    FROM q CROSS JOIN s LEFT JOIN j ON j.queue = q.queue AND j.status = s.status
+    GROUP BY q.queue, s.status
+  master: true
+  metrics:
+    - queue: {usage: LABEL, description: "RQ queue"}
+    - status: {usage: LABEL, description: "succeeded, failed or cancelled"}
+    - count: {usage: GAUGE, description: "Jobs that finished in this status during the last hour"}
+
+hub_jobs_failed_1h_by_type:
+  query: |
+    SELECT left(type, 60) AS type, count(*)::float8 AS count
+    FROM jobs
+    WHERE status = 'failed' AND finished_at > now() - interval '1 hour'
+    GROUP BY 1
+  master: true
+  metrics:
+    - type: {usage: LABEL, description: "Job handler type (registered @handler names)"}
+    - count: {usage: GAUGE, description: "Failed jobs of this type during the last hour"}
+
+hub_schedules:
+  # The scheduler has no healthcheck (no listener): an enabled schedule whose next_run_at is far in the
+  # past means the scheduler process is not enqueuing.
+  query: |
+    SELECT count(*) FILTER (WHERE enabled)::float8 AS enabled,
+           COALESCE(EXTRACT(EPOCH FROM now() - min(next_run_at) FILTER (WHERE enabled AND next_run_at < now())), 0)::float8
+             AS max_overdue_seconds
+    FROM schedules
+  master: true
+  metrics:
+    - enabled: {usage: GAUGE, description: "Enabled schedules"}
+    - max_overdue_seconds: {usage: GAUGE, description: "How far the most overdue enabled schedule is past next_run_at"}
