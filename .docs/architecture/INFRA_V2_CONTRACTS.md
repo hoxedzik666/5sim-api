@@ -74,7 +74,9 @@ Secrets are Compose file secrets (`infra/secrets/<name>`, created by the owner) 
     counted, not moved to a dead-letter stream (the sink's Redis user has no XADD).
   - D5 applies to events and payload IPs; `ip_reputation` keeps the full address while it is active and
     deletes the row after 30 idle days.
-  - `infra_admin`: everything in schema `infra` only.
+  - `infra_admin`: schema `infra` only: `users`, `auth_throttle`, `stepup_grants` SELECT/INSERT/UPDATE/DELETE;
+    `audit_events` SELECT/INSERT (append-only); `onboarding_requests` SELECT/INSERT/UPDATE (cancelled, never
+    deleted); sequences USAGE/SELECT (`panels/infra_admin/grants.py`).
 - Audit tables are append-only: a trigger raises on UPDATE and DELETE (same rule as the Hub's
   `audit_events`).
 

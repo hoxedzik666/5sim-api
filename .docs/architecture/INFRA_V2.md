@@ -435,6 +435,23 @@ payload cache is owner-only by default.
 | WireGuard | peers, last handshake, transfer (exporter runs only `wg show wg0 latest-handshakes` and `transfer` — never `dump` or `showconf`, which print the private key) | none (peer changes are an owner runbook) |
 | Certificates | private CA and tunnel certificate expiry | - |
 | Logs | recent logs per service, redacted, capped | - |
+| Apps | onboarding requests for new containers (draft -> approved -> applied / cancelled) | create and approve **[owner + step-up]**; download the frozen bundle; mark applied/cancelled **[owner]** |
+
+Implemented now: Services, Resources, Networks (published ports are not shown: `/v1/networks` does not
+report them), Backups, WireGuard, Certificates, Apps. Deployments are covered by `infra/deploy/status.sh`
+and Logs by Grafana/Loki (D9); neither has a panel page yet.
+
+**App onboarding** ("attach new containers from the admin panel"). The panel never applies anything
+(D1): it validates the request, renders a bundle at approval, freezes it in the database with its
+SHA-256 and serves it as a deterministic zip. The owner applies it on the host through the deploy
+runbook. Rules: app id `[a-z][a-z0-9]{1,7}` (Linux bridge names are capped at 15 characters), image
+pinned by tag or digest (`latest` refused), port 1024-65535, at most 10 hosts (no `.internal`, no
+wildcards), CPU 0.10-4.00, memory 64-4096 MiB, pids 32-1024, a required `public_paths` list (1-100
+entries; clearing it later is a weakening change in the WAF panel). Subnets: slot n (1-59) uses
+`172.30.(16+4n).0/24` for `app-<id>-public`, then +1 `data-<id>`, +2 `egress-<id>`, +3 `admin-<id>`.
+Bundle: `infra/apps/<id>.override.yml` (hardened service, networks, limits, healthcheck, optional
+`<id>-db`, no ports), `waf/apps/<id>.app.json` (mode `monitor`), `infra/gateway/upstreams.<id>.conf`,
+`CHECKLIST.md`, `MANIFEST.txt`.
 
 ### 7.3 App admin panels
 
