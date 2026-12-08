@@ -160,7 +160,12 @@ def test_overlay_starts_in_monitor_mode():
     text = (REPO / "waf/docker/compose.waf.yml").read_text(encoding="utf-8")
     assert "WAF_MODE: ${WAF_MODE:-monitor}" in text
     nginx = (REPO / "waf/conf/nginx.conf").read_text(encoding="utf-8")
-    assert 'os.getenv("WAF_MODE") or "monitor"' in nginx
+    adapter = (REPO / "waf/lua/waf/ngx_adapter.lua").read_text(encoding="utf-8")
+    # The default lives in the adapter since WAF v2 (nginx.conf only passes WAF_MODE through `env`);
+    # nginx.conf must not hard-code any other mode.
+    assert "env WAF_MODE;" in nginx
+    assert 'os.getenv("WAF_MODE") or "monitor"' in adapter
+    assert not re.search(r'mode\s*=\s*"(deceive|challenge|enforce)"', nginx)
 
 
 def test_orchestrator_runs_read_only_in_codex(system):
