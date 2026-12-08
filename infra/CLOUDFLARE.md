@@ -49,7 +49,8 @@ Tick each item and keep the date; re-check after any DNS or plan change.
 - [ ] Connectors: exactly one, from the origin. Notifications on tunnel health enabled.
 
 ### 2.3 SSL/TLS and edge
-- [ ] SSL/TLS mode **Full (strict)**; Always Use HTTPS on; minimum TLS 1.2; TLS 1.3 on.
+- [ ] SSL/TLS mode **Full (strict)** for the zone (tunnel traffic does not depend on it; it guards any
+      proxied record outside the tunnel); Always Use HTTPS on; minimum TLS 1.2; TLS 1.3 on.
 - [ ] HSTS at the edge only after HTTPS works for every app host (start with a short max-age).
 - [ ] Managed transforms: **"Remove visitor IP headers" OFF**; "Add visitor location headers" optional
       (`CF-IPCountry` is sent anyway). Network: **Pseudo IPv4 OFF**.

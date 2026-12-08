@@ -100,7 +100,9 @@ name, plane, state, health, image tag, restart count, and `stats?stream=false` C
 pipeline, not from Docker. Restarts, if the owner enables them (`INFRA_ALLOW_RESTARTS=1`, default
 `0`), go through an allow-listed service-name map in `infra-status` that never includes
 `cloudflared`, `socket-proxy`, `infra-status`, any `db*`, `waf-redis` or `waf-db`. Pull, up and
-rollback stay owner runbook steps. Secrets move from `env_file` to Compose `secrets:` (files under
+rollback never go through the panels: they run as `infra/deploy/deploy.sh` / `rollback.sh` on the host,
+started by the owner-approved `deploy.yml` workflow (D11) or by the owner over WireGuard
+(`.docs/operations/deploy-and-rollback.md`). Secrets move from `env_file` to Compose `secrets:` (files under
 `/run/secrets`, not in the container `Env`) where the image supports `*_FILE` variables.
 
 ### 2.2 Networks and reachability
@@ -192,7 +194,7 @@ init_worker timer (every 1-5 s, one worker)
 | Real client IP | `real_ip_header CF-Connecting-IP; set_real_ip_from 172.30.0.10/32; real_ip_recursive off;` (cloudflared gets `ipv4_address: 172.30.0.10`). Nothing else trusted, from phase 1 on: the current `waf/conf/realip.conf` (10/8 + 172.16/12, recursive XFF) is replaced before the tunnel goes live (threat model C3). `X-Forwarded-For` from clients is ignored. Cloudflare Pseudo-IPv4 stays off; IPv6 clients are keyed by their /64 |
 | Headers used | `CF-Connecting-IP` (client), `CF-IPCountry` (event field, rule input), `CF-Ray` (event correlation), `CF-Visitor` (scheme) |
 | Tunnel token | Docker secret (`/run/secrets/tunnel_token`), never in `Env`; the read-only API watches the connector count and origin IPs and alerts on a second, unknown connector (a stolen token would receive part of the traffic — threat model H6) |
-| Edge configuration (owner, in the CF dashboard) | SSL Full (strict) to the tunnel, managed WAF ruleset on, rate-limiting rule per app, Bot Fight Mode, Under Attack mode as the DDoS runbook switch, cache rules only for `/static/` |
+| Edge configuration (owner, in the CF dashboard) | SSL/TLS mode Full (strict) for the zone (it does not govern tunnel traffic, which reaches `cloudflared` over its own authenticated connection; it still protects any proxied record outside the tunnel), managed WAF ruleset on, rate-limiting rule per app, Bot Fight Mode, Under Attack mode as the DDoS runbook switch, cache rules only for `/static/` |
 | API integration | None (owner decision D6): no Cloudflare API token in the stack. The WAF panel exports `confirmed` + exportable IPs as CSV (owner + step-up) for a manual import into a Cloudflare IP List; checklist in `infra/CLOUDFLARE.md` (ADR-016) |
 | Deception vs Cloudflare | A CF block would reveal detection; the default stays origin deception. Volumetric attacks are Cloudflare's job, not the WAF's |
 
