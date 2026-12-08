@@ -39,11 +39,23 @@ REPO_KEYS=(RESTIC_REPOSITORY RESTIC_PASSWORD_FILE RESTIC_PASSWORD RESTIC_PASSWOR
 
 PB_MODE=${PB_MODE:-backup}
 
+# Under systemd (INVOCATION_ID set) stderr goes to the journal; a <N> prefix sets the priority
+# (3 err, 4 warning), so alert rules can match priority as well as text.
+_prio() { [[ -n ${INVOCATION_ID:-} ]] && printf '<%s>' "$1"; return 0; }
 log() { printf 'platform-backup[%s]: %s\n' "$PB_MODE" "$*" >&2; }
-warn() { log "WARN $*"; }
+warn() { printf '%splatform-backup[%s]: WARN %s\n' "$(_prio 4)" "$PB_MODE" "$*" >&2; }
 # The ALERT line is the contract with log-based alerting (Loki rule on `platform-backup` + `ALERT`).
-alert() { log "ALERT $*"; }
-die() { log "ERROR $*"; exit 2; }
+alert() { printf '%splatform-backup[%s]: ALERT %s\n' "$(_prio 3)" "$PB_MODE" "$*" >&2; }
+# A script may define pb_on_die (records the failure in status.json and emits the ALERT line). It runs
+# at most once, so a failure inside it cannot loop.
+die() {
+    printf '%splatform-backup[%s]: ERROR %s\n' "$(_prio 3)" "$PB_MODE" "$*" >&2
+    if declare -F pb_on_die >/dev/null && [[ -z ${_PB_DYING:-} ]]; then
+        _PB_DYING=1
+        pb_on_die "$*" || true
+    fi
+    exit 2
+}
 
 is_uint() { [[ ${1:-} =~ ^[0-9]{1,19}$ ]]; }
 
@@ -171,7 +183,7 @@ require_cmds() {
 # restic with a minimal environment: only what restic needs is exported, nothing goes on argv.
 restic_run() (
     local -A keep=()
-    local v
+    local v bin=$RESTIC_BIN retry=$RETRY_LOCK
     for v in RESTIC_REPOSITORY RESTIC_PASSWORD_FILE RESTIC_CACHE_DIR RESTIC_CACERT AWS_ACCESS_KEY_ID \
              AWS_SECRET_ACCESS_KEY AWS_SHARED_CREDENTIALS_FILE AWS_PROFILE AWS_DEFAULT_REGION; do
         keep[$v]=${!v:-}
@@ -182,7 +194,7 @@ restic_run() (
     # `export NAME=value` is a builtin: the values never reach an argv.
     for v in "${!keep[@]}"; do [[ -z ${keep[$v]} ]] || export "$v=${keep[$v]}"; done
     export HOME=${HOME:-/root}
-    exec "$RESTIC_BIN" --retry-lock "$RETRY_LOCK" "$@"
+    exec "$bin" --retry-lock "$retry" "$@"
 )
 
 # Paths that must never be in a snapshot (the repository's own keys). Resolved, absolute.

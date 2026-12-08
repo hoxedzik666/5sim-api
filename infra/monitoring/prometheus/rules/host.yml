@@ -1,0 +1,39 @@
+# PROPOSED — not deployed (D9). Host alerts from node-exporter (read-only /proc, /sys, / mounts).
+groups:
+  - name: host
+    rules:
+      - alert: HostDiskUsageHigh
+        expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"}) > 0.85
+        for: 15m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "{{ $labels.mountpoint }} is {{ $value | humanizePercentage }} full"
+          runbook: "`df -h`; `du -xh --max-depth=2 /var/lib/docker | sort -h | tail`; old backups, journal (`journalctl --disk-usage`), Prometheus/Loki volumes; never prune volumes without the owner"
+      - alert: HostDiskUsageCritical
+        expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"}) > 0.95
+        for: 5m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "{{ $labels.mountpoint }} is {{ $value | humanizePercentage }} full"
+          runbook: "Postgres stops writing at 100%: free space now (journalctl --vacuum-size, move old backups off-host) and tell the owner"
+      - alert: HostMemoryHigh
+        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes > 0.9
+        for: 10m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "host memory use {{ $value | humanizePercentage }}"
+          runbook: "Grafana 'Host and containers' -> memory per service; `free -m`; OOM kills next (HostOomKills)"
+      - alert: HostOomKills
+        expr: increase(node_vmstat_oom_kill[30m]) > 0
+        for: 0m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "the kernel OOM-killed {{ $value | printf \"%.0f\" }} process(es) in 30 min"
+          runbook: "`journalctl -k --since -1h | grep -i oom`; which container (ContainerMemoryNearLimit, restarts)?"
+      - alert: HostClockSkew
+        expr: abs(node_timex_offset_seconds) > 0.5
+        for: 15m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "host clock offset {{ $value }} s"
+          runbook: "TOTP logins and snapshot issued_at checks (300 s) depend on time: `timedatectl status`, chrony/systemd-timesyncd"

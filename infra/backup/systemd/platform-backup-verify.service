@@ -13,6 +13,7 @@ OnFailure=platform-backup-alert@%n.service
 Type=oneshot
 User=root
 ExecStart=/usr/local/lib/platform-backup/restore-verify.sh
+SyslogIdentifier=platform-backup
 Environment=BACKUP_ENV_FILE=/etc/platform/backup.env
 # PrivateTmp also makes /var/tmp private: restored secrets disappear with the unit at the latest.
 Environment=VERIFY_WORK_DIR=/var/tmp/platform-restore-verify

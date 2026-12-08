@@ -398,7 +398,7 @@ PY
         local row=""
         wait_for 40 bash -c "[[ -n \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c \"select 1 from waf.events where cf_ray='$r'\") ]]" \
             && row=$(psql_waf "select schema, app, action, coalesce(would,'-'), mode, host(client_ip), country, array_to_string(rule_ids, ','), path from waf.events where cf_ray='$r'")
-        ok "$([[ $row == 2\|hub\|* ]]; echo $?)" "2.7.$kind" "event stored in waf-db by event-sink (schema|app|action|would|mode|ip|country|rules|path)" "${row:-not in waf.events after 40 s}"
+        ok "$([[ $row == 2\|hub\|* ]]; echo $?)" "2.7.$kind" "event stored in waf-db by event-sink (schema/app/action/would/mode/ip/country/rules/path)" "${row:-not in waf.events after 40 s}"
     done
 
     # /d/<token> must never appear unmasked in any container log (gateway, shop, panels, ...).

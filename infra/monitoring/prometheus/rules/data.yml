@@ -1,0 +1,48 @@
+# PROPOSED — not deployed (D9). PostgreSQL (hub db, waf-db) and Redis (hub redis, waf-redis).
+groups:
+  - name: postgres
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 2m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "PostgreSQL {{ $labels.db }} is not answering the exporter"
+          runbook: "`docker compose -f infra/compose.yml ps db waf-db` (db=hub -> service db, db=waf -> waf-db); journal of the container; disk full? (HostDiskUsage*); never start two servers on one volume"
+      - alert: PostgresConnectionsHigh
+        expr: sum by (db) (pg_stat_database_numbackends) / max by (db) (pg_settings_max_connections) > 0.8
+        for: 10m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "PostgreSQL {{ $labels.db }} uses {{ $value | humanizePercentage }} of max_connections"
+          runbook: "Grafana 'PostgreSQL' -> connections by state; idle-in-transaction leaks in workers/panels? gunicorn worker count"
+      - alert: PostgresDeadlocks
+        expr: sum by (db) (increase(pg_stat_database_deadlocks[15m])) > 0
+        for: 0m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "PostgreSQL {{ $labels.db }}: {{ $value | printf \"%.0f\" }} deadlock(s) in 15 min"
+          runbook: "Postgres log (journal of the db container) names the statements; compare-and-set updates in app/services/delivery.py?"
+  - name: redis
+    rules:
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 2m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "Redis {{ $labels.db }} is not answering the exporter"
+          runbook: "hub: RQ jobs stop (deliveries' actions); waf: gateway falls back to error-log events (6.11). `docker compose -f infra/compose.yml ps redis waf-redis`; journal"
+      - alert: RedisMemoryNearMax
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.85 and redis_memory_max_bytes > 0
+        for: 10m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "Redis {{ $labels.db }} at {{ $value | humanizePercentage }} of maxmemory"
+          runbook: "waf-redis is noeviction: at 100% XADD fails and events go to the error log. Check redis_stream_length / sink lag; hub: RQ backlog (HubRqQueueBacklog)"
+      - alert: RedisRejectingWrites
+        expr: increase(redis_errorstat_total{err="OOM"}[10m]) > 0
+        for: 0m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "Redis {{ $labels.db }} refused writes with OOM"
+          runbook: "maxmemory reached under noeviction: drain the consumer (event-sink / RQ workers), then raise maxmemory if justified"

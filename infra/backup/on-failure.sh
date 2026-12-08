@@ -3,7 +3,7 @@
 # OnFailure= handler (platform-backup-alert@.service) for the backup units. Covers what the scripts'
 # own status/metrics cannot: a unit killed by its timeout, a configuration error before the script
 # could write status, a missing binary. Emits:
-#   - journal (priority err, tag platform-backup): "platform-backup: ALERT unit=<unit> failed ..."
+#   - journal (priority err, SyslogIdentifier platform-backup): "platform-backup: ALERT unit=<unit> failed ..."
 #   - $TEXTFILE_DIR/backup_unit_failures.prom:
 #       platform_backup_unit_failed_timestamp_seconds{unit="<unit>"} <epoch>
 #     (one line per unit, newest failure time; the file keeps the other units' lines)
@@ -16,12 +16,10 @@ unit=${1:-}
 TEXTFILE_DIR=${TEXTFILE_DIR:-/var/lib/node_exporter/textfile}
 now=$(date +%s)
 
-msg="platform-backup: ALERT unit=$unit failed at $(date -u +%FT%TZ); see journalctl -u $unit"
-if command -v logger >/dev/null 2>&1; then
-    logger -p user.err -t platform-backup -- "$msg" || echo "$msg" >&2
-else
-    echo "$msg" >&2
-fi
+# stderr of a systemd service goes to the journal; "<3>" = priority err (journald stream prefix).
+prio=
+[[ -n ${INVOCATION_ID:-} ]] && prio='<3>'
+printf '%splatform-backup: ALERT unit=%s failed at %s; see journalctl -u %s\n' "$prio" "$unit" "$(date -u +%FT%TZ)" "$unit" >&2
 
 if [[ -d $TEXTFILE_DIR && -w $TEXTFILE_DIR ]]; then
     f=$TEXTFILE_DIR/backup_unit_failures.prom

@@ -1,0 +1,76 @@
+// PROPOSED — not deployed (D9). Grafana Alloy: HOST journal -> redaction -> Loki.
+// Containers log to journald (base compose x-logging: driver journald, tag {{.Name}}), so one source
+// covers every container and the host's own units (sshd, wg-quick, platform-status, docker).
+//
+// Labels (low cardinality, log-analysis skill): unit, container, service (Compose service from the
+// container name platform-<service>-<n>), level (journal priority). Never request data as labels.
+
+loki.relabel "journal" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  rule {
+    source_labels = ["__journal_container_name"]
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__journal_container_name"]
+    regex         = "[a-z0-9_-]+?-([a-z0-9-]+)-[0-9]+"
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+loki.source.journal "host" {
+  path           = "/var/log/journal"
+  max_age        = "12h"
+  format_as_json = false
+  relabel_rules  = loki.relabel.journal.rules
+  labels         = {job = "journal"}
+  forward_to     = [loki.process.redact.receiver]
+}
+
+// Defence in depth: the apps and gateways already avoid logging secrets (the gateways mask /d/<token>
+// and never log query strings). These stages replace the CAPTURED group with [REDACTED] in anything
+// that slips through, before the line leaves the host's memory.
+loki.process "redact" {
+  forward_to = [loki.write.default.receiver]
+
+  // Delivery links /d/<token> (ADR-009): token = anything up to the next / ? space or quote.
+  stage.replace {
+    expression = "/d/([^/?\\s\"'\\[]{6,})"
+    replace    = "[REDACTED]"
+  }
+  // Authorization / bearer / basic credentials.
+  stage.replace {
+    expression = "(?i)\\b(?:bearer|basic)\\s+([A-Za-z0-9._~+/=-]{8,})"
+    replace    = "[REDACTED]"
+  }
+  // key=value or "key": "value" for secret-looking keys.
+  stage.replace {
+    expression = "(?i)(?:password|passwd|passphrase|secret|token|api[_-]?key|session|cookie|totp|otp_code|authorization)[\"']?\\s*[:=]\\s*\"?([^\\s\"&,;}]{4,})"
+    replace    = "[REDACTED]"
+  }
+  // Query strings in request lines ("GET /path?x=y HTTP/1.1").
+  stage.replace {
+    expression = "(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) [^\\s?\"]*\\?([^\\s\"]+)"
+    replace    = "[REDACTED]"
+  }
+  // PEM blocks (private keys, PGP) on one line.
+  stage.replace {
+    expression = "-----BEGIN [A-Z ]+-----([^-]+)-----END"
+    replace    = "[REDACTED]"
+  }
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

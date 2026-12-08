@@ -1,0 +1,33 @@
+# PROPOSED — not deployed (D9). The monitoring stack watching itself.
+groups:
+  - name: monitoring
+    rules:
+      - alert: MonitoringTargetDown
+        expr: up == 0
+        for: 5m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "scrape target {{ $labels.job }}/{{ $labels.instance }} is down"
+          runbook: "`docker compose -f infra/compose.yml -f infra/compose.monitoring.yml ps`; journal of the exporter; alerts that depend on it are blind"
+      - alert: AlertmanagerNotificationsFailing
+        expr: sum by (integration) (rate(alertmanager_notifications_failed_total[15m])) > 0
+        for: 15m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "Alertmanager cannot deliver {{ $labels.integration }} notifications"
+          runbook: "Bot token/chat id secret, egress to api.telegram.org (nftables for br-mon-egr), journal of platform-alertmanager-1; you only see this in Grafana"
+      - alert: PrometheusRuleFailures
+        expr: increase(prometheus_rule_evaluation_failures_total[15m]) > 0
+        for: 0m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "Prometheus rule group {{ $labels.rule_group }} failed to evaluate"
+          runbook: "Prometheus UI is not exposed: `docker compose ... logs prometheus` (journal) shows the failing expression; `promtool check rules`"
+      - alert: LokiNotIngesting
+        # The host journal always has lines; zero for 15 min = Alloy, journal access or Loki broken.
+        expr: sum(rate(loki_distributor_lines_received_total[15m])) == 0
+        for: 15m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "Loki has received no log lines for 15 min"
+          runbook: "Alloy healthy? JOURNAL_GID right? Journal persistent (/var/log/journal exists)? Log alerts (fail-open, config_rejected) are blind meanwhile"

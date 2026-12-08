@@ -1,0 +1,40 @@
+# PROPOSED — not deployed (D9). Delivery Hub jobs (hub db via pg-exporter-hub, RQ lists via
+# redis-exporter-hub). Tables/columns: app/models.py Job, Schedule.
+groups:
+  - name: hub
+    rules:
+      - alert: HubJobQueueBacklog
+        expr: hub_jobs_active_count{status="queued"} > 50
+        for: 15m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} hub jobs queued on {{ $labels.queue }} for 15 min"
+          runbook: "Workers alive? (ServiceDown worker / worker-telegram); journal of the worker; Hub panel Jobs page for the stuck type"
+      - alert: HubJobStuckQueued
+        expr: hub_jobs_active_oldest_age_seconds{status="queued"} > 1800
+        for: 10m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "oldest queued hub job on {{ $labels.queue }} waits {{ $value | humanizeDuration }}"
+          runbook: "A queued row without an RQ job (Redis restarted on a fresh volume?) or no worker on that queue: Hub panel Jobs -> retry; check worker-telegram for the telegram queue"
+      - alert: HubRqQueueBacklog
+        expr: redis_key_size{db="hub", key=~"rq:queue:.+"} > 100
+        for: 15m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "RQ list {{ $labels.key }} holds {{ $value | printf \"%.0f\" }} job ids"
+          runbook: "Same as HubJobQueueBacklog; RQ side (Redis) instead of the jobs table"
+      - alert: HubJobsFailed
+        expr: sum by (queue) (hub_jobs_finished_1h_count{status="failed"}) > 0
+        for: 1m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} hub job(s) failed on {{ $labels.queue }} in the last hour"
+          runbook: "Hub panel Jobs (filter failed) -> error; types in hub_jobs_failed_1h_by_type_count; delivery.action failures mean a buyer's action did not run (job-debug skill)"
+      - alert: HubSchedulerStalled
+        expr: hub_schedules_max_overdue_seconds > 600
+        for: 5m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "an enabled hub schedule is {{ $value | humanizeDuration }} overdue"
+          runbook: "The scheduler has no healthcheck: `docker compose -f infra/compose.yml ps scheduler`; journal of platform-scheduler-1; links.expire/stock.purge are not running meanwhile"

@@ -9,6 +9,7 @@ Documentation=file:///opt/5sim-api/.docs/operations/backup-and-restore.md
 Type=oneshot
 User=root
 ExecStart=/usr/local/lib/platform-backup/on-failure.sh %i
+SyslogIdentifier=platform-backup
 TimeoutStartSec=30s
 ReadWritePaths=-/var/lib/node_exporter/textfile
 CapabilityBoundingSet=

@@ -89,7 +89,9 @@ fail_and_record() { # <error code>
     alert "restore verification failed at stage=$STAGE error=$err snapshot=${SNAPSHOT:0:8}"
     exit 1
 }
-trap 'rc=$?; trap - ERR; fail_and_record "exit_${rc}_line_$LINENO"' ERR
+# Only the main shell records the failure (set -E also runs the trap inside $(...) subshells).
+trap 'rc=$?; if ((BASH_SUBSHELL)); then exit "$rc"; fi; trap - ERR; fail_and_record "exit_${rc}_line_$LINENO"' ERR
+pb_on_die() { trap - ERR; fail_and_record "precondition: ${1:0:160}"; }
 
 # ---- 1. snapshot
 STAGE=snapshot
@@ -97,8 +99,11 @@ if [[ -z $SNAPSHOT ]]; then
     SNAPSHOT=$(restic_run snapshots --json --host "$BACKUP_HOST" --tag platform | jq -r 'sort_by(.time) | last | .id // empty')
     [[ -n $SNAPSHOT ]] || fail_and_record no_snapshot
 fi
-SNAP_TIME=$(restic_run snapshots --json "$SNAPSHOT" | jq -r '.[0].time')
-SNAPSHOT=$(restic_run snapshots --json "$SNAPSHOT" | jq -r '.[0].id')
+SNAP_JSON=$(restic_run snapshots --json --host "$BACKUP_HOST" --tag platform "$SNAPSHOT" 2>/dev/null) || SNAP_JSON='[]'
+SNAP_TIME=$(jq -r '.[0].time // empty' <<< "$SNAP_JSON")
+SNAPSHOT_FULL=$(jq -r '.[0].id // empty' <<< "$SNAP_JSON")
+[[ $SNAPSHOT_FULL =~ ^[0-9a-f]{64}$ ]] || fail_and_record snapshot_not_found
+SNAPSHOT=$SNAPSHOT_FULL
 log "verifying snapshot ${SNAPSHOT:0:8} taken $SNAP_TIME"
 
 # ---- 2. the repository's own secrets must not be inside
@@ -181,6 +186,7 @@ fi
 
 # ---- 7. result
 STAGE=record
+unset -f pb_on_die
 TOTAL_MS=$(($(ms_now) - T_START))
 FINISHED_AT=$(date +%s)
 OK=true

@@ -1,0 +1,125 @@
+# PROPOSED — not deployed (D9). Container and host-status alerts from infra-status GET /metrics.
+# severity: critical = page (Telegram, repeat 1 h), warning = ticket (repeat 12 h), info = review.
+# Every rule: threshold + for + severity + owner + runbook line. Unit tests: ../tests/*.test.yml.
+groups:
+  - name: containers
+    rules:
+      - alert: ServiceDown
+        # One-shot jobs (migrate, panels-migrate) exit by design.
+        expr: platform_service_containers_running{service!~"migrate|panels-migrate"} == 0
+        for: 2m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "{{ $labels.service }} ({{ $labels.plane }}) has no running container"
+          runbook: "infra-admin Services page -> state/exit; `docker compose -f infra/compose.yml ps {{ $labels.service }}`; `journalctl CONTAINER_TAG=platform-{{ $labels.service }}-1 -n 200`; restart only if allow-listed (D2)"
+      - alert: ServiceVanished
+        # Present 15 min ago, gone now (container removed), while the Docker API answers.
+        expr: (max by (service, plane, app) (platform_service_containers offset 15m) unless on (service) platform_service_containers) and on () (max(platform_docker_up) == 1)
+        for: 5m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "{{ $labels.service }} disappeared from the Compose project"
+          runbook: "Check whether a deploy/down removed it: `docker compose -f infra/compose.yml ps -a`; redeploy with infra/deploy/deploy.sh if unintended"
+      - alert: ServiceUnhealthyPublic
+        expr: platform_service_containers_health{health="unhealthy", plane="public"} > 0
+        for: 3m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "{{ $labels.service }} (public plane) is unhealthy"
+          runbook: "Public site at risk: State.Health of `docker inspect platform-{{ $labels.service }}-1` (last probe outputs); check probe_success in Grafana 'Gateway / WAF'; journal for the service"
+      - alert: ServiceUnhealthy
+        expr: platform_service_containers_health{health="unhealthy", plane!="public"} > 0
+        for: 5m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "{{ $labels.service }} ({{ $labels.plane }}) is unhealthy"
+          runbook: "`docker inspect` the health log of platform-{{ $labels.service }}-1; journal for the service; dependencies (db/redis) healthy?"
+      - alert: ContainerRestartLoop
+        expr: increase(platform_container_restarts_total[30m]) >= 3
+        for: 0m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "{{ $labels.service }} restarted {{ $value | printf \"%.0f\" }} times in 30 min"
+          runbook: "Crash loop: journal of the service (last exit reason), recent deploy? roll back with infra/deploy/deploy.sh <previous tag>"
+      - alert: ContainerMemoryNearLimit
+        expr: platform_container_memory_bytes / platform_container_memory_limit_bytes > 0.9
+        for: 10m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "{{ $labels.service }} uses {{ $value | humanizePercentage }} of its memory limit"
+          runbook: "OOM kill likely: check HostOomKills, Grafana 'Host and containers'; raise deploy.resources.limits.memory or find the leak"
+      - alert: ContainerPidsNearLimit
+        expr: platform_container_pids / platform_container_pids_limit > 0.9
+        for: 10m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "{{ $labels.service }} uses {{ $value | humanizePercentage }} of its pids limit"
+          runbook: "Thread/process leak or fork storm: journal of the service; raise limits.pids only with a reason"
+      - alert: DockerApiUnavailable
+        expr: platform_docker_up == 0
+        for: 5m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "infra-status cannot reach the Docker API (socket-proxy); container alerts are blind"
+          runbook: "`docker compose -f infra/compose.yml ps socket-proxy infra-status`; journal of socket-proxy; container alerts are inhibited meanwhile"
+      - alert: HostStatusStale
+        expr: time() - platform_host_status_generated_time_seconds > 900
+        for: 5m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "host status file {{ $labels.file }}.json not refreshed for {{ $value | humanizeDuration }}"
+          runbook: "`systemctl status platform-status.timer platform-status.service`; `journalctl -u platform-status -n 50`; backup/cert/WireGuard alerts use stale data meanwhile"
+      - alert: HostStatusFileMissing
+        expr: platform_host_status_file_ok == 0
+        for: 15m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "host status file {{ $labels.file }}.json missing or invalid"
+          runbook: "`ls -l /var/lib/platform/status/`; run `/usr/local/sbin/platform-status` by hand and read its stderr"
+
+  - name: host-status
+    rules:
+      - alert: BackupTooOld
+        expr: time() - platform_backup_last_time_seconds > 26 * 3600
+        for: 15m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "newest {{ $labels.database }} backup is {{ $value | humanizeDuration }} old (> 26 h)"
+          runbook: "`ls -lt /opt/5sim-api/backups | head`; run the backup by hand (scripts/backup.sh, TARGET=waf for waf-db) and check the backup timer/cron log"
+      - alert: BackupMissing
+        expr: (absent(platform_backup_last_time_seconds{database="hub"}) or absent(platform_backup_last_time_seconds{database="waf"})) and on () (max(platform_host_status_file_ok{file="backups"}) == 1)
+        for: 30m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "no backup file listed for database {{ $labels.database }}"
+          runbook: "BACKUP_SOURCES in /etc/platform/platform-status.env matches the backup directory/glob? Run scripts/backup.sh"
+      - alert: RestoreTestOld
+        expr: time() - platform_backup_restore_test_time_seconds > 35 * 86400
+        for: 1h
+        labels: {severity: info, owner: owner}
+        annotations:
+          summary: "last successful restore test {{ $value | humanizeDuration }} ago"
+          runbook: "Run the restore test into a scratch database and touch /var/lib/platform/last_restore_test"
+      - alert: CertificateExpiringSoon
+        # Certificates and the client CRL (not_after = nextUpdate). < 21 days.
+        expr: platform_cert_not_after_time_seconds - time() < 21 * 86400
+        for: 1h
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "{{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+          runbook: "infra/pki/README.md: renew the server certificate or re-issue the CRL (`pki.sh crl`), `export-mgmt`, reload mgmt-gateway"
+      - alert: CertificateExpiryCritical
+        expr: platform_cert_not_after_time_seconds - time() < 7 * 86400
+        for: 15m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "{{ $labels.name }} expires in {{ $value | humanizeDuration }} (< 7 days)"
+          runbook: "An expired CRL or server certificate locks every panel out: renew now (infra/pki/README.md)"
+      - alert: WireGuardPeerStale
+        # INFRA_V2 8: peers without a handshake for 30 days are reviewed (lost device?). 0 = never.
+        expr: time() - platform_wireguard_peer_latest_handshake_time_seconds > 30 * 86400
+        for: 1h
+        labels: {severity: info, owner: owner}
+        annotations:
+          summary: "WireGuard peer {{ $labels.peer }} has had no handshake for 30+ days"
+          runbook: "Still needed? If not or the device is lost: `wg set wg0 peer <pubkey> remove`, remove from wg0.conf and wg-peers.map, revoke its client certificate (README lost-device runbook)"

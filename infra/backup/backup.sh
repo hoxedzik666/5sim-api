@@ -58,7 +58,11 @@ require_cmds jq sha256sum flock stat install "$RESTIC_BIN"
 [[ $MODE == run ]] && require_cmds docker
 require_repo_config
 
-TRIGGER=${PB_TRIGGER:-manual}       # the systemd unit sets PB_TRIGGER=timer
+# infra/deploy/deploy.sh passes PLATFORM_DEPLOY_TAG: the snapshot gets `deploy:<tag>` (the restore
+# point taken right before that release's migrations) and trigger `deploy`.
+DEPLOY_TAG=${PLATFORM_DEPLOY_TAG:-}
+[[ -z $DEPLOY_TAG || $DEPLOY_TAG =~ ^v[0-9A-Za-z.-]{1,40}$ ]] || die "PLATFORM_DEPLOY_TAG is invalid"
+TRIGGER=${PB_TRIGGER:-$([[ -n $DEPLOY_TAG ]] && echo deploy || echo manual)}   # systemd: PB_TRIGGER=timer
 [[ $TRIGGER =~ ^[a-z]{1,16}$ ]] || die "PB_TRIGGER is invalid"
 
 # Exit codes of restic (0.17+): 1 fatal, 3 incomplete snapshot, 10 no repository, 11 lock, 12 password.
@@ -73,11 +77,17 @@ dry() { log "dry-run: $*"; }
 fmt_ms() { printf '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))"; }
 
 # ------------------------------------------------------------------ init
+# First line of restic's stderr with the repository location removed (it names the bucket).
+restic_reason() { head -n1 <<< "${1//"$RESTIC_REPOSITORY"/<repository>}" | cut -c1-200; }
+
 cmd_init() {
-    local rc=0
-    restic_run cat config >/dev/null 2>&1 || rc=$?
+    local rc=0 err
+    err=$(restic_run cat config 2>&1 >/dev/null) || rc=$?
     if ((rc == 0)); then log "repository already initialised"; return 0; fi
-    ((rc == 10)) || die "repository check failed ($(restic_error "$rc")); not initialising"
+    # 10 = no repository; an S3 bucket that does not exist yet is reported as a plain fatal error.
+    if ((rc != 10)) && ! grep -qiE 'bucket does not exist|NoSuchBucket' <<< "$err"; then
+        die "repository check failed ($(restic_error "$rc"): $(restic_reason "$err")); not initialising"
+    fi
     if ((DRY_RUN)); then dry "would run restic init"; return 0; fi
     restic_run init --repository-version 2 >/dev/null
     log "repository initialised (format 2, compression on); store RESTIC_PASSWORD_FILE's content in the password manager NOW"
@@ -93,6 +103,8 @@ cmd_check() {
     take_lock
     local started rc=0 finished
     started=$(date +%s)
+    pb_on_die() { status_update '.last_check = {started_at: $s, finished_at: $now, ok: false, subset: $sub, duration_s: ($now - $s), error: $e}' \
+        --argjson s "$started" --arg sub "$CHECK_SUBSET" --arg e "precondition: ${1:0:160}"; alert "restic check could not run"; }
     log "restic check --read-data-subset=$CHECK_SUBSET started"
     restic_run check --read-data-subset="$CHECK_SUBSET" >&2 || rc=$?
     finished=$(date +%s)
@@ -161,6 +173,8 @@ RUN_ID=
 RUN_STARTED=
 on_run_error() {
     local rc=$1 line=$2
+    # set -E runs the trap inside $(...) subshells too; only the main shell records the failure.
+    if ((BASH_SUBSHELL)); then exit "$rc"; fi
     trap - ERR
     ((DRY_RUN)) && exit "$rc"
     local finished
@@ -228,6 +242,10 @@ cmd_run() {
     RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
     RUN_STARTED=$(date +%s)
     trap 'on_run_error $? $LINENO' ERR
+    # die() during a real run (missing container, bad setting, ...) is recorded like any failure.
+    if ((!DRY_RUN)); then
+        pb_on_die() { RUN_ERROR="precondition: ${1:0:160}"; on_run_error 2 0; }
+    fi
     if ((DRY_RUN)); then
         log "dry-run: nothing is written, dumped or uploaded"
     else
@@ -272,6 +290,7 @@ cmd_run() {
         done
     done < <(forbidden_paths)
     local -a tags=(--tag platform --tag "run:$RUN_ID" --tag "trigger:$TRIGGER")
+    [[ -z $DEPLOY_TAG ]] || tags+=(--tag "deploy:$DEPLOY_TAG")
     if ((DRY_RUN)); then
         dry "would back up ${#paths[@]} paths with ${#excludes[@]} exclude args, tags platform run:$RUN_ID trigger:$TRIGGER, host $BACKUP_HOST"
         restic_run backup --dry-run --host "$BACKUP_HOST" "${tags[@]}" "${excludes[@]}" "${paths[@]}" >&2
@@ -286,17 +305,18 @@ cmd_run() {
     out=$(restic_run backup --json --host "$BACKUP_HOST" "${tags[@]}" "${excludes[@]}" "${paths[@]}") || rc=$?
     o1=$(date +%s)
     snap=$(jq -r 'select(.message_type == "summary") | .snapshot_id // empty' <<< "$out" 2>/dev/null | tail -n1)
-    local added total_files
+    local added packed total_files
     added=$(jq -r 'select(.message_type == "summary") | .data_added // 0' <<< "$out" 2>/dev/null | tail -n1)
+    packed=$(jq -r 'select(.message_type == "summary") | .data_added_packed // .data_added // 0' <<< "$out" 2>/dev/null | tail -n1)
     total_files=$(jq -r 'select(.message_type == "summary") | .total_files_processed // 0' <<< "$out" 2>/dev/null | tail -n1)
     if ((rc != 0)); then
         RUN_ERROR=$(restic_error "$rc")
         false
     fi
     [[ $snap =~ ^[0-9a-f]{64}$ ]] || { RUN_ERROR=no_snapshot_id; false; }
-    log "offsite snapshot ${snap:0:8}: $total_files files, ${added:-0} bytes added, $((o1 - o0))s"
-    status_update '.last_offsite_ok = $now | .last_offsite_snapshot = $snap | .last_offsite_duration_s = $d | .last_offsite_bytes_added = $add | .missing_paths = $miss' \
-        --arg snap "${snap:0:8}" --argjson d "$((o1 - o0))" --argjson add "${added:-0}" --argjson miss "$missing"
+    log "offsite snapshot ${snap:0:8}: $total_files files, ${added:-0} bytes new (${packed:-0} bytes uploaded after compression), $((o1 - o0))s"
+    status_update '.last_offsite_ok = $now | .last_offsite_snapshot = $snap | .last_offsite_duration_s = $d | .last_offsite_bytes_added = $add | .last_offsite_bytes_uploaded = $up | .missing_paths = $miss' \
+        --arg snap "${snap:0:8}" --argjson d "$((o1 - o0))" --argjson add "${added:-0}" --argjson up "${packed:-0}" --argjson miss "$missing"
 
     # ---- stage: forget (+ prune in the daily slot)
     STAGE=forget
@@ -313,6 +333,7 @@ cmd_run() {
 
     STAGE=done
     trap - ERR
+    unset -f pb_on_die
     local finished
     finished=$(date +%s)
     status_update '.last_run = {run_id: $id, trigger: $tr, started_at: $s, finished_at: $f, duration_s: ($f - $s), ok: true, stage: "done", error: null, missing_paths: $miss}

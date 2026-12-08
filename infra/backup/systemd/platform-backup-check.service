@@ -13,6 +13,7 @@ OnFailure=platform-backup-alert@%n.service
 Type=oneshot
 User=root
 ExecStart=/usr/local/lib/platform-backup/backup.sh check
+SyslogIdentifier=platform-backup
 Environment=PB_TRIGGER=timer
 Environment=BACKUP_ENV_FILE=/etc/platform/backup.env
 TimeoutStartSec=4h

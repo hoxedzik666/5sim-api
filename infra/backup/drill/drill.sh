@@ -56,7 +56,7 @@ cleanup() {
     dc down -v --remove-orphans >/dev/null 2>&1 || true
     docker ps -aq --filter label=platform.backup=restore-verify --filter name=^/v2bak-verify- | xargs -r docker rm -f -v >/dev/null 2>&1 || true
     rm -rf --one-file-system -- "$DRILL_DIR/root" "$DRILL_DIR/pm" "$DRILL_DIR/var" "$DRILL_DIR/dr" "$DRILL_DIR/secrets" \
-        "$DRILL_DIR/hubsrc" "$DRILL_DIR/s3.env"
+        "$DRILL_DIR/hubsrc" "$DRILL_DIR/s3.env" "$DRILL_DIR/dr-cache"
     echo "cleanup done (exit $rc); evidence in $EV" >&2
 }
 trap cleanup EXIT
@@ -125,6 +125,8 @@ export BACKUP_ENV_FILE=$ETC/backup.env
 # ------------------------------------------------------------------ 2-3. stack, schema, data
 say "2. compose up (project v2bak): s3 stand-in, db, waf-db"
 timed compose_up dc up -d --wait
+# The S3 stand-in has no healthcheck: wait until it answers HTTP at all (403 without a signature is fine).
+for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$S3_PORT/" && break; sleep 0.5; done
 say "3. hub migrations (copy of app/ outside the repository, dotenv disabled) + panels.migrate + seed"
 rm -rf "$DRILL_DIR/hubsrc" && mkdir -p "$DRILL_DIR/hubsrc"
 cp -r "$REPO/app" "$REPO/migrations" "$REPO/wsgi.py" "$DRILL_DIR/hubsrc/"
@@ -162,7 +164,7 @@ timed run_1 "$B/backup.sh" run
 docker exec v2bak-db-1 psql -X -q -U appuser -d appdb -c \
     "INSERT INTO audit_events (actor_label, action, target_type, target_id, ip, request_id, details) SELECT 'drill', 'after.run1', 'drill', i::text, '192.0.2.1', md5('r2' || i), '{}' FROM generate_series(1, 250) i"
 docker exec v2bak-waf-db-1 psql -X -q -U waf -d waf -c "INSERT INTO waf.audit_events (actor_label, action) VALUES ('drill', 'after.run1')"
-timed run_2 "$B/backup.sh" run
+timed run_2 env PLATFORM_DEPLOY_TAG=v0.0.0-drill "$B/backup.sh" run
 timed check "$B/backup.sh" check
 "$B/backup.sh" snapshots 2>&1 | tee -a "$EV/transcript.txt" >&2
 # Source of truth for the comparison: the state captured by run_2 (no writes after it).
@@ -246,5 +248,5 @@ join -j1 <(sort "$EV/source.tsv") <(sort "$EV/restored.tsv") | awk '
     printf "%-28s %7s %7s %s%s\n", $1, $2, $4, eq, expect }' | tee "$EV/compare.txt" >&2
 bad=$(awk '$4 != "equal" && $1 != "waf.events" && $1 != "waf.payloads"' "$EV/compare.txt" | wc -l)
 say "timings (ms)"
-column -t "$EV/timings.tsv" | tee -a "$EV/transcript.txt" >&2
+awk -F'\t' '{ printf "%-26s %9s ms  exit %s\n", $1, $2, $3 }' "$EV/timings.tsv" | tee -a "$EV/transcript.txt" >&2
 if ((bad == 0)); then echo "DRILL PASSED" | tee -a "$EV/transcript.txt" >&2; else echo "DRILL FAILED: $bad table(s) differ" | tee -a "$EV/transcript.txt" >&2; exit 1; fi

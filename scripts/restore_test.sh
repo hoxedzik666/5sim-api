@@ -7,6 +7,7 @@
 #   RESTORE_IN=throwaway bash scripts/restore_test.sh <file>   # separate postgres container, no network,
 #                                                              # no load on the live server (needs docker only)
 #   RESTORE_TEST_STAMP=/var/lib/platform/last_restore_test ... # touch it on success (platform-status)
+#   VERIFY_IMAGE / VERIFY_PREFIX: throwaway image (postgres:16-alpine) and container name prefix (restore-test)
 #
 # Checks (infra/backup/lib/pgverify.sh): pg_restore succeeds (stops at the first error), required tables
 # exist and are non-empty (HUB_REQUIRED_TABLES / WAF_REQUIRED_TABLES override the defaults), exactly one
@@ -34,7 +35,7 @@ stamp="$(date -u +%s)"
 
 if [ "$RESTORE_IN" = throwaway ]; then
   scratch=verify
-  PGV_CONTAINER="restore-test-${TARGET}-${stamp}-$RANDOM"
+  PGV_CONTAINER="${VERIFY_PREFIX:-restore-test}-${TARGET}-${stamp}-$RANDOM"
   PGV_RUNNER=pgv_exec_throwaway
   cleanup() { pgv_stop "$PGV_CONTAINER"; }
   trap cleanup EXIT
