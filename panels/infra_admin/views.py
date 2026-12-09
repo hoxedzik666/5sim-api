@@ -143,7 +143,7 @@ def backups() -> Any:
     result, section = _host("backups")
     now = status.now_ts()
     view = status.backups(section, now)
-    return _page("infra/backups.html", result, section=section, view=view,
+    return _page("infra/backups.html", result, section=section, view=view, offsite=status.offsite(section, now),
                  stale=section is not None and status.stale(section, now), fmt_bytes=status.fmt_bytes,
                  fmt_duration=status.fmt_duration)
 

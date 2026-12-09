@@ -114,6 +114,16 @@ def test_backups_certs_wireguard_views():
     assert not by["hub"].too_old and by["waf"].too_old and not restore_old
     assert status.backups({"generated_at": 1, "backups": [], "last_restore_test": None}, now)[0][0].too_old
     assert status.backups(None, now) is None and status.backups({"backups": "x"}, now) is None
+    off = status.offsite(host["backups"], now)
+    assert off is not None and off.offsite_level == "success" and off.run_level == "success"
+    assert off.check_level == "success" and off.restore_level == "success" and off.snapshot == "cf877dec0123"
+    assert status.offsite({"backups": []}, now) is None and status.offsite(None, now) is None
+    old = status.offsite({"offsite": {"last_offsite_ok": int(now) - 3 * 3600, "last_run_ok": False,
+                                      "last_run_error": "dump_failed", "last_restore_ok": False}}, now)
+    assert old is not None and old.offsite_level == "warning" and old.run_level == "danger"
+    assert old.run_error == "dump_failed" and old.restore_level == "danger" and old.check_level == "warning"
+    never = status.offsite({"offsite": {"last_run_ok": "yes", "last_run_error": "x"}}, now)
+    assert never is not None and never.offsite_level == "danger" and never.run_ok is None and never.run_error is None
     certs = {c.name: c for c in status.certs(host["certs"], now)}
     assert certs["mgmt-server"].level == "success" and certs["mgmt-client-crl"].level == "warning"
     missing = status.certs({"certs": []}, now)

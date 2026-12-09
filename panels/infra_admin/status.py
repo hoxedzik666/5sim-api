@@ -19,6 +19,9 @@ STR_CAP = 256
 MAX_ROWS = 500
 BACKUP_MAX_AGE_S = 26 * 3600
 RESTORE_TEST_MAX_AGE_S = 31 * 86400
+# Off-site backups (D10, infra/backup): hourly snapshots, weekly check and restore-verify.
+OFFSITE_MAX_AGE_S = int(2.5 * 3600)
+OFFSITE_CHECK_MAX_AGE_S = 8 * 86400
 CERT_WARN_S = 30 * 86400
 HOST_FILE_STALE_S = 10 * 60  # written every minute by a systemd timer
 PEER_REVIEW_S = 30 * 86400  # INFRA_V2 8: peers without a handshake for 30 days are reviewed
@@ -338,6 +341,62 @@ def backups(section: dict[str, Any] | None, now: float) -> tuple[list[BackupRow]
                               age=_age(hit["mtime"], now) if hit else None))
     restore_age = _age(_int(section.get("last_restore_test")), now)
     return rows, restore_age, restore_age is None or restore_age > RESTORE_TEST_MAX_AGE_S
+
+
+@dataclass
+class OffsiteView:
+    snapshot: str | None
+    offsite_age: float | None  # None = no successful off-site snapshot recorded
+    run_ok: bool | None
+    run_error: str | None
+    check_age: float | None
+    restore_ok: bool | None
+    restore_age: float | None
+    restore_duration_s: float | None
+
+    @property
+    def offsite_level(self) -> str:
+        if self.offsite_age is None:
+            return "danger"
+        return "warning" if self.offsite_age > OFFSITE_MAX_AGE_S else "success"
+
+    @property
+    def run_level(self) -> str:
+        if self.run_ok is None:
+            return "neutral"
+        return "success" if self.run_ok else "danger"
+
+    @property
+    def check_level(self) -> str:
+        return "warning" if self.check_age is None or self.check_age > OFFSITE_CHECK_MAX_AGE_S else "success"
+
+    @property
+    def restore_level(self) -> str:
+        if self.restore_ok is False:
+            return "danger"
+        if self.restore_age is None or self.restore_age > OFFSITE_CHECK_MAX_AGE_S:
+            return "warning"
+        return "success"
+
+
+def offsite(section: dict[str, Any] | None, now: float) -> OffsiteView | None:
+    """Off-site (restic) state from backups.json `offsite`; None when the host reports none."""
+    raw = (section or {}).get("offsite")
+    if not isinstance(raw, dict):
+        return None
+    snap = _str(raw.get("last_offsite_snapshot"))
+    run_ok = raw.get("last_run_ok")
+    restore_ok = raw.get("last_restore_ok")
+    return OffsiteView(
+        snapshot=snap[:12] if snap else None,
+        offsite_age=_age(_int(raw.get("last_offsite_ok")), now),
+        run_ok=run_ok if isinstance(run_ok, bool) else None,
+        run_error=(_str(raw.get("last_run_error")) or None) if run_ok is False else None,
+        check_age=_age(_int(raw.get("last_check_ok")), now),
+        restore_ok=restore_ok if isinstance(restore_ok, bool) else None,
+        restore_age=_age(_int(raw.get("last_restore_test")), now),
+        restore_duration_s=_num(raw.get("last_restore_duration_s")),
+    )
 
 
 @dataclass

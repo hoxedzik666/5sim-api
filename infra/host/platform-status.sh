@@ -8,8 +8,11 @@
 #   wireguard.json  {"generated_at", "peers": [{"name", "public_key", "latest_handshake", "rx", "tx"}]}
 #                   from `wg show <if> latest-handshakes` and `wg show <if> transfer` ONLY - never
 #                   `wg show <if> dump`, `wg show <if>` or `wg showconf`, which print key material.
-#   backups.json    {"generated_at", "backups": [{"database", "file", "size", "mtime"}], "last_restore_test"}
-#                   names, sizes and times only (stat); backup contents are never opened.
+#   backups.json    {"generated_at", "backups": [{"database", "file", "size", "mtime"}], "last_restore_test",
+#                    "offsite": {...} | null}
+#                   names, sizes and times only (stat); backup contents are never opened. "offsite" is an
+#                   allow-listed subset of infra/backup status.json (times, ok flags, snapshot id, a short
+#                   error code), rebuilt with jq so no other field of that file is ever forwarded.
 #   certs.json      {"generated_at", "certs": [{"name", "subject", "not_after"}]}
 #                   public certificates (and the client CRL's nextUpdate) only; *.key/*.p12 refused.
 #
@@ -22,7 +25,10 @@ STATUS_DIR=${STATUS_DIR:-/var/lib/platform/status}
 WG_IF=${WG_IF:-wg0}
 PEERS_MAP=${PEERS_MAP:-/etc/platform/wg-peers.map}
 # Space-separated database:directory:glob triples.
-BACKUP_SOURCES=${BACKUP_SOURCES:-"hub:/opt/5sim-api/backups:hub_*.dump waf:/opt/5sim-api/backups:waf_*.dump"}
+BACKUP_SOURCES=${BACKUP_SOURCES:-"hub:/var/backups/platform/local:hub_*.dump waf:/var/backups/platform/local:waf_*.dump"}
+# Status file written by infra/backup/backup.sh and restore-verify.sh (D10); empty = no off-site section.
+BACKUP_STATUS_FILE=${BACKUP_STATUS_FILE:-/var/lib/platform/backup/status.json}
+BACKUP_STATUS_MAX_BYTES=${BACKUP_STATUS_MAX_BYTES:-262144}
 # mtime of this file = last successful restore test (touch it after scripts/restore_test.sh passes).
 RESTORE_TEST_STAMP=${RESTORE_TEST_STAMP:-/var/lib/platform/last_restore_test}
 # Space-separated name:path pairs of PUBLIC certificates.
@@ -142,7 +148,41 @@ backups_json() {
         restore=$(stat -c '%Y' -- "$RESTORE_TEST_STAMP")
         is_uint "$restore" || restore=null
     fi
-    printf '],"last_restore_test":%s}\n' "$restore"
+    printf '],"last_restore_test":%s,"offsite":%s}\n' "$restore" "$(offsite_json)"
+}
+
+# Allow-listed off-site backup state from infra/backup status.json; "null" when absent or invalid.
+offsite_json() {
+    local f=$BACKUP_STATUS_FILE size out
+    if [[ -z $f ]]; then echo null; return; fi
+    if [[ ${f:0:1} != / || ! -f $f || -L $f ]]; then echo null; return; fi
+    command -v jq >/dev/null 2>&1 || { log "jq missing: off-site backup status not reported"; echo null; return; }
+    size=$(stat -c '%s' -- "$f") || { echo null; return; }
+    if ! is_uint "$size" || ((size > BACKUP_STATUS_MAX_BYTES)); then log "backup status file too large"; echo null; return; fi
+    # Types are enforced here and again by infra-status; strings are length-capped, error is a short code.
+    if ! out=$(jq -c '
+        def t: if type == "number" and . >= 0 then floor else null end;
+        def d: if type == "number" and . >= 0 then . else null end;
+        def b: if type == "boolean" then . else null end;
+        def snap: if type == "string" and test("^[0-9a-f]{8,64}$") then . else null end;
+        def code: if type == "string" then (gsub("[^A-Za-z0-9 _.:/=-]"; "") | .[0:120]) else null end;
+        if type != "object" then null else {
+          last_backup_ok: (.last_backup_ok | t),
+          last_offsite_ok: (.last_offsite_ok | t),
+          last_offsite_snapshot: (.last_offsite_snapshot | snap),
+          last_check_ok: (.last_check_ok | t),
+          last_restore_ok: (.last_restore.ok | b),
+          last_restore_test: (.last_restore_test | t),
+          last_restore_duration_s: (.last_restore_duration_s | d),
+          last_run_ok: (.last_run.ok | b),
+          last_run_finished_at: (.last_run.finished_at | t),
+          last_run_error: (.last_run.error | code)
+        } end' -- "$f" 2>/dev/null); then
+        log "backup status file is not valid JSON"
+        echo null
+        return
+    fi
+    printf '%s' "${out:-null}"
 }
 
 # ------------------------------------------------------------------ certs.json

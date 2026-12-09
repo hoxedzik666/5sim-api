@@ -27,5 +27,22 @@
   </dl>
   {% endif %}
 </section>
+{% if view is not none %}
+<section class="panel">
+  <h2>{{ t("infra.backups.offsite.title") }}</h2>
+  {% if offsite is none %}<p class="muted">{{ t("infra.backups.offsite.none") }}</p>{% else %}
+  <dl class="kv offsite">
+    <dt>{{ t("infra.backups.offsite.last") }}</dt>
+    <dd>{% if offsite.offsite_age is none %}{{ level_badge("danger", t("infra.backups.none")) }}{% else %}{{ level_badge(offsite.offsite_level, t("infra.ago", age=fmt_duration(offsite.offsite_age))) }}{% if offsite.offsite_level == "warning" %} <span class="subtle">{{ t("infra.backups.offsite.too_old") }}</span>{% endif %}{% endif %}{% if offsite.snapshot %} <code>{{ offsite.snapshot | inert }}</code>{% endif %}</dd>
+    <dt>{{ t("infra.backups.offsite.run") }}</dt>
+    <dd>{% if offsite.run_ok is none %}{{ level_badge("neutral", "—") }}{% elif offsite.run_ok %}{{ level_badge("success", t("infra.backups.offsite.ok")) }}{% else %}{{ level_badge("danger", t("infra.backups.offsite.failed")) }}{% if offsite.run_error %} <code>{{ offsite.run_error | inert }}</code>{% endif %}{% endif %}</dd>
+    <dt>{{ t("infra.backups.offsite.check") }}</dt>
+    <dd>{% if offsite.check_age is none %}{{ level_badge("warning", t("infra.backups.restore_never")) }}{% else %}{{ level_badge(offsite.check_level, t("infra.ago", age=fmt_duration(offsite.check_age))) }}{% endif %}</dd>
+    <dt>{{ t("infra.backups.offsite.verify") }}</dt>
+    <dd>{% if offsite.restore_ok is false %}{{ level_badge("danger", t("infra.backups.offsite.failed")) }}{% elif offsite.restore_age is none %}{{ level_badge("warning", t("infra.backups.restore_never")) }}{% else %}{{ level_badge(offsite.restore_level, t("infra.ago", age=fmt_duration(offsite.restore_age))) }}{% endif %}{% if offsite.restore_duration_s is not none %} <span class="subtle">{{ t("infra.backups.offsite.duration", seconds="%.1f" | format(offsite.restore_duration_s)) }}</span>{% endif %}</dd>
+  </dl>
+  {% endif %}
+</section>
+{% endif %}
 {% endif %}
 {% endblock %}

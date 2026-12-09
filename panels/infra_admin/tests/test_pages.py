@@ -152,6 +152,7 @@ def test_host_pages(infra_app, infra_signed_in):
     backups = b.get("/backups").get_data(as_text=True)
     assert "hub_20261207.dump" in backups and "hub_20261206.dump" not in backups  # latest per database
     assert "starsza niż 26 h" in backups  # waf backup is 30 h old
+    assert "Kopie poza serwerem (restic)" in backups and "cf877dec0123" in backups and "trwała 12.4 s" in backups
     certs = b.get("/certificates").get_data(as_text=True)
     assert re.search(r'badge badge-warning">(9|10) dni', certs)
     assert "mgmt-client-crl" in certs and "badge-success" in certs

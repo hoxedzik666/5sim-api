@@ -164,7 +164,11 @@ Host status files (written on the host by `infra/host/platform-status.sh`, a sys
 minute, into `/var/lib/platform/status/`, mounted read-only at `/host-status`):
 
 - `wireguard.json`: `{"generated_at": <epoch>, "peers": [{"name": "<from peers map or null>", "public_key": "<base64>", "latest_handshake": <epoch or 0>, "rx": <bytes>, "tx": <bytes>}]}` (from `wg show wg0 latest-handshakes` and `transfer` only).
-- `backups.json`: `{"generated_at": ..., "backups": [{"database": "hub", "file": "<name>", "size": <bytes>, "mtime": <epoch>}], "last_restore_test": <epoch or null>}` (metadata only).
+- `backups.json`: `{"generated_at": ..., "backups": [{"database": "hub", "file": "<name>", "size": <bytes>, "mtime": <epoch>}], "last_restore_test": <epoch or null>, "offsite": {...} or null}` (metadata only). `offsite` (D10) is the
+  allow-listed subset of `infra/backup` `status.json`: `last_backup_ok`, `last_offsite_ok`, `last_check_ok`,
+  `last_restore_test`, `last_run_finished_at` (epochs), `last_offsite_snapshot` (8-64 lowercase hex),
+  `last_restore_ok`, `last_run_ok` (booleans), `last_restore_duration_s` (number), `last_run_error`
+  (short code, at most 120 printable characters). Repository URL, paths and keys are never forwarded.
 - `certs.json`: `{"generated_at": ..., "certs": [{"name": "mgmt-server", "subject": "...", "not_after": <epoch>}]}` (public certificates only).
 
 ## 7. Management gateway and panels (D3)

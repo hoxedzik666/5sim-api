@@ -76,7 +76,11 @@ def default_state() -> dict[str, Any]:
             {"database": "hub", "file": "hub_20261207.dump", "size": 48 * 2**20, "mtime": NOW - 3600},
             {"database": "hub", "file": "hub_20261206.dump", "size": 47 * 2**20, "mtime": NOW - 90000},
             {"database": "waf", "file": "waf_20261205.dump", "size": 300 * 2**20, "mtime": NOW - 30 * 3600},
-        ], "last_restore_test": NOW - 2 * 86400},
+        ], "last_restore_test": NOW - 2 * 86400,
+            "offsite": {"last_backup_ok": NOW - 600, "last_offsite_ok": NOW - 590, "last_offsite_snapshot": "cf877dec0123",
+                        "last_check_ok": NOW - 3 * 86400, "last_restore_ok": True, "last_restore_test": NOW - 2 * 86400,
+                        "last_restore_duration_s": 12.4, "last_run_ok": True, "last_run_finished_at": NOW - 590,
+                        "last_run_error": None}},
         "certs": {"generated_at": NOW - 30, "certs": [
             {"name": "mgmt-server", "subject": "CN=infra.internal", "not_after": NOW + 200 * 86400},
             {"name": "mgmt-client-ca", "subject": "CN=Platform client CA", "not_after": NOW + 3000 * 86400},

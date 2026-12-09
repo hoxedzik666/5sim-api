@@ -54,12 +54,65 @@ def test_host_full(client: FlaskClient, auth: dict[str, str], host_dir: Path) ->
         "generated_at": 1765100000,
         "backups": [{"database": "hub", "file": "hub-20261207.sql.gz", "size": 12345, "mtime": 1765090000}],
         "last_restore_test": None,
+        "offsite": None,
     }
     assert data["certs"] == {"generated_at": 1765100000,
                              "certs": [{"name": "mgmt-server", "subject": "CN=waf.internal", "not_after": 1800000000}]}
     text = resp.get_data(as_text=True)
     for leak in ("PRIVATE-KEY-MUST-NOT-LEAK", "203.0.113.7", "SECRET-PATH", "BEGIN PRIVATE KEY"):
         assert leak not in text
+
+
+OFFSITE_IN = {
+    "last_backup_ok": 1765100000, "last_offsite_ok": 1765100005, "last_offsite_snapshot": "cf877dec",
+    "last_check_ok": 1765000000, "last_restore_ok": True, "last_restore_test": 1764900000,
+    "last_restore_duration_s": 12.4, "last_run_ok": False, "last_run_finished_at": 1765100006,
+    "last_run_error": "dump_failed\u202e" + "x" * 300,
+    "repository": "s3:https://REPO-URL-MUST-NOT-LEAK/bucket", "password_file": "/etc/platform/restic.pass",
+}
+
+
+def test_host_backups_offsite_allow_list(client: FlaskClient, auth: dict[str, str], host_dir: Path) -> None:
+    _write(host_dir, "backups.json", {**BACKUPS, "offsite": OFFSITE_IN})
+    resp = client.get("/v1/host", headers=auth)
+    off = resp.get_json()["backups"]["offsite"]
+    assert set(off) == {"last_backup_ok", "last_offsite_ok", "last_offsite_snapshot", "last_check_ok", "last_restore_ok",
+                        "last_restore_test", "last_restore_duration_s", "last_run_ok", "last_run_finished_at",
+                        "last_run_error"}
+    assert off["last_offsite_snapshot"] == "cf877dec"
+    assert off["last_restore_ok"] is True and off["last_run_ok"] is False
+    assert off["last_restore_duration_s"] == 12.4
+    assert off["last_run_error"].startswith("dump_failed") and len(off["last_run_error"]) <= 120
+    assert "\u202e" not in off["last_run_error"]
+    text = resp.get_data(as_text=True)
+    assert "REPO-URL-MUST-NOT-LEAK" not in text and "restic.pass" not in text
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"last_offsite_snapshot": "../../etc"},
+        {"last_offsite_snapshot": "CF877DEC"},
+        {"last_restore_ok": "yes"},
+        {"last_offsite_ok": -5},
+        {"last_offsite_ok": True},
+    ],
+)
+def test_host_backups_offsite_bad_types(client: FlaskClient, auth: dict[str, str], host_dir: Path,
+                                        bad: dict[str, object]) -> None:
+    (host_dir / "backups.json").write_text(json.dumps({**BACKUPS, "offsite": bad}))
+    off = client.get("/v1/host", headers=auth).get_json()["backups"]["offsite"]
+    assert all(v is None for v in off.values())
+
+
+def test_host_backups_offsite_nan_rejects_file(client: FlaskClient, auth: dict[str, str], host_dir: Path) -> None:
+    (host_dir / "backups.json").write_text(json.dumps({**BACKUPS, "offsite": {"last_restore_duration_s": float("nan")}}))
+    assert client.get("/v1/host", headers=auth).get_json()["backups"] is None
+
+
+def test_host_backups_offsite_not_object(client: FlaskClient, auth: dict[str, str], host_dir: Path) -> None:
+    _write(host_dir, "backups.json", {**BACKUPS, "offsite": ["x"]})
+    assert client.get("/v1/host", headers=auth).get_json()["backups"]["offsite"] is None
 
 
 def test_host_missing_files(client: FlaskClient, auth: dict[str, str]) -> None:
