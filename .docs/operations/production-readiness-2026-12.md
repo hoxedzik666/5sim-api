@@ -19,7 +19,7 @@ throwaway secrets. Numbers show relative cost and order of saturation, not VPS c
 
 | Objective | Status | Evidence |
 |---|---|---|
-| Stack runs as designed | done locally | `run.sh test`: 60/0 before the latest fixes. On the current images every check has passed in at least one of two runs on reused state (section 4) |
+| Stack runs as designed | done locally | `run.sh test` on the current images: 62/0 in three full runs, two of them back to back on the same volumes (the suite restores its baseline, check 5.8) |
 | Network isolation | done locally | pentest: waf-gateway reaches only waf-redis and shop; shop reaches only db and redis; socket-proxy only from infra-status; `data-hub-shop` split (D3) |
 | Management plane (D3) | done locally | mTLS: no certificate, revoked certificate, foreign CA and wrong SNI are all refused; TOTP is required; TLS 1.0/1.1 refused |
 | Signed config (D4) | done locally | forged envelopes (unknown key, bad signature, garbage) are rejected and the previous config keeps serving; the gateway's Redis user cannot write the config key |
@@ -44,6 +44,7 @@ throwaway secrets. Numbers show relative cost and order of saturation, not VPS c
 | L3: `Server: openresty` on both gateways | `more_clear_headers Server` | 974a1c6 |
 | I2: `X-Original-URL` / `X-Rewrite-URL` were forwarded | blanked before proxying | 974a1c6 |
 | F1: nothing trimmed `waf:events`; waf-redis (200 MB) would fill at about 250-330k events, and config publishing would stop with it | event-sink trims below the oldest pending entry; stream caps 120k / 50k | 9e4f1af (live: 44,888 entries trimmed) |
+| The strict suite left its own "deny /contact" snapshot behind, so a second run on the same volumes failed; check 2.6 raced the new trimming | check 5.8 re-publishes the baseline (`run.sh reset-config` on demand); 2.6 falls back to the stored stream id | 5a20c5e |
 
 ## 3. Conditions: owner steps that block going live
 
@@ -72,7 +73,6 @@ Runbook: `infra/README.md` "Bootstrap runbook".
 
 | Item | Why it does not block | Suggested owner action |
 |---|---|---|
-| The strict suite has not had one clean pass on the current images | every check has passed in one of two runs; run 2 failed only on state left by run 1 (the suite publishes "deny /contact" and expects a fresh stack) | `run.sh down --purge && run.sh up && run.sh test` (deletes the test stack's volumes; needs approval) |
 | I1: socket-proxy returns full container JSON (including `Env`) and allows restarting any container id | only infra-status reaches it, with a bearer token; infra-status filters responses and keeps the per-service restart allow-list | accept, or add a response-filtering layer later |
 | L3 remainder: built-in 400/413/421 error bodies still say "openresty" | the header is gone; the body only appears on malformed requests | custom `error_page` bodies on both gateways |
 | I3: bare-LF request lines accepted | nginx normalises before proxying; no smuggling was possible | none |
