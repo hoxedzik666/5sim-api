@@ -17,6 +17,10 @@ made in this file first, then in every side that uses it.
 | D6 | Cloudflare export | **manual**: the panel lists `confirmed` + exportable IPs and offers a CSV; no Cloudflare API token anywhere in the stack (`cf-exporter` and `egress-cf` are removed) |
 | D7 | Monitoring | charts inside the WAF panel from `waf-db`; **no Grafana/Prometheus** service |
 | D8 | LFI decoy | plain **404** decoy; `fake_passwd` stays `false` and is not offered in the panel |
+| D9 (2026-12-08, replaces D7) | Monitoring | **Prometheus + Alertmanager + Loki + Grafana** on the management plane (`grafana.internal` through `mgmt-gateway` mTLS only; nothing published). No Docker socket for monitoring: container metrics come from `infra-status` `/metrics` (token), host from node-exporter (read-only host mounts), logs from the host journal (containers log to journald) read by the log shipper. Alerts to the owner's Telegram (bot token as a Compose secret) |
+| D10 | Off-site backups | **restic** (client-side encryption) to an **S3-compatible** bucket; repository password and S3 keys only on the VPS (root-only files) and in the owner's password manager; retention and verification in `infra/backup/` |
+| D11 | Deployments | **Push from GitHub Actions**: release workflow builds, tests and pushes images to GHCR; a manually approved `production` environment job connects over WireGuard + SSH (pinned host key, deploy-only user) and runs `infra/deploy/deploy.sh <tag>` (backup, pull, migrate, health-gated start, automatic rollback to the previous tag) |
+| D12 | Domain | placeholder `shop.example.com` (one variable, `PUBLIC_HOST`) until the owner names the domain |
 
 ## 1. Images and entry points
 
@@ -62,10 +66,18 @@ Secrets are Compose file secrets (`infra/secrets/<name>`, created by the owner) 
   - `waf_panel`: read/write config, users, step-up and audit-insert tables in `waf`; SELECT on events,
     payloads, ip_reputation.
   - `waf_publisher`: SELECT on the config tables and publish requests; UPDATE of publish status only;
-    INSERT into the audit table.
+    INSERT into the audit table and into `published_snapshots` (the serial history); SELECT on
+    `audit_events.id` only (SQLAlchemy inserts with `RETURNING id`; live test 2026-12-09).
   - `event_sink`: INSERT on events and payloads, INSERT/UPDATE on ip_reputation, DELETE on events,
-    payloads and ip_reputation (retention), UPDATE of `client_ip` on events (truncation).
-  - `infra_admin`: everything in schema `infra` only.
+    payloads and ip_reputation (retention), UPDATE of `client_ip` on events (truncation), plus SELECT on
+    events, payloads and ip_reputation and UPDATE on payloads (Postgres needs them for upserts and
+    `WHERE` clauses; payload counts are updated in place). Malformed stream entries are dropped and
+    counted, not moved to a dead-letter stream (the sink's Redis user has no XADD).
+  - D5 applies to events and payload IPs; `ip_reputation` keeps the full address while it is active and
+    deletes the row after 30 idle days.
+  - `infra_admin`: schema `infra` only: `users`, `auth_throttle`, `stepup_grants` SELECT/INSERT/UPDATE/DELETE;
+    `audit_events` SELECT/INSERT (append-only); `onboarding_requests` SELECT/INSERT/UPDATE (cancelled, never
+    deleted); sequences USAGE/SELECT (`panels/infra_admin/grants.py`).
 - Audit tables are append-only: a trigger raises on UPDATE and DELETE (same rule as the Hub's
   `audit_events`).
 
@@ -153,7 +165,11 @@ Host status files (written on the host by `infra/host/platform-status.sh`, a sys
 minute, into `/var/lib/platform/status/`, mounted read-only at `/host-status`):
 
 - `wireguard.json`: `{"generated_at": <epoch>, "peers": [{"name": "<from peers map or null>", "public_key": "<base64>", "latest_handshake": <epoch or 0>, "rx": <bytes>, "tx": <bytes>}]}` (from `wg show wg0 latest-handshakes` and `transfer` only).
-- `backups.json`: `{"generated_at": ..., "backups": [{"database": "hub", "file": "<name>", "size": <bytes>, "mtime": <epoch>}], "last_restore_test": <epoch or null>}` (metadata only).
+- `backups.json`: `{"generated_at": ..., "backups": [{"database": "hub", "file": "<name>", "size": <bytes>, "mtime": <epoch>}], "last_restore_test": <epoch or null>, "offsite": {...} or null}` (metadata only). `offsite` (D10) is the
+  allow-listed subset of `infra/backup` `status.json`: `last_backup_ok`, `last_offsite_ok`, `last_check_ok`,
+  `last_restore_test`, `last_run_finished_at` (epochs), `last_offsite_snapshot` (8-64 lowercase hex),
+  `last_restore_ok`, `last_run_ok` (booleans), `last_restore_duration_s` (number), `last_run_error`
+  (short code, at most 120 printable characters). Repository URL, paths and keys are never forwarded.
 - `certs.json`: `{"generated_at": ..., "certs": [{"name": "mgmt-server", "subject": "...", "not_after": <epoch>}]}` (public certificates only).
 
 ## 7. Management gateway and panels (D3)

@@ -1,0 +1,66 @@
+# PROPOSED — not deployed (D9). Custom queries for pg-exporter-waf (role waf_monitor, database waf).
+# Columns read: waf.events(ts, received_at, app, mode, action, would, rule_ids) and
+# waf.published_snapshots(serial, expires_at) - column-level grants (integration/waf-monitor-role.sql);
+# client_ip, path, host, request_id, matches, payload ids and the payloads/ip_reputation tables stay
+# unreadable. Names checked against panels/waf_panel/models.py (Event, PublishedSnapshot).
+# Every query is bounded by the ts index (ix_waf_events_ts) to a short window.
+# Labels: app (apps.json ids), mode/action/would (schema 2 vocabularies), rule (top 20 only).
+
+waf_events_5m:
+  query: |
+    SELECT COALESCE(left(app, 32), 'none') AS app, left(mode, 16) AS mode, left(action, 16) AS action,
+           COALESCE(left(would, 16), 'none') AS would, count(*)::float8 AS count
+    FROM waf.events
+    WHERE ts > now() - interval '5 minutes'
+    GROUP BY 1, 2, 3, 4
+  master: true
+  metrics:
+    - app: {usage: LABEL, description: "App id"}
+    - mode: {usage: LABEL, description: "WAF mode (monitor, deceive, enforce)"}
+    - action: {usage: LABEL, description: "allow, log, deceive, challenge, block"}
+    - would: {usage: LABEL, description: "monitor mode: what deceive mode would have done"}
+    - count: {usage: GAUGE, description: "WAF events with ts in the last 5 minutes"}
+
+waf_events_top_rules_15m:
+  query: |
+    SELECT left(rule, 16) AS rule, count(*)::float8 AS count
+    FROM waf.events, unnest(rule_ids) AS rule
+    WHERE ts > now() - interval '15 minutes'
+    GROUP BY 1 ORDER BY 2 DESC LIMIT 20
+  master: true
+  metrics:
+    - rule: {usage: LABEL, description: "Rule id (top 20 by hits)"}
+    - count: {usage: GAUGE, description: "Events matching the rule in the last 15 minutes"}
+
+waf_sink:
+  # Ingest delay = received_at (event-sink insert) - ts (gateway). The stream backlog itself is
+  # redis_stream_group_lag from redis-exporter-waf.
+  query: |
+    SELECT COALESCE(EXTRACT(EPOCH FROM max(received_at - ts)), 0)::float8 AS ingest_delay_max_seconds,
+           COALESCE(EXTRACT(EPOCH FROM avg(received_at - ts)), 0)::float8 AS ingest_delay_avg_seconds,
+           count(*)::float8 AS received_5m
+    FROM waf.events
+    WHERE received_at > now() - interval '5 minutes' AND ts > now() - interval '1 day'
+  master: true
+  metrics:
+    - ingest_delay_max_seconds: {usage: GAUGE, description: "Max gateway-to-database delay of events received in the last 5 minutes"}
+    - ingest_delay_avg_seconds: {usage: GAUGE, description: "Average gateway-to-database delay over the same window"}
+    - received_5m: {usage: GAUGE, description: "Events inserted by event-sink in the last 5 minutes"}
+
+waf_events_last:
+  query: |
+    SELECT COALESCE(EXTRACT(EPOCH FROM max(received_at)), 0)::float8 AS received_time_seconds
+    FROM waf.events WHERE ts > now() - interval '1 day'
+  master: true
+  metrics:
+    - received_time_seconds: {usage: GAUGE, description: "received_at of the newest event within a day (epoch; 0 = none)"}
+
+waf_snapshot:
+  query: |
+    SELECT COALESCE(max(serial), 0)::float8 AS serial,
+           COALESCE(EXTRACT(EPOCH FROM max(expires_at)), 0)::float8 AS expires_time_seconds
+    FROM waf.published_snapshots
+  master: true
+  metrics:
+    - serial: {usage: GAUGE, description: "Highest published config snapshot serial"}
+    - expires_time_seconds: {usage: GAUGE, description: "expires_at of the newest snapshot (epoch; 0 = never published)"}

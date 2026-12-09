@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, stepup_field %}
+{% from "infra/_infra.html" import onboard_status %}
+{% block title %}{{ t("onboard.request", n=row.id) }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>{{ t("onboard.request", n=row.id) }} · <code>{{ row.app_id }}</code></h1><div class="muted">{{ t("onboard.detail_intro") }}</div></div>
+  {{ onboard_status(row.status) }}
+</div>
+<div class="grid-2">
+  <section class="panel">
+    <h3>{{ t("onboard.spec") }}</h3>
+    <dl class="kv">
+      <dt>{{ t("onboard.image") }}</dt><dd><code>{{ row.image | inert }}</code></dd>
+      <dt>{{ t("onboard.port") }}</dt><dd>{{ row.port }}</dd>
+      <dt>{{ t("onboard.health_path") }}</dt><dd><code>{{ row.health_path | inert }}</code></dd>
+      <dt>{{ t("onboard.hosts") }}</dt><dd>{% for h in row.hosts %}<span class="chip">{{ h | inert }}</span>{% endfor %}</dd>
+      <dt>{{ t("onboard.public_paths") }}</dt><dd>{% for p in row.public_paths %}<code class="chip">{{ p | inert }}</code>{% endfor %}</dd>
+      <dt>{{ t("onboard.limits") }}</dt><dd>{{ cpus }} CPU · {{ row.memory_mb }} MiB · {{ row.pids }} pids</dd>
+      <dt>{{ t("onboard.needs_egress") }}</dt><dd>{{ t("infra.yes") if row.needs_egress else t("infra.no") }}</dd>
+      <dt>{{ t("onboard.needs_database") }}</dt><dd>{{ t("infra.yes") if row.needs_database else t("infra.no") }}</dd>
+      <dt>{{ t("onboard.networks") }}</dt><dd>{% for n in nets %}<div><code>{{ n.name }}</code> {{ n.subnet }}{% if not n.internal %} <span class="badge badge-warning">{{ t("onboard.not_internal") }}</span>{% endif %}</div>{% endfor %}</dd>
+    </dl>
+  </section>
+  <section class="panel">
+    <h3>{{ t("onboard.history") }}</h3>
+    <dl class="kv">
+      <dt>{{ t("onboard.created") }}</dt><dd>{{ row.created_at | dt }} · {{ row.created_by_label | inert }}</dd>
+      <dt>{{ t("onboard.approved") }}</dt><dd>{% if row.approved_at %}{{ row.approved_at | dt }} · {{ row.approved_by_label | inert }}{% else %}—{% endif %}</dd>
+      <dt>{{ t("onboard.applied") }}</dt><dd>{% if row.applied_at %}{{ row.applied_at | dt }} · {{ row.applied_by_label | inert }}{% else %}—{% endif %}</dd>
+      {% if row.cancelled_at %}<dt>{{ t("onboard.cancelled") }}</dt><dd>{{ row.cancelled_at | dt }} · {{ row.cancelled_by_label | inert }}</dd>{% endif %}
+      {% if row.bundle_sha256 %}<dt>{{ t("onboard.bundle_sha") }}</dt><dd><code class="manual-key">{{ row.bundle_sha256 }}</code></dd>{% endif %}
+    </dl>
+    {% if row.status in ("approved", "applied") and has_role("operator") %}
+    <p><a class="btn btn-primary" href="{{ url_for('infra.apps_bundle', row_id=row.id) }}">{{ t("onboard.download") }}</a></p>
+    {% endif %}
+    {% if has_role("owner") %}
+      {% if row.status == "draft" %}
+      <details class="row-actions"><summary class="btn btn-sm btn-ghost stepup-btn">&#128274; {{ t("onboard.approve") }}</summary>
+        <form method="post" action="{{ url_for('infra.apps_approve', row_id=row.id) }}" class="form-stack">{{ csrf() }}
+          <p class="confirm-text">{{ t("onboard.approve_help") }}</p>{{ stepup_field(always=true) }}
+          <button class="btn btn-primary" type="submit">{{ t("onboard.approve") }}</button></form>
+      </details>
+      {% endif %}
+      {% if row.status == "approved" %}
+      <details class="row-actions"><summary class="btn btn-sm btn-ghost">{{ t("onboard.mark_applied") }}</summary>
+        <form method="post" action="{{ url_for('infra.apps_applied', row_id=row.id) }}" class="form-stack">{{ csrf() }}
+          <p class="confirm-text">{{ t("onboard.applied_help") }}</p>
+          <label class="check"><input type="checkbox" name="confirm" value="{{ row.app_id }}" required> {{ t("onboard.applied_box", app=row.app_id) }}</label>
+          <button class="btn btn-primary" type="submit">{{ t("onboard.mark_applied") }}</button></form>
+      </details>
+      {% endif %}
+      {% if row.status in ("draft", "approved") %}
+      <details class="row-actions"><summary class="btn btn-sm btn-ghost">{{ t("onboard.cancel") }}</summary>
+        <form method="post" action="{{ url_for('infra.apps_cancel', row_id=row.id) }}" class="form-stack">{{ csrf() }}
+          <p class="confirm-text">{{ t("onboard.cancel_help") }}</p>
+          <button class="btn btn-primary" type="submit">{{ t("onboard.cancel") }}</button></form>
+      </details>
+      {% endif %}
+    {% endif %}
+  </section>
+</div>
+<section class="panel">
+  <h3>{{ t("onboard.bundle") }}</h3>
+  <p class="subtle">{{ t("onboard.bundle_frozen") if frozen else t("onboard.bundle_preview") }}</p>
+  {% for path, body in files | dictsort %}
+  <details class="bundle-file"{% if loop.first %} open{% endif %}><summary><code>{{ path }}</code></summary>
+    <pre class="bundle">{% for line in body.splitlines() %}{{ line | inert }}
+{% endfor %}</pre>
+  </details>
+  {% endfor %}
+</section>
+{% endblock %}

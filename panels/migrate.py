@@ -98,7 +98,7 @@ def current(engine: sa.engine.Engine, trees: tuple[Tree, ...] = TREES) -> dict[s
                 sa.text("SELECT to_regclass(:t)"), {"t": f"{migration_ops.ident(tree.schema)}.alembic_version"}
             ).scalar()
             out[tree.schema] = (
-                conn.execute(sa.text(f"SELECT version_num FROM {tree.schema}.alembic_version")).scalar()  # noqa: S608 - validated constant
+                conn.execute(sa.text(f"SELECT version_num FROM {tree.schema}.alembic_version")).scalar()  # noqa: S608 - validated constant  # nosec B608
                 if exists else None
             )
     return out

@@ -102,6 +102,25 @@ def read_envelope_serial(envelope: bytes | str | None) -> int | None:
         return None
 
 
+def read_envelope_identity(envelope: bytes | str | None) -> tuple[int | None, str | None, str | None]:
+    """(serial, envelope key_id, sha256 of the snapshot bytes) of an envelope in Redis, unverified.
+
+    The publisher compares all three with its last published snapshot: an envelope that keeps the
+    current serial but carries another body or key id was not written by it and is restored."""
+    if not envelope:
+        return None, None, None
+    try:
+        env = json.loads(envelope)
+        body = base64.b64decode(env["snapshot_b64"], validate=True)
+        key_id = env.get("key_id")
+        serial = json.loads(body).get("serial")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None, None, None
+    if not isinstance(serial, int) or isinstance(serial, bool):
+        serial = None
+    return serial, key_id if isinstance(key_id, str) else None, sha256_hex(body)
+
+
 def verify_envelope(envelope: bytes | str, public_keys: dict[str, Ed25519PublicKey], now: int,
                     last_serial: int = 0, min_serial: int = 0) -> dict[str, Any]:
     """The gateway's checks in Python (tests and the panel's status page)."""

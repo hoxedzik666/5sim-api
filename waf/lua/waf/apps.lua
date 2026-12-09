@@ -9,6 +9,9 @@
 --                                                  the `default` decoy)
 --   path_denied(app, path)      -> bool            prefix match on deny_paths
 --   never_deceive(app, path)    -> bool            prefix match on never_deceive (honest 429, no decoy)
+--   path_public(app, path)      -> bool            public_paths allow-list: "/" = root only, entry ending
+--                                                  in "/" = prefix, else exact; empty/absent list = true;
+--                                                  non-string or over-long path = false (fail closed)
 --   allowlist_errors(list, where) -> errs          allowlist syntax + floor checks for other lists
 --
 -- Registry: { schema = 1, version = "<string>", apps = [ app, ... ] }
@@ -19,6 +22,8 @@
 --   upstream           nginx upstream name [A-Za-z_][A-Za-z0-9_.-]{0,63}
 --   mode               monitor | deceive | enforce | absent (global WAF_MODE applies)
 --   public_paths, deny_paths, never_deceive   arrays of paths starting with "/"
+--                      public_paths, when non-empty, is an allow-list enforced by waf.pipeline: any
+--                      other path gets the deny route (404 decoy, never proxied) in every mode
 --   deception_profile  a name in waf.deception.PROFILES
 --   ratelimit_profile  cheap-429 | soft-200 (decoy over the rate limit; default cheap-429)
 --   llm, fake_passwd   booleans (fake_passwd: owner opt-in for the fake /etc/passwd decoy)
@@ -28,8 +33,9 @@
 --                      or WireGuard ranges (threat model C3: a broken real-IP setup must not turn an
 --                      allowlist entry into "allow everyone")
 -- Path checks lowercase the path, drop ?query/#fragment, decode %XX once, map "\\" to "/", remove
--- dot segments and collapse repeated slashes, so they err towards matching. A non-string path counts as matching when the list is not
--- empty (deny: fail closed; never_deceive: an honest answer instead of a decoy).
+-- dot segments and collapse repeated slashes, so they err towards matching. A non-string path, or one
+-- whose path part exceeds MAX_NORM_PATH bytes, counts as matching when the list is not empty (deny: fail
+-- closed; never_deceive: an honest answer instead of a decoy) and as NOT public for public_paths.
 local deception = require "waf.deception"
 local reputation = require "waf.reputation"
 
@@ -50,6 +56,7 @@ M.MAX_HOSTS = 64
 M.MAX_PATHS = 100
 M.MAX_PATH_LEN = 256
 M.MAX_HOST_LEN = 253
+M.MAX_NORM_PATH = 4096
 M.MAX_ALLOWLIST = 256
 M.ALLOWLIST_MIN_PREFIX = { [4] = 24, [6] = 48 }
 -- Networks a public allowlist must never overlap. 10.66.0.0/24 (WireGuard) is inside 10.0.0.0/8 and
@@ -217,6 +224,7 @@ function M.compile(reg)
     local c = {}
     for k, v in pairs(a) do c[k] = v end
     c.deny_lc = lower_list(a.deny_paths)
+    c.public_lc = lower_list(a.public_paths)
     c.never_deceive_lc = lower_list(a.never_deceive)
     c.allowlist_compiled = reputation.compile_allowlist(a.allowlist or {})
     out.apps[#out.apps + 1] = c
@@ -245,9 +253,12 @@ end
 
 -- Lowercase, drop ?query/#fragment, decode %XX once, treat "\\" as "/", then remove dot segments
 -- (RFC 3986 5.2.4: "." dropped, ".." pops; never above the root) and empty segments.
+-- Returns nil when the path (without query) is longer than MAX_NORM_PATH: truncating it could cut off
+-- dot segments ("/static/<4 KB>/../../admin") and change what the path resolves to, so callers fail
+-- closed instead (deny/never_deceive: matching; public_paths: not public).
 local function norm_path(path)
-  if #path > 4096 then path = sub(path, 1, 4096) end
   path = match(path, "^[^?#]*")
+  if #path > M.MAX_NORM_PATH then return nil end
   path = gsub(path, "%%(%x%x)", function(hex) return char(tonumber(hex, 16)) end)
   path = lower(gsub(path, "\\", "/"))
   local segs, n = {}, 0
@@ -267,6 +278,7 @@ local function prefix_match(list, path)
   if #list == 0 then return false end
   if type(path) ~= "string" then return true end
   local p = norm_path(path)
+  if not p then return true end
   for i = 1, #list do
     local pre = list[i]
     if sub(p, 1, #pre) == pre then return true end
@@ -282,6 +294,29 @@ end
 function M.never_deceive(app, path)
   if type(app) ~= "table" then return false end
   return prefix_match(app.never_deceive_lc or lower_list(app.never_deceive), path)
+end
+
+-- public_paths: entry "/" = the root only, entry ending in "/" = prefix, anything else = exact match,
+-- all on the normalised path. An empty or absent list means "no restriction" (every path not in
+-- deny_paths is proxied, the behaviour before public_paths was enforced).
+function M.path_public(app, path)
+  if type(app) ~= "table" then return false end
+  local list = app.public_lc or lower_list(app.public_paths)
+  if #list == 0 then return true end
+  if type(path) ~= "string" then return false end
+  local p = norm_path(path)
+  if not p then return false end
+  for i = 1, #list do
+    local entry = list[i]
+    if entry == "/" then
+      if p == "/" then return true end
+    elseif sub(entry, -1) == "/" then
+      if sub(p, 1, #entry) == entry then return true end
+    elseif p == entry then
+      return true
+    end
+  end
+  return false
 end
 
 return M

@@ -474,4 +474,90 @@ function T.ip_clear_deletes_reputation_once_per_at(t)
   t.eq((pipeline.apply_ip_clear(c2, nil, NOW)), 0)
 end
 
+-- public_paths --------------------------------------------------------------------------------------------
+local function public_compiled(settings)
+  local r = registry()
+  for _, a in ipairs(r.apps) do a.public_paths = { "/", "/d/", "/static/", "/healthz", "/contact" } end
+  local cfg = assert(config.from_image(r, RULES, settings or {}))
+  return assert(pipeline.compile(cfg))
+end
+
+function T.paths_outside_public_paths_are_denied_in_every_mode(t)
+  local c = public_compiled({ ip_allow = { "192.0.2.0/24" } })
+  for _, host in ipairs({ "shop.example.com", "mon.example.com", "enf.example.com", "glob.example.com" }) do
+    for _, mode in ipairs({ "monitor", "deceive", "enforce" }) do
+      for _, uri in ipairs({ "/login", "/readyz", "/index.php", "/static", "/contact/x", "/static/../login" }) do
+        local d = pipeline.decide(req(host, uri), c, ctx(nil, { global_mode = mode }))
+        t.eq(d.route, "deny", host .. uri .. " " .. mode); t.eq(d.upstream, nil); t.eq(d.response.status, 404)
+        t.eq(d.not_public, true); t.eq(d.action, "deceive")
+      end
+    end
+  end
+  -- allowlisted clients cannot reach non-public paths either
+  local d = pipeline.decide(req("enf.example.com", "/login", { client_ip = "192.0.2.5" }), c, ctx())
+  t.eq(d.allowlisted, true); t.eq(d.route, "deny")
+  -- deny_paths keep precedence and are not flagged as not_public
+  local dp = pipeline.decide(req("shop.example.com", "/admin"), c, ctx())
+  t.eq(dp.route, "deny"); t.eq(dp.not_public, false)
+end
+
+function T.public_paths_are_proxied_normally(t)
+  local c = public_compiled()
+  for _, uri in ipairs({ "/", "/?q=shoes", "/d/tok", "/d/tok/claim", "/static/app.css", "/healthz", "/contact" }) do
+    local d = pipeline.decide(req("mon.example.com", uri), c, ctx())
+    t.eq(d.route, "proxy", uri); t.eq(d.not_public, false); t.eq(d.upstream, "mon_up")
+  end
+  -- public paths still get the normal deceive logic
+  local hostile = pipeline.decide(req("shop.example.com", "/?q=union%20select"), c, ctx())
+  t.eq(hostile.route, "decoy")
+  local nd = pipeline.decide(req("shop.example.com", "/d/tok/claim?q=union%20select"), c, ctx())
+  t.eq(nd.route, "honest429")
+end
+
+function T.monitor_reports_would_for_non_public_paths(t)
+  local d = pipeline.decide(req("mon.example.com", "/wp-admin/"), public_compiled(), ctx())
+  t.eq(d.route, "deny"); t.eq(d.would, "deceive"); t.eq(d.mode, "monitor")
+end
+
+function T.fallback_enforces_public_paths(t)
+  local c = public_compiled()
+  t.eq(pipeline.fallback(req("shop.example.com", "/login"), c).route, "deny")
+  t.eq(pipeline.fallback(req("shop.example.com", "/d/tok"), c).route, "proxy")
+end
+
+function T.non_public_404s_feed_the_burst_counter(t)
+  local c = public_compiled()
+  local st = stores()
+  st.ratelimit = nil
+  local fired
+  for i = 1, pipeline.BURST_404.threshold do
+    local r = req("mon.example.com", "/probe-" .. i)
+    local d = pipeline.decide(r, c, ctx(st))
+    t.eq(d.route, "deny")
+    local added = pipeline.observe_response(c, d, d.response.status, { now = NOW, stores = st, request = r })
+    fired = added[1]
+  end
+  t.eq(fired, "404-burst")
+  t.eq(rep.get(st.reputation, "203.0.113.7", NOW).score, 60)
+end
+
+function T.benign_fixtures_are_never_decoyed_without_public_paths(t)
+  -- waf/fixtures/benign.json through the pipeline in deceive and enforce mode on apps without
+  -- public_paths (core.json rules all promoted to validated): no benign request may lose its upstream.
+  local function load(path)
+    local f = assert(io.open(path, "rb")); local s = f:read("*a"); f:close(); return assert(json.decode(s))
+  end
+  local rs = load(t.root .. "/rules/core.json")
+  for _, r in ipairs(rs.rules) do r.stage = "validated" end
+  local reg = { schema = 1, version = "b", apps = {
+    { id = "shop", hosts = { "shop.example" }, upstream = "s" }, { id = "panel", hosts = { "panel.example" }, upstream = "p" } } }
+  local c = assert(pipeline.compile(assert(config.from_image(reg, rs))))
+  local fx = load(t.root .. "/fixtures/benign.json")
+  for _, mode in ipairs({ "deceive", "enforce" }) do
+    for _, case in ipairs(fx.cases) do
+      local d = pipeline.decide(case.request, c, ctx(stores(), { global_mode = mode }))
+      t.eq(d.route, "proxy", mode .. " " .. tostring(case.name))
+    end
+  end
+end
 return T

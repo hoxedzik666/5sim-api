@@ -161,3 +161,43 @@ def test_redis_serial_is_a_floor(engine, clean, redis_client, tmp_path):
         _request(conn, _version(conn, base_doc()))
     assert pub.run_once() == "published"
     assert snapshot.verify_envelope(redis_client.get(snapshot.REDIS_KEY), pubs, now=T0)["serial"] == T0 + 501
+
+
+def test_restore_when_envelope_body_or_key_differs_at_same_serial(engine, clean, redis_client, tmp_path):
+    """Live test D4: an envelope with the current serial but another body or key id is restored."""
+    priv, pubs, _, _ = _keys(tmp_path)
+    clock = Clock(T0)
+    pub = Publisher(engine, redis_client, priv, KEY_ID, clock=clock)
+    with engine.begin() as conn:
+        _request(conn, _version(conn, base_doc()))
+    assert pub.run_once() == "published"
+    good = redis_client.get(snapshot.REDIS_KEY)
+    serial = snapshot.verify_envelope(good, pubs, now=T0)["serial"]
+    assert pub.run_once() is None  # untouched envelope: nothing to do
+
+    # Same serial, forged key id (signed by an attacker key the gateway does not know).
+    evil_pem, _ = keys.generate(tmp_path / "evil", "evil")
+    evil = snapshot.load_private_key(evil_pem.read_bytes())
+    forged = snapshot.build_snapshot(base_doc(), serial=serial, issued_at=T0, key_id="evil", version_label="x")
+    redis_client.set(snapshot.REDIS_KEY, snapshot.sign(forged, evil, "evil")[0])
+    clock.t += 5
+    assert pub.run_once() == "restore"
+    restored = snapshot.verify_envelope(redis_client.get(snapshot.REDIS_KEY), pubs, now=clock.t, last_serial=serial)
+    assert restored["key_id"] == KEY_ID
+
+    # Same serial and key id, different body (signature no longer matches).
+    current = json.loads(redis_client.get(snapshot.REDIS_KEY))
+    body = json.loads(base64.b64decode(current["snapshot_b64"]))
+    body["settings"]["tarpit"] = not body["settings"]["tarpit"]
+    current["snapshot_b64"] = base64.b64encode(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).decode()
+    redis_client.set(snapshot.REDIS_KEY, json.dumps(current))
+    clock.t += 5
+    assert pub.run_once() == "restore"
+    assert snapshot.verify_envelope(redis_client.get(snapshot.REDIS_KEY), pubs, now=clock.t)["serial"] > restored["serial"]
+
+
+def test_read_envelope_identity_garbage():
+    assert snapshot.read_envelope_identity(None) == (None, None, None)
+    assert snapshot.read_envelope_identity(b"{not json") == (None, None, None)
+    assert snapshot.read_envelope_identity(json.dumps({"snapshot_b64": "!!"})) == (None, None, None)
+    assert snapshot.read_envelope_identity(json.dumps(["x"])) == (None, None, None)

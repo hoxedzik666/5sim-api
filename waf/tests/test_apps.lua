@@ -231,4 +231,58 @@ function T.allowlist_errors_reuses_app_floors(t)
   t.eq(#errs, 3); t.ok(errs[1]:find("settings.ip_allow", 1, true))
   t.eq(#apps.allowlist_errors("203.0.113.0/24"), 1)
 end
+function T.path_public_semantics(t)
+  local a = apps.compile(reg(app({ public_paths = { "/", "/d/", "/static/", "/healthz", "/Contact" } }))).by_id.hub
+  for _, p in ipairs({ "/", "", "//", "/.", "/?q=1", "/#x", "/d/tok", "/d/tok/claim", "/D/tok", "/static/css/app.css",
+                       "/healthz", "/healthz?x=1", "/contact", "/CONTACT", "/static/x/../y.css",
+                       "/d/.." }) do  -- /d/.. resolves to "/" (root is public)
+    t.eq(apps.path_public(a, p), true, "public: " .. p)
+  end
+  for _, p in ipairs({ "/index.html", "/d", "/healthz/", "/healthzx", "/healthz/x", "/contact/", "/contacts",
+                       "/static", "/staticx/a", "/login", "/admin", "/static/../login", "/static/%2e%2e/login",
+                       "/d/%2E%2E/admin", "/static\\..\\login", "/readyz" }) do
+    t.eq(apps.path_public(a, p), false, "not public: " .. p)
+  end
+  t.eq(apps.path_public(a, nil), false, "non-string path fails closed")
+  t.eq(apps.path_public(a, 42), false)
+end
+
+function T.empty_or_absent_public_paths_means_no_restriction(t)
+  local compiled = apps.compile(reg(app({ public_paths = {} })))
+  t.eq(apps.path_public(compiled.by_id.hub, "/anything/at/all"), true)
+  t.eq(apps.path_public(compiled.by_id.hub, nil), true)
+  t.eq(apps.path_public({ id = "raw" }, "/x"), true, "uncompiled app without the field")
+  t.eq(apps.path_public({ public_paths = { "/a/" } }, "/a/b"), true, "uncompiled app with the field")
+  t.eq(apps.path_public({ public_paths = { "/a/" } }, "/b"), false)
+  t.eq(apps.path_public(nil, "/x"), false)
+end
+
+function T.overlong_path_fails_closed_for_every_list(t)
+  local a = apps.compile(reg(app({ public_paths = { "/static/" }, deny_paths = { "/admin" }, never_deceive = { "/d/" } }))).by_id.hub
+  local long = "/static/" .. string.rep("a", apps.MAX_NORM_PATH) .. "/../../admin"
+  t.eq(apps.path_public(a, long), false, "truncation must not make it public")
+  t.eq(apps.path_denied(a, long), true, "truncation must not hide /admin")
+  t.eq(apps.never_deceive(a, long), true)
+  -- a long query string alone does not trigger the fail-closed path
+  local q = "/static/app.css?" .. string.rep("x", 10000)
+  t.eq(apps.path_public(a, q), true); t.eq(apps.path_denied(a, q), false)
+end
+
+function T.example_registry_covers_the_hub_public_routes(t)
+  -- Routes of app/modules/shop.py, public.py and health.py that buyers use (checked 2026-12-08).
+  -- /readyz stays internal: it reports database/Redis state and is only for container health checks.
+  local f = assert(io.open(t.root .. "/apps/apps.example.json", "rb"))
+  local text = f:read("*a"); f:close()
+  local hub = assert(apps.compile(assert(json.decode(text)))).by_id.hub
+  for _, p in ipairs({ "/", "/?lang=pl", "/contact", "/pgp.asc", "/lang/en", "/lang/pl", "/healthz",
+                       "/static/css/app.css", "/static/vendor/jquery/jquery.min.js",
+                       "/d/AbC123", "/d/AbC123/claim", "/d/AbC123/status", "/d/AbC123/start-handoff",
+                       "/d/AbC123/session", "/d/AbC123/key.asc" }) do
+    t.eq(apps.path_public(hub, p) and not apps.path_denied(hub, p), true, "Hub route must be proxied: " .. p)
+  end
+  for _, p in ipairs({ "/readyz", "/login", "/login/mfa", "/account", "/setup", "/admin", "/api/v1/stock",
+                       "/delivery/links", "/operations", "/wp-login.php", "/.env" }) do
+    t.eq(apps.path_public(hub, p) and not apps.path_denied(hub, p), false, "must not be proxied: " .. p)
+  end
+end
 return T

@@ -1,0 +1,938 @@
+# PROPOSED — not deployed (D9). promtool unit tests: every alert rule fires once with the expected labels
+# and rendered annotations. Run from the repository root:
+#   docker run --rm -v "$PWD/infra/monitoring/prometheus:/p:ro" -w /p/tests --entrypoint promtool \
+#     prom/prometheus:v3.8.0 test rules alerts.test.yml
+rule_files:
+- ../rules/*.yml
+evaluation_interval: 1m
+tests:
+- name: ServiceDown
+  interval: 1m
+  input_series:
+  - series: platform_service_containers_running{service="shop", plane="application", app="hub", job="infra-status", instance="infra-status"}
+    values: '0x10'
+  - series: platform_service_containers_running{service="migrate", plane="application", app="hub", job="infra-status", instance="infra-status"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: ServiceDown
+    exp_alerts:
+    - exp_labels:
+        service: shop
+        plane: application
+        app: hub
+        job: infra-status
+        instance: infra-status
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: shop (application) has no running container
+        runbook: infra-admin Services page -> state/exit; `docker compose -f infra/compose.yml ps shop`; `journalctl CONTAINER_TAG=platform-shop-1 -n 200`; restart only if allow-listed (D2)
+- name: ServiceVanished
+  interval: 1m
+  input_series:
+  - series: platform_service_containers{service="web", plane="application", app="hub", job="infra-status", instance="infra-status"}
+    values: 1x20
+  - series: platform_service_containers{service="db", plane="data", app="hub", job="infra-status", instance="infra-status"}
+    values: 1x40
+  - series: platform_docker_up{job="infra-status", instance="infra-status"}
+    values: 1x40
+  alert_rule_test:
+  - eval_time: 33m
+    alertname: ServiceVanished
+    exp_alerts:
+    - exp_labels:
+        service: web
+        plane: application
+        app: hub
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: web disappeared from the Compose project
+        runbook: 'Check whether a deploy/down removed it: `docker compose -f infra/compose.yml ps -a`; redeploy with infra/deploy/deploy.sh if unintended'
+- name: ServiceUnhealthyPublic
+  interval: 1m
+  input_series:
+  - series: platform_service_containers_health{service="waf-gateway", plane="public", app="", health="unhealthy", job="infra-status", instance="infra-status"}
+    values: 1x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: ServiceUnhealthyPublic
+    exp_alerts:
+    - exp_labels:
+        service: waf-gateway
+        plane: public
+        health: unhealthy
+        job: infra-status
+        instance: infra-status
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: waf-gateway (public plane) is unhealthy
+        runbook: 'Public site at risk: State.Health of `docker inspect platform-waf-gateway-1` (last probe outputs); check probe_success in Grafana ''Gateway / WAF''; journal for the service'
+- name: ServiceUnhealthy
+  interval: 1m
+  input_series:
+  - series: platform_service_containers_health{service="db", plane="data", app="hub", health="unhealthy", job="infra-status", instance="infra-status"}
+    values: 1x10
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: ServiceUnhealthy
+    exp_alerts:
+    - exp_labels:
+        service: db
+        plane: data
+        app: hub
+        health: unhealthy
+        job: infra-status
+        instance: infra-status
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: db (data) is unhealthy
+        runbook: '`docker inspect` the health log of platform-db-1; journal for the service; dependencies (db/redis) healthy?'
+- name: ContainerRestartLoop
+  interval: 1m
+  input_series:
+  - series: platform_container_restarts_total{service="shop", plane="application", app="hub", job="infra-status", instance="infra-status"}
+    values: 0 1 2 3 4 5
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: ContainerRestartLoop
+    exp_alerts:
+    - exp_labels:
+        service: shop
+        plane: application
+        app: hub
+        job: infra-status
+        instance: infra-status
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: shop restarted 5 times in 30 min
+        runbook: 'Crash loop: journal of the service (last exit reason), recent deploy? roll back with infra/deploy/deploy.sh <previous tag>'
+- name: ContainerMemoryNearLimit
+  interval: 1m
+  input_series:
+  - series: platform_container_memory_bytes{service="shop", plane="application", app="hub", job="infra-status", instance="infra-status"}
+    values: 95x15
+  - series: platform_container_memory_limit_bytes{service="shop", plane="application", app="hub", job="infra-status", instance="infra-status"}
+    values: 100x15
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: ContainerMemoryNearLimit
+    exp_alerts:
+    - exp_labels:
+        service: shop
+        plane: application
+        app: hub
+        job: infra-status
+        instance: infra-status
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: shop uses 95% of its memory limit
+        runbook: 'OOM kill likely: check HostOomKills, Grafana ''Host and containers''; raise deploy.resources.limits.memory or find the leak'
+- name: ContainerPidsNearLimit
+  interval: 1m
+  input_series:
+  - series: platform_container_pids{service="shop", plane="application", app="hub", job="infra-status", instance="infra-status"}
+    values: 60x15
+  - series: platform_container_pids_limit{service="shop", plane="application", app="hub", job="infra-status", instance="infra-status"}
+    values: 64x15
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: ContainerPidsNearLimit
+    exp_alerts:
+    - exp_labels:
+        service: shop
+        plane: application
+        app: hub
+        job: infra-status
+        instance: infra-status
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: shop uses 93.75% of its pids limit
+        runbook: 'Thread/process leak or fork storm: journal of the service; raise limits.pids only with a reason'
+- name: DockerApiUnavailable
+  interval: 1m
+  input_series:
+  - series: platform_docker_up{job="infra-status", instance="infra-status"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: DockerApiUnavailable
+    exp_alerts:
+    - exp_labels:
+        job: infra-status
+        instance: infra-status
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: infra-status cannot reach the Docker API (socket-proxy); container alerts are blind
+        runbook: '`docker compose -f infra/compose.yml ps socket-proxy infra-status`; journal of socket-proxy; container alerts are inhibited meanwhile'
+- name: HostStatusStale
+  interval: 1m
+  input_series:
+  - series: platform_host_status_generated_time_seconds{file="certs", job="infra-status", instance="infra-status"}
+    values: '0x30'
+  alert_rule_test:
+  - eval_time: 21m
+    alertname: HostStatusStale
+    exp_alerts:
+    - exp_labels:
+        file: certs
+        job: infra-status
+        instance: infra-status
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: host status file certs.json not refreshed for 21m 0s
+        runbook: '`systemctl status platform-status.timer platform-status.service`; `journalctl -u platform-status -n 50`; backup/cert/WireGuard alerts use stale data meanwhile'
+- name: HostStatusFileMissing
+  interval: 1m
+  input_series:
+  - series: platform_host_status_file_ok{file="wireguard", job="infra-status", instance="infra-status"}
+    values: '0x30'
+  alert_rule_test:
+  - eval_time: 16m
+    alertname: HostStatusFileMissing
+    exp_alerts:
+    - exp_labels:
+        file: wireguard
+        job: infra-status
+        instance: infra-status
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: host status file wireguard.json missing or invalid
+        runbook: '`ls -l /var/lib/platform/status/`; run `/usr/local/sbin/platform-status` by hand and read its stderr'
+- name: BackupTooOld
+  interval: 1m
+  input_series:
+  - series: platform_backup_last_time_seconds{database="hub", job="infra-status", instance="infra-status"}
+    values: '0x200'
+  alert_rule_test:
+  - eval_time: 170m
+    alertname: BackupTooOld
+    exp_alerts:
+    - exp_labels:
+        database: hub
+        job: infra-status
+        instance: infra-status
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: newest local hub dump file is 2h 50m 0s old (> 2.5 h)
+        runbook: '`systemctl status platform-backup.timer platform-backup.service`; `journalctl -t platform-backup -n 100`; BACKUP_SOURCES in /etc/platform/platform-status.env points at the local dump directory?'
+- name: BackupMissing
+  interval: 1m
+  input_series:
+  - series: platform_host_status_file_ok{file="backups", job="infra-status", instance="infra-status"}
+    values: 1x60
+  - series: platform_backup_last_time_seconds{database="hub", job="infra-status", instance="infra-status"}
+    values: 1x60
+  alert_rule_test:
+  - eval_time: 31m
+    alertname: BackupMissing
+    exp_alerts:
+    - exp_labels:
+        database: waf
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: no backup file listed for database waf
+        runbook: BACKUP_SOURCES in /etc/platform/platform-status.env matches the backup directory/glob? Run scripts/backup.sh
+- name: CertificateExpiringSoon
+  interval: 1m
+  input_series:
+  - series: platform_cert_not_after_time_seconds{name="mgmt-server", job="infra-status", instance="infra-status"}
+    values: 1000000x200
+  alert_rule_test:
+  - eval_time: 2h
+    alertname: CertificateExpiringSoon
+    exp_alerts:
+    - exp_labels:
+        name: mgmt-server
+        job: infra-status
+        instance: infra-status
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: mgmt-server expires in 11d 11h 46m 40s
+        runbook: 'infra/pki/README.md: renew the server certificate or re-issue the CRL (`pki.sh crl`), `export-mgmt`, reload mgmt-gateway'
+- name: CertificateExpiryCritical
+  interval: 1m
+  input_series:
+  - series: platform_cert_not_after_time_seconds{name="mgmt-client-crl", job="infra-status", instance="infra-status"}
+    values: 100000x30
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: CertificateExpiryCritical
+    exp_alerts:
+    - exp_labels:
+        name: mgmt-client-crl
+        job: infra-status
+        instance: infra-status
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: mgmt-client-crl expires in 1d 3h 26m 40s (< 7 days)
+        runbook: 'An expired CRL or server certificate locks every panel out: renew now (infra/pki/README.md)'
+- name: HostDiskUsageHigh
+  interval: 1m
+  input_series:
+  - series: node_filesystem_avail_bytes{job="node", instance="host", device="/dev/vda1", fstype="ext4", mountpoint="/"}
+    values: 10x30
+  - series: node_filesystem_size_bytes{job="node", instance="host", device="/dev/vda1", fstype="ext4", mountpoint="/"}
+    values: 100x30
+  alert_rule_test:
+  - eval_time: 16m
+    alertname: HostDiskUsageHigh
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        device: /dev/vda1
+        fstype: ext4
+        mountpoint: /
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: / is 90% full
+        runbook: '`df -h`; `du -xh --max-depth=2 /var/lib/docker | sort -h | tail`; old backups, journal (`journalctl --disk-usage`), Prometheus/Loki volumes; never prune volumes without the owner'
+- name: HostDiskUsageCritical
+  interval: 1m
+  input_series:
+  - series: node_filesystem_avail_bytes{job="node", instance="host", device="/dev/vda1", fstype="ext4", mountpoint="/srv"}
+    values: 3x30
+  - series: node_filesystem_size_bytes{job="node", instance="host", device="/dev/vda1", fstype="ext4", mountpoint="/srv"}
+    values: 100x30
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: HostDiskUsageCritical
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        device: /dev/vda1
+        fstype: ext4
+        mountpoint: /srv
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: /srv is 97% full
+        runbook: 'Postgres stops writing at 100%: free space now (journalctl --vacuum-size, move old backups off-host) and tell the owner'
+- name: HostMemoryHigh
+  interval: 1m
+  input_series:
+  - series: node_memory_MemAvailable_bytes{job="node", instance="host"}
+    values: 5x20
+  - series: node_memory_MemTotal_bytes{job="node", instance="host"}
+    values: 100x20
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: HostMemoryHigh
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: host memory use 95%
+        runbook: Grafana 'Host and containers' -> memory per service; `free -m`; OOM kills next (HostOomKills)
+- name: HostOomKills
+  interval: 1m
+  input_series:
+  - series: node_vmstat_oom_kill{job="node", instance="host"}
+    values: 0 0 1 1 1
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: HostOomKills
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: the kernel OOM-killed 1 process(es) in 30 min
+        runbook: '`journalctl -k --since -1h | grep -i oom`; which container (ContainerMemoryNearLimit, restarts)?'
+- name: HostClockSkew
+  interval: 1m
+  input_series:
+  - series: node_timex_offset_seconds{job="node", instance="host"}
+    values: 1x30
+  alert_rule_test:
+  - eval_time: 16m
+    alertname: HostClockSkew
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: host clock offset 1 s
+        runbook: 'TOTP logins and snapshot issued_at checks (300 s) depend on time: `timedatectl status`, chrony/systemd-timesyncd'
+- name: PostgresDown
+  interval: 1m
+  input_series:
+  - series: pg_up{job="postgres", db="hub", instance="hub-db"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: PostgresDown
+    exp_alerts:
+    - exp_labels:
+        job: postgres
+        db: hub
+        instance: hub-db
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: PostgreSQL hub is not answering the exporter
+        runbook: '`docker compose -f infra/compose.yml ps db waf-db` (db=hub -> service db, db=waf -> waf-db); journal of the container; disk full? (HostDiskUsage*); never start two servers on one volume'
+- name: PostgresConnectionsHigh
+  interval: 1m
+  input_series:
+  - series: pg_stat_database_numbackends{job="postgres", db="waf", instance="waf-db", datname="waf"}
+    values: 85x20
+  - series: pg_settings_max_connections{job="postgres", db="waf", instance="waf-db", server="waf-db:5432"}
+    values: 100x20
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: PostgresConnectionsHigh
+    exp_alerts:
+    - exp_labels:
+        db: waf
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: PostgreSQL waf uses 85% of max_connections
+        runbook: Grafana 'PostgreSQL' -> connections by state; idle-in-transaction leaks in workers/panels? gunicorn worker count
+- name: PostgresDeadlocks
+  interval: 1m
+  input_series:
+  - series: pg_stat_database_deadlocks{job="postgres", db="hub", instance="hub-db", datname="hub"}
+    values: 0 1 2 2
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: PostgresDeadlocks
+    exp_alerts:
+    - exp_labels:
+        db: hub
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: 'PostgreSQL hub: 2 deadlock(s) in 15 min'
+        runbook: Postgres log (journal of the db container) names the statements; compare-and-set updates in app/services/delivery.py?
+- name: RedisDown
+  interval: 1m
+  input_series:
+  - series: redis_up{job="redis", db="waf", instance="waf-redis"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: RedisDown
+    exp_alerts:
+    - exp_labels:
+        job: redis
+        db: waf
+        instance: waf-redis
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: Redis waf is not answering the exporter
+        runbook: 'hub: RQ jobs stop (deliveries'' actions); waf: gateway falls back to error-log events (6.11). `docker compose -f infra/compose.yml ps redis waf-redis`; journal'
+- name: RedisMemoryNearMax
+  interval: 1m
+  input_series:
+  - series: redis_memory_used_bytes{job="redis", db="waf", instance="waf-redis"}
+    values: 90x20
+  - series: redis_memory_max_bytes{job="redis", db="waf", instance="waf-redis"}
+    values: 100x20
+  - series: redis_memory_used_bytes{job="redis", db="hub", instance="hub-redis"}
+    values: 500x20
+  - series: redis_memory_max_bytes{job="redis", db="hub", instance="hub-redis"}
+    values: '0x20'
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: RedisMemoryNearMax
+    exp_alerts:
+    - exp_labels:
+        job: redis
+        db: waf
+        instance: waf-redis
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: Redis waf at 90% of maxmemory
+        runbook: 'waf-redis is noeviction: at 100% XADD fails and events go to the error log. Check redis_stream_length / sink lag; hub: RQ backlog (HubRqQueueBacklog)'
+- name: RedisRejectingWrites
+  interval: 1m
+  input_series:
+  - series: redis_errors_total{job="redis", db="waf", instance="waf-redis", err="OOM"}
+    values: 0 0 3 3
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: RedisRejectingWrites
+    exp_alerts:
+    - exp_labels:
+        job: redis
+        db: waf
+        instance: waf-redis
+        err: OOM
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: Redis waf refused writes with OOM
+        runbook: 'maxmemory reached under noeviction: drain the consumer (event-sink / RQ workers), then raise maxmemory if justified'
+- name: HubJobQueueBacklog
+  interval: 1m
+  input_series:
+  - series: hub_jobs_active_count{job="postgres", db="hub", instance="hub-db", queue="default", status="queued"}
+    values: 60x20
+  - series: hub_jobs_active_count{job="postgres", db="hub", instance="hub-db", queue="telegram", status="queued"}
+    values: 2x20
+  alert_rule_test:
+  - eval_time: 16m
+    alertname: HubJobQueueBacklog
+    exp_alerts:
+    - exp_labels:
+        job: postgres
+        db: hub
+        instance: hub-db
+        queue: default
+        status: queued
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: 60 hub jobs queued on default for 15 min
+        runbook: Workers alive? (ServiceDown worker / worker-telegram); journal of the worker; Hub panel Jobs page for the stuck type
+- name: HubJobStuckQueued
+  interval: 1m
+  input_series:
+  - series: hub_jobs_active_oldest_age_seconds{job="postgres", db="hub", instance="hub-db", queue="telegram", status="queued"}
+    values: 2000x20
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: HubJobStuckQueued
+    exp_alerts:
+    - exp_labels:
+        job: postgres
+        db: hub
+        instance: hub-db
+        queue: telegram
+        status: queued
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: oldest queued hub job on telegram waits 33m 20s
+        runbook: 'A queued row without an RQ job (Redis restarted on a fresh volume?) or no worker on that queue: Hub panel Jobs -> retry; check worker-telegram for the telegram queue'
+- name: HubRqQueueBacklog
+  interval: 1m
+  input_series:
+  - series: redis_key_size{job="redis", db="hub", instance="hub-redis", exported_db="db0", key="rq:queue:telegram"}
+    values: 150x20
+  alert_rule_test:
+  - eval_time: 16m
+    alertname: HubRqQueueBacklog
+    exp_alerts:
+    - exp_labels:
+        job: redis
+        db: hub
+        instance: hub-redis
+        exported_db: db0
+        key: rq:queue:telegram
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: RQ list rq:queue:telegram holds 150 job ids
+        runbook: Same as HubJobQueueBacklog; RQ side (Redis) instead of the jobs table
+- name: HubJobsFailed
+  interval: 1m
+  input_series:
+  - series: hub_jobs_finished_1h_count{job="postgres", db="hub", instance="hub-db", queue="default", status="failed"}
+    values: 2x5
+  - series: hub_jobs_finished_1h_count{job="postgres", db="hub", instance="hub-db", queue="telegram", status="failed"}
+    values: '0x5'
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: HubJobsFailed
+    exp_alerts:
+    - exp_labels:
+        queue: default
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: 2 hub job(s) failed on default in the last hour
+        runbook: Hub panel Jobs (filter failed) -> error; types in hub_jobs_failed_1h_by_type_count; delivery.action failures mean a buyer's action did not run (job-debug skill)
+- name: HubSchedulerStalled
+  interval: 1m
+  input_series:
+  - series: hub_schedules_max_overdue_seconds{job="postgres", db="hub", instance="hub-db"}
+    values: 900x10
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: HubSchedulerStalled
+    exp_alerts:
+    - exp_labels:
+        job: postgres
+        db: hub
+        instance: hub-db
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: an enabled hub schedule is 15m 0s overdue
+        runbook: 'The scheduler has no healthcheck: `docker compose -f infra/compose.yml ps scheduler`; journal of platform-scheduler-1; links.expire/stock.purge are not running meanwhile'
+- name: WafEventSinkLag
+  interval: 1m
+  input_series:
+  - series: redis_stream_group_lag{job="redis", db="waf", instance="waf-redis", exported_db="db0", stream="waf:events", group="sink"}
+    values: 20000x20
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: WafEventSinkLag
+    exp_alerts:
+    - exp_labels:
+        job: redis
+        db: waf
+        instance: waf-redis
+        exported_db: db0
+        stream: waf:events
+        group: sink
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: event-sink is 20000 events behind on waf:events
+        runbook: 'event-sink healthy? (heartbeat); waf-db slow/full? journal of platform-event-sink-1; threat model M7: a long lag + MAXLEN trimming loses evidence'
+- name: WafEventSinkLagCritical
+  interval: 1m
+  input_series:
+  - series: redis_stream_group_lag{job="redis", db="waf", instance="waf-redis", exported_db="db0", stream="waf:events", group="sink"}
+    values: 600000x20
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: WafEventSinkLagCritical
+    exp_alerts:
+    - exp_labels:
+        job: redis
+        db: waf
+        instance: waf-redis
+        exported_db: db0
+        stream: waf:events
+        group: sink
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: event-sink lag 600000 - events will be trimmed unread
+        runbook: Restart event-sink if stuck (allow-listed, D2); check waf-db disk and locks; consider the under_attack setting
+- name: WafEventSinkPending
+  interval: 1m
+  input_series:
+  - series: redis_stream_group_messages_pending{job="redis", db="waf", instance="waf-redis", exported_db="db0", stream="waf:events", group="sink"}
+    values: 2000x20
+  alert_rule_test:
+  - eval_time: 16m
+    alertname: WafEventSinkPending
+    exp_alerts:
+    - exp_labels:
+        job: redis
+        db: waf
+        instance: waf-redis
+        exported_db: db0
+        stream: waf:events
+        group: sink
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: 2000 waf:events entries delivered but not acknowledged
+        runbook: 'event-sink crashes after XREADGROUP (insert errors?): journal of platform-event-sink-1; XAUTOCLAIM recovers them once fixed'
+- name: WafEventIngestDelay
+  interval: 1m
+  input_series:
+  - series: waf_sink_ingest_delay_max_seconds{job="postgres", db="waf", instance="waf-db"}
+    values: 300x20
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: WafEventIngestDelay
+    exp_alerts:
+    - exp_labels:
+        job: postgres
+        db: waf
+        instance: waf-db
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: WAF events reach waf-db 5m 0s after the request
+        runbook: 'Same as WafEventSinkLag; gateway Redis outage? (log lines ''waf: redis_error'', queued events delivered late)'
+- name: WafSnapshotExpiringSoon
+  interval: 1m
+  input_series:
+  - series: waf_snapshot_expires_time_seconds{job="postgres", db="waf", instance="waf-db"}
+    values: 36000x40
+  alert_rule_test:
+  - eval_time: 31m
+    alertname: WafSnapshotExpiringSoon
+    exp_alerts:
+    - exp_labels:
+        job: postgres
+        db: waf
+        instance: waf-db
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: newest WAF config snapshot expires in 10h 0m 0s
+        runbook: waf-publisher healthy? journal of platform-waf-publisher-1 (signing key, Redis ACL); an expired snapshot is rejected by the gateway (config_rejected)
+- name: WafSnapshotExpired
+  interval: 1m
+  input_series:
+  - series: waf_snapshot_expires_time_seconds{job="postgres", db="waf", instance="waf-db"}
+    values: 60x20
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: WafSnapshotExpired
+    exp_alerts:
+    - exp_labels:
+        job: postgres
+        db: waf
+        instance: waf-db
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: the newest published WAF config snapshot has expired
+        runbook: Gateways keep the last good config but reject new ones; fix waf-publisher now (signing key / WAF_KEY_ID / Redis)
+- name: WafEventRateSpike
+  interval: 5m
+  input_series:
+  - series: waf_events_5m_count{job="postgres", db="waf", instance="waf-db", app="hub", mode="monitor", action="log", would="deceive"}
+    values: 10x300 500x12
+  alert_rule_test:
+  - eval_time: 1555m
+    alertname: WafEventRateSpike
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: WAF events at 500 per 5 min, over 3x the daily average
+        runbook: 'WAF panel Overview: top rules, top IPs, app; attack or false positives after a rule/config change? Grafana ''Gateway / WAF'''
+- name: PublicProbeFailed
+  interval: 1m
+  input_series:
+  - series: probe_success{job="probe-public", probe_group="public", instance="shop", target_service="shop"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: PublicProbeFailed
+    exp_alerts:
+    - exp_labels:
+        job: probe-public
+        probe_group: public
+        instance: shop
+        target_service: shop
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: public probe shop fails
+        runbook: waf-gateway-tcp down = gateway dead; waf-gateway only = WAF/upstream path (shop?); shop only = app. Journal of waf-gateway/shop; Cloudflare tunnel state
+- name: PublicProbeSlow
+  interval: 1m
+  input_series:
+  - series: probe_duration_seconds{job="probe-public", probe_group="public", instance="waf-gateway", target_service="waf-gateway"}
+    values: 3x20
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: PublicProbeSlow
+    exp_alerts:
+    - exp_labels:
+        job: probe-public
+        probe_group: public
+        instance: waf-gateway
+        target_service: waf-gateway
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: public probe waf-gateway takes 3s
+        runbook: Gateway p99 (Loki rt) vs upstream urt in Grafana 'Gateway / WAF'; shop CPU/memory; db slow?
+- name: MgmtProbeFailed
+  interval: 1m
+  input_series:
+  - series: probe_success{job="probe-mgmt", probe_group="mgmt", instance="grafana", target_service="grafana"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: MgmtProbeFailed
+    exp_alerts:
+    - exp_labels:
+        job: probe-mgmt
+        probe_group: mgmt
+        instance: grafana
+        target_service: grafana
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: management probe grafana fails
+        runbook: Panel/gateway container state (ServiceDown?), journal of the service; the public site is not affected
+- name: MonitoringTargetDown
+  interval: 1m
+  input_series:
+  - series: up{job="loki", instance="loki:3100"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: MonitoringTargetDown
+    exp_alerts:
+    - exp_labels:
+        job: loki
+        instance: loki:3100
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: scrape target loki/loki:3100 is down
+        runbook: '`docker compose -f infra/compose.yml -f infra/compose.monitoring.yml ps`; journal of the exporter; alerts that depend on it are blind'
+- name: AlertmanagerNotificationsFailing
+  interval: 1m
+  input_series:
+  - series: alertmanager_notifications_failed_total{job="alertmanager", instance="alertmanager:9093", integration="telegram"}
+    values: 0+1x60
+  alert_rule_test:
+  - eval_time: 31m
+    alertname: AlertmanagerNotificationsFailing
+    exp_alerts:
+    - exp_labels:
+        integration: telegram
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: Alertmanager cannot deliver telegram notifications
+        runbook: Bot token/chat id secret, egress to api.telegram.org (nftables for br-mon-egr), journal of platform-alertmanager-1; you only see this in Grafana
+- name: PrometheusRuleFailures
+  interval: 1m
+  input_series:
+  - series: prometheus_rule_evaluation_failures_total{job="prometheus", instance="172.30.20.10:9090", rule_group="x.yml;waf"}
+    values: 0 1 2 2
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: PrometheusRuleFailures
+    exp_alerts:
+    - exp_labels:
+        job: prometheus
+        instance: 172.30.20.10:9090
+        rule_group: x.yml;waf
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: Prometheus rule group x.yml;waf failed to evaluate
+        runbook: 'Prometheus UI is not exposed: `docker compose ... logs prometheus` (journal) shows the failing expression; `promtool check rules`'
+- name: LokiNotIngesting
+  interval: 1m
+  input_series:
+  - series: loki_distributor_lines_received_total{job="loki", instance="loki:3100", tenant="fake"}
+    values: 5x60
+  alert_rule_test:
+  - eval_time: 31m
+    alertname: LokiNotIngesting
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: Loki has received no log lines for 15 min
+        runbook: Alloy healthy? JOURNAL_GID right? Journal persistent (/var/log/journal exists)? Log alerts (fail-open, config_rejected) are blind meanwhile
+- name: BackupOffsiteStale
+  interval: 1m
+  input_series:
+  - series: platform_backup_last_success_timestamp_seconds{job="node", instance="host", kind="offsite"}
+    values: '0x200'
+  alert_rule_test:
+  - eval_time: 165m
+    alertname: BackupOffsiteStale
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        kind: offsite
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: last successful off-site backup was 2h 45m 0s ago (RPO 1 h)
+        runbook: '`systemctl status platform-backup.timer platform-backup.service`; `journalctl -t platform-backup -n 100`; /var/lib/platform/backup/status.json last_run.stage/error (locked, repo_missing,
+          wrong_password, S3 credentials)'
+- name: BackupRunFailed
+  interval: 1m
+  input_series:
+  - series: platform_backup_last_run_success{job="node", instance="host", kind="backup"}
+    values: '0x5'
+  - series: platform_backup_last_run_success{job="node", instance="host", kind="check"}
+    values: 1x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: BackupRunFailed
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        kind: backup
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: the last backup run failed
+        runbook: status.json last_run.error; `journalctl -t platform-backup -n 100`; run `/usr/local/lib/platform-backup/backup.sh run` by hand; BackupOffsiteStale pages if the next run fails too
+- name: BackupVerificationFailed
+  interval: 1m
+  input_series:
+  - series: platform_backup_last_run_success{job="node", instance="host", kind="restore_verify"}
+    values: '0x5'
+  - series: platform_backup_last_run_success{job="node", instance="host", kind="backup"}
+    values: 1x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: BackupVerificationFailed
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        kind: restore_verify
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: 'the last backup restore_verify failed: backups may not be restorable'
+        runbook: status.json last_check / last_restore (error code, failing database/check); `journalctl -t platform-backup -n 200`; re-run `backup.sh check` or `restore-verify.sh`; do not prune until resolved
+- name: BackupUnitFailed
+  interval: 1m
+  input_series:
+  - series: platform_backup_unit_failed_timestamp_seconds{job="node", instance="host", unit="platform-backup.service"}
+    values: 60x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: BackupUnitFailed
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        unit: platform-backup.service
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: systemd unit platform-backup.service failed 4m 0s ago
+        runbook: '`systemctl status platform-backup.service`; `journalctl -u platform-backup.service -n 100`'
+- name: BackupMetricsMissing
+  interval: 1m
+  input_series:
+  - series: up{job="node", instance="host"}
+    values: 1x40
+  alert_rule_test:
+  - eval_time: 31m
+    alertname: BackupMetricsMissing
+    exp_alerts:
+    - exp_labels:
+        kind: offsite
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: no platform-backup metrics (backup.prom) in node-exporter
+        runbook: '`ls -l /var/lib/node_exporter/textfile/`; was infra/backup/install.sh run? node-exporter mounts the dir read-only at /textfile; first backup run done?'

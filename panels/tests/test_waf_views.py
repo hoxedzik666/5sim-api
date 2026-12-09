@@ -322,6 +322,10 @@ def test_grants(engine, clean):
     assert not _as(engine, "waf_publisher", "SELECT count(*) FROM waf.users")
     assert _as(engine, "waf_publisher", "UPDATE waf.publish_requests SET status = 'failed' WHERE false")
     assert not _as(engine, "waf_publisher", "UPDATE waf.publish_requests SET config_version_id = 1 WHERE false")
+    # Live test D2: the publisher's audit insert uses RETURNING id (SQLAlchemy), which needs SELECT on id.
+    assert _as(engine, "waf_publisher", "INSERT INTO waf.audit_events (actor_label, action) VALUES ('publisher', 'x') "
+                                        "RETURNING id")
+    assert not _as(engine, "waf_publisher", "SELECT actor_label FROM waf.audit_events")
     assert not _as(engine, "infra_admin", "SELECT count(*) FROM waf.config_versions")
 
 

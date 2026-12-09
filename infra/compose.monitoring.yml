@@ -1,0 +1,521 @@
+# PROPOSED — not deployed; owner decision D9 (.docs/architecture/INFRA_V2_CONTRACTS.md section 0).
+#
+# Monitoring overlay for infrastructure v2: Prometheus + Alertmanager + Loki + Grafana, plus exporters
+# and the journal shipper. Always used together with the base file, from the repository root:
+#
+#   docker compose --env-file infra/platform.env -f infra/compose.yml -f infra/compose.monitoring.yml up -d
+#
+# Design (infra/monitoring/README.md has the details and the integration steps):
+#  - NO Docker socket (D1): container metrics come from infra-status GET /metrics (metrics-only bearer
+#    token), host metrics from node-exporter (read-only /proc, /sys, / mounts), logs from the HOST
+#    journal (containers use the journald log driver) read by Grafana Alloy.
+#  - Nothing is published. Grafana is reached only as grafana.internal through mgmt-gateway (mTLS,
+#    integration/mgmt-grafana.conf); every other component sits on internal networks.
+#  - Exporters that join an application/data network (data-hub, waf-control, app-hub-public, mgmt,
+#    admin-hub) to reach what they scrape LISTEN only on their fixed address in a monitoring network,
+#    so the other members of those networks cannot query them (e.g. the public gateway cannot drive
+#    blackbox-edge, the hub web/worker cannot read DB statistics).
+#  - Alertmanager is the only component with egress (mon-egress), for the Telegram Bot API.
+#  - Secrets are Compose file secrets (infra/secrets/<name>, created by the owner, never by an agent),
+#    mounted at /run/secrets/<name>; never inline, never in the container Env.
+#
+# Relative paths resolve from infra/ (the first -f file's directory).
+
+x-mon-logging: &mon-logging
+  # Same target as the base file after integration step 1 (journald, tag = container name), so the
+  # monitoring stack's own logs reach Loki through the journal too.
+  driver: journald
+  options:
+    tag: "{{.Name}}"
+
+x-mon-hardening: &mon-hardening
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs:
+    - /tmp:size=32m,mode=1777
+  logging: *mon-logging
+  labels:
+    platform.plane: monitoring
+
+x-exporter-limits: &exporter-limits
+  resources:
+    limits:
+      cpus: "0.25"
+      memory: 64m
+      pids: 64
+
+services:
+  # ================================================================ core
+  prometheus:
+    <<: *mon-hardening
+    image: prom/prometheus:v3.8.0@sha256:d936808bdea528155c0154a922cd42fd75716b8bb7ba302641350f9f3eaeba09
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=8GB
+      # Only on the monitoring network (Grafana); exporters and infra-status on mon-scrape cannot
+      # reach the Prometheus API.
+      - --web.listen-address=172.30.20.10:9090
+      # Lifecycle (reload/quit) and admin APIs stay at their default: off.
+    secrets: [infra_status_metrics_token]
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    networks:
+      monitoring:
+        ipv4_address: 172.30.20.10
+      mon-scrape: {}
+      mon-probe-edge: {}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://172.30.20.10:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+          pids: 256
+
+  alertmanager:
+    <<: *mon-hardening
+    image: prom/alertmanager:v0.30.0@sha256:abb750ac7b63116761c16dd481ae92496fbe04721686c0920f0fa4d0728cd4a6
+    user: "65534:65534"
+    # start.sh renders /tmp/alertmanager.yml from the template with the chat id from its secret file
+    # (Alertmanager has bot_token_file but no chat_id_file), then execs alertmanager. Cluster gossip
+    # is off (single instance).
+    entrypoint: ["sh", "/etc/alertmanager/start.sh"]
+    command: []
+    secrets: [alertmanager_telegram_bot_token, alertmanager_telegram_chat_id]
+    volumes:
+      - ./monitoring/alertmanager:/etc/alertmanager:ro
+      - alertmanager_data:/alertmanager
+    networks:
+      monitoring:
+        ipv4_address: 172.30.20.11
+      mon-egress: {}                      # Telegram Bot API only (restrict with nftables, README)
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://172.30.20.11:9093/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128m
+          pids: 64
+
+  loki-init:
+    # One-shot: a fresh named volume at /loki is root-owned (in the image only /loki/rules* belong to
+    # 10001), so Loki could not create /loki/chunks. Chowns the volume's top directory only (not -R),
+    # as root with CHOWN as the single capability, no network, then exits. busybox from the pinned
+    # Prometheus image (the Loki image is distroless).
+    image: prom/prometheus:v3.8.0@sha256:d936808bdea528155c0154a922cd42fd75716b8bb7ba302641350f9f3eaeba09
+    user: "0:0"
+    entrypoint: ["chown", "10001:10001", "/loki"]
+    command: []
+    restart: "no"
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    logging: *mon-logging
+    labels:
+      platform.plane: monitoring
+    volumes:
+      - loki_data:/loki
+    healthcheck:
+      disable: true                       # one-shot; completion is the signal
+    deploy: *exporter-limits
+
+  loki:
+    <<: *mon-hardening
+    image: grafana/loki:3.6.0@sha256:6a705de65df88aa0d90a44779606b0042722c86637335a73858f65f9fe9f9557
+    user: "10001:10001"
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./monitoring/loki/loki.yml:/etc/loki/loki.yml:ro
+      - ./monitoring/loki/rules:/etc/loki/rules:ro
+      - loki_data:/loki
+    networks:
+      monitoring:
+        ipv4_address: 172.30.20.12
+    # The image is distroless (no shell, wget or health subcommand): no in-container probe exists.
+    # Liveness is watched from outside instead: Prometheus scrapes loki:3100/metrics (alert
+    # MonitoringTargetDown) and LokiNotIngesting fires when no journal lines arrive.
+    healthcheck:
+      disable: true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+          pids: 256
+    depends_on:
+      loki-init:
+        condition: service_completed_successfully
+
+  grafana:
+    <<: *mon-hardening
+    image: grafana/grafana:12.3.0@sha256:70d9599b186ce287be0d2c5ba9a78acb2e86c1a68c9c41449454d0fc3eeb84e8
+    user: "472:0"
+    environment:
+      GF_SERVER_DOMAIN: grafana.internal
+      GF_SERVER_ROOT_URL: https://grafana.internal/
+      GF_SERVER_HTTP_PORT: "3000"
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SECURITY_SECRET_KEY__FILE: /run/secrets/grafana_secret_key
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SECURITY_CONTENT_SECURITY_POLICY: "true"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_SNAPSHOTS_EXTERNAL_ENABLED: "false"
+      # No egress: nothing may phone home or download plugins at start.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+      GF_LOG_MODE: console
+      # Grafana Live needs a WebSocket upgrade through mgmt-gateway, whose proxy headers are http-level
+      # only (a location-level Upgrade header would drop them all); dashboards refresh by polling.
+      GF_LIVE_MAX_CONNECTIONS: "0"
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning
+    secrets: [grafana_admin_password, grafana_secret_key]
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks:
+      monitoring: {}
+      mgmt: {}                            # mgmt-gateway -> grafana:3000 (grafana.internal, mTLS)
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512m
+          pids: 256
+
+  alloy:
+    # Journal shipper: reads the HOST journal (read-only) and pushes to Loki after redaction stages.
+    # Non-root; needs the host's systemd-journal group id (JOURNAL_GID, `getent group systemd-journal`)
+    # to read /var/log/journal. Positions live on the tmpfs: after a restart it re-reads at most
+    # max_age (12h) and Loki drops the exact duplicates.
+    <<: *mon-hardening
+    image: grafana/alloy:v1.12.0@sha256:85e4a706181741dd735d9a69bea81f9e03e16d5349bff46dd9640379f143c007
+    user: "473:473"
+    group_add: ["${JOURNAL_GID:?set JOURNAL_GID to the host systemd-journal gid}"]
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --disable-reporting
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /var/lib/alloy/data:size=64m,mode=1777
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+    networks: [monitoring]
+    healthcheck:
+      # No wget/curl in the image; bash /dev/tcp asks Alloy's own readiness endpoint over loopback.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/12345 && printf 'GET /-/ready HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+    depends_on:
+      loki:
+        condition: service_started
+
+  # ================================================================ exporters
+  node-exporter:
+    <<: *mon-hardening
+    image: prom/node-exporter:v1.10.2@sha256:3ac34ce007accad95afed72149e0d2b927b7e42fd1c866149b945b84737c62c3
+    user: "65534:65534"
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+      - --web.listen-address=:9100
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+|var/lib/containerd/.+)($$|/)
+      - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tracefs|tmpfs)$$
+      - --no-collector.wifi
+      # platform-backup metrics (backup.prom, backup_unit_failures.prom; D10,
+      # .docs/operations/backup-and-restore.md section 7), written by root-run backup jobs.
+      - --collector.textfile.directory=/textfile
+    # Bridge network, not host network: nothing listens on a host interface. Trade-off: network
+    # counters are the container's own (host NIC traffic is not visible); disk, memory, CPU, load,
+    # filesystems and OOM kills are the host's.
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro,rslave
+      - /var/lib/node_exporter/textfile:/textfile:ro   # created by infra/backup/install.sh (0755, files 0644)
+    networks: [monitoring]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy: *exporter-limits
+
+  pg-exporter-hub:
+    <<: *mon-hardening
+    image: prometheuscommunity/postgres-exporter:v0.18.1@sha256:fb96c4413985d4b23ab02b19022b3d70a86c8e0a62f41ab15ebb6f4673781a5d
+    user: "65534:65534"
+    environment:
+      # Role hub_monitor: pg_monitor + column-level SELECT on jobs/schedules, read-only default
+      # transaction, statement_timeout (integration/hub-monitor-role.sql).
+      DATA_SOURCE_URI: "db:5432/${POSTGRES_DB:?}?sslmode=disable"
+      DATA_SOURCE_USER: hub_monitor
+      DATA_SOURCE_PASS_FILE: /run/secrets/hub_db_monitor_password
+      PG_EXPORTER_EXTEND_QUERY_PATH: /etc/postgres_exporter/queries.yml   # deprecated flag, still in v0.18.1
+    command: ["--web.listen-address=172.30.21.11:9187", "--no-collector.stat_bgwriter"]
+    secrets: [hub_db_monitor_password]
+    volumes:
+      - ./monitoring/postgres-exporter/hub-queries.yml:/etc/postgres_exporter/queries.yml:ro
+    networks:
+      data-hub: {}
+      mon-scrape:
+        ipv4_address: 172.30.21.11
+    healthcheck: &pg-exporter-health
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://172.30.21.11:9187/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy: *exporter-limits
+    # No depends_on db: the exporter must keep running (pg_up 0) when the database is down.
+
+  pg-exporter-waf:
+    <<: *mon-hardening
+    image: prometheuscommunity/postgres-exporter:v0.18.1@sha256:fb96c4413985d4b23ab02b19022b3d70a86c8e0a62f41ab15ebb6f4673781a5d
+    user: "65534:65534"
+    environment:
+      # Role waf_monitor: pg_monitor + column-level SELECT on waf.events (no client_ip, path, host,
+      # matches) and waf.published_snapshots (integration/waf-monitor-role.sql).
+      DATA_SOURCE_URI: "waf-db:5432/waf?sslmode=disable"
+      DATA_SOURCE_USER: waf_monitor
+      DATA_SOURCE_PASS_FILE: /run/secrets/waf_db_monitor_password
+      PG_EXPORTER_EXTEND_QUERY_PATH: /etc/postgres_exporter/queries.yml
+    command: ["--web.listen-address=172.30.21.12:9187", "--no-collector.stat_bgwriter"]
+    secrets: [waf_db_monitor_password]
+    volumes:
+      - ./monitoring/postgres-exporter/waf-queries.yml:/etc/postgres_exporter/queries.yml:ro
+    networks:
+      waf-control: {}
+      mon-scrape:
+        ipv4_address: 172.30.21.12
+    healthcheck:
+      <<: *pg-exporter-health
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://172.30.21.12:9187/"]
+    deploy: *exporter-limits
+
+  redis-exporter-hub:
+    <<: *mon-hardening
+    image: oliver006/redis_exporter:v1.80.0-alpine@sha256:1484ab443e344ac4fd23bb2df8edd297b704abb9e0a354ab5103017764b4a311
+    user: "59000:59000"
+    # ACL user `metrics` on the hub redis (integration step: hub redis config). The password file is
+    # JSON keyed by the URI WITH the user: {"redis://metrics@redis:6379": "<password>"} (verified on
+    # v1.80.0). Never run the exporter with --debug: it prints the password map.
+    command:
+      - --redis.addr=redis://redis:6379
+      - --redis.user=metrics
+      - --redis.password-file=/run/secrets/hub_redis_exporter_auth
+      - --web.listen-address=172.30.21.13:9121
+      - --config-command=-
+      - --set-client-name=false
+      # RQ queue lengths (rq:queue:<name>): the app's default queue hub-<POSTGRES_DB> and `telegram`.
+      - --check-single-keys=rq:queue:hub-${POSTGRES_DB:?},rq:queue:telegram
+    secrets: [hub_redis_exporter_auth]
+    networks:
+      data-hub: {}
+      mon-scrape:
+        ipv4_address: 172.30.21.13
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://172.30.21.13:9121/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy: *exporter-limits
+
+  redis-exporter-waf:
+    <<: *mon-hardening
+    image: oliver006/redis_exporter:v1.80.0-alpine@sha256:1484ab443e344ac4fd23bb2df8edd297b704abb9e0a354ab5103017764b4a311
+    user: "59000:59000"
+    # ACL user `metrics` (infra/waf-redis/start.sh): INFO/PING/SELECT/SLOWLOG LEN/LATENCY + XINFO on
+    # the two streams. Key: {"redis://metrics@waf-redis:6379": "<password>"}.
+    command:
+      - --redis.addr=redis://waf-redis:6379
+      - --redis.user=metrics
+      - --redis.password-file=/run/secrets/waf_redis_exporter_auth
+      - --web.listen-address=172.30.21.14:9121
+      - --config-command=-
+      - --set-client-name=false
+      - --check-single-streams=waf:events,waf:payloads
+      - --streams-exclude-consumer-metrics
+    secrets: [waf_redis_exporter_auth]
+    networks:
+      waf-control: {}
+      mon-scrape:
+        ipv4_address: 172.30.21.14
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://172.30.21.14:9121/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy: *exporter-limits
+
+  blackbox-edge:
+    # Probes the public path (waf-gateway, shop) from app-hub-public. Listens only on mon-probe-edge,
+    # which it shares with Prometheus alone: the gateway cannot use it to probe anything.
+    <<: *mon-hardening
+    image: prom/blackbox-exporter:v0.28.0@sha256:e753ff9f3fc458d02cca5eddab5a77e1c175eee484a8925ac7d524f04366c2fc
+    user: "65534:65534"
+    command: ["--config.file=/etc/blackbox/blackbox.yml", "--web.listen-address=172.30.22.10:9115"]
+    volumes:
+      - ./monitoring/blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    networks:
+      app-hub-public: {}
+      mon-probe-edge:
+        ipv4_address: 172.30.22.10
+    healthcheck: &blackbox-health
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://172.30.22.10:9115/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy: *exporter-limits
+
+  blackbox-mgmt:
+    # Probes the management plane: web (admin-hub), waf-panel, infra-admin, grafana (mgmt) and
+    # mgmt-gateway's TLS port. Listens only on its mon-scrape address.
+    <<: *mon-hardening
+    image: prom/blackbox-exporter:v0.28.0@sha256:e753ff9f3fc458d02cca5eddab5a77e1c175eee484a8925ac7d524f04366c2fc
+    user: "65534:65534"
+    command: ["--config.file=/etc/blackbox/blackbox.yml", "--web.listen-address=172.30.21.15:9115"]
+    volumes:
+      - ./monitoring/blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    networks:
+      mgmt: {}
+      admin-hub: {}
+      mon-scrape:
+        ipv4_address: 172.30.21.15
+    healthcheck:
+      <<: *blackbox-health
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://172.30.21.15:9115/-/healthy"]
+    deploy: *exporter-limits
+
+  # ================================================================ additions to base services
+  # (Compose merges these into the services of infra/compose.yml: lists are unioned, maps merged.)
+  infra-status:
+    # GET /metrics for Prometheus with a metrics-only token (cannot call /v1/* or restart).
+    environment:
+      INFRA_STATUS_METRICS_TOKEN_FILE: /run/secrets/infra_status_metrics_token
+    secrets: [infra_status_metrics_token]
+    networks: [mon-scrape]
+
+  waf-redis:
+    # start.sh creates the read-only `metrics` ACL user when this secret is present.
+    secrets: [waf_redis_metrics_password]
+
+  redis:
+    # Hub redis: the `metrics` ACL user needs the command change in integration/compose-base.patch.md.
+    secrets: [hub_redis_metrics_password]
+
+  db:
+    # Read server-side by integration/hub-monitor-role.sql (pg_read_file), never through psql or argv.
+    secrets: [hub_db_monitor_password]
+
+  waf-db:
+    secrets: [waf_db_monitor_password]
+
+secrets:
+  infra_status_metrics_token:            # infra-status (10001), prometheus (65534)
+    file: ./secrets/infra_status_metrics_token
+  grafana_admin_password:                # grafana (472)
+    file: ./secrets/grafana_admin_password
+  grafana_secret_key:
+    file: ./secrets/grafana_secret_key
+  alertmanager_telegram_bot_token:       # alertmanager (65534)
+    file: ./secrets/alertmanager_telegram_bot_token
+  alertmanager_telegram_chat_id:         # numeric chat id (not very secret, but kept out of git)
+    file: ./secrets/alertmanager_telegram_chat_id
+  hub_db_monitor_password:               # db (70) for role setup, pg-exporter-hub (65534)
+    file: ./secrets/hub_db_monitor_password
+  waf_db_monitor_password:               # waf-db (70), pg-exporter-waf (65534)
+    file: ./secrets/waf_db_monitor_password
+  waf_redis_metrics_password:            # waf-redis (999)
+    file: ./secrets/waf_redis_metrics_password
+  waf_redis_exporter_auth:               # redis-exporter-waf (59000): JSON, see the service comment
+    file: ./secrets/waf_redis_exporter_auth
+  hub_redis_metrics_password:            # redis (999)
+    file: ./secrets/hub_redis_metrics_password
+  hub_redis_exporter_auth:               # redis-exporter-hub (59000): JSON
+    file: ./secrets/hub_redis_exporter_auth
+
+networks:
+  monitoring:
+    internal: true                       # prometheus, alertmanager, loki, grafana, alloy, node-exporter
+    driver_opts:
+      com.docker.network.bridge.name: br-mon
+    ipam:
+      config:
+        - subnet: 172.30.20.0/24
+  mon-scrape:
+    internal: true                       # prometheus -> exporters with a foot in app/data networks, infra-status
+    driver_opts:
+      com.docker.network.bridge.name: br-mon-scrape
+    ipam:
+      config:
+        - subnet: 172.30.21.0/24
+  mon-probe-edge:
+    internal: true                       # prometheus <-> blackbox-edge only
+    driver_opts:
+      com.docker.network.bridge.name: br-mon-edge
+    ipam:
+      config:
+        - subnet: 172.30.22.0/24
+  mon-egress:
+    internal: false                      # alertmanager -> api.telegram.org:443 only (host nftables)
+    driver_opts:
+      com.docker.network.bridge.name: br-mon-egr
+    ipam:
+      config:
+        - subnet: 172.30.23.0/24
+
+volumes:
+  prometheus_data:                       # 30 d / 8 GB TSDB; rebuildable (not backed up)
+  alertmanager_data:                     # silences and notification log
+  loki_data:                             # 30 d logs (7 d for streams with client IPs); not backed up
+  grafana_data:                          # Grafana DB (users, prefs); dashboards are provisioned from git

@@ -22,8 +22,15 @@
 --       experimental (or stage-less) matches keep the fingerprint, rule metadata and count only (L1)
 --     * entry = JSON { id, rule, category, target, app, stage, first, last, count[, excerpt_b64, display, ips] }
 --       under "p:" .. id with ttl ctx.ttl or DEFAULT_TTL (30 days)
+--     * the stored entry also carries `h2` (check hash, collision detection); it is internal and never
+--       leaves the gateway: use export(entry) before pushing an entry anywhere
 --     * store errors (nil/false + err, or a raised error) -> nil, "payload_cache: ..." (fail open)
 --     * a store that is not a table or a non-number `now` is a programmer error -> error()
+--   export(entry)   -> table | nil       copy with only EXPORT_FIELDS (contract INFRA_V2_CONTRACTS
+--                                        section 4: id, rule, category, target, app, stage, first, last,
+--                                        count[, excerpt_b64, display, ips]); drops h2 and anything else;
+--                                        nil for a non-table or an entry without id/count/first
+--                                        (decode the stored JSON first; ips keeps json.array_mt)
 local json = require "waf.json"
 
 local M = {}
@@ -40,6 +47,8 @@ M.MAX_IPS = 10
 M.MAX_IP_LEN = 64
 M.DEFAULT_TTL = 30 * 86400
 M.KEY_PREFIX = "p:"
+M.EXPORT_FIELDS = { "id", "rule", "category", "target", "app", "stage", "first", "last", "count",
+                    "excerpt_b64", "display", "ips" }
 M.SENSITIVE_TARGETS = { ["header:authorization"] = true, ["header:cookie"] = true, ["header:set-cookie"] = true,
                         ["header:api-key"] = true, ["header:x-auth-token"] = true,
                         ["header:proxy-authorization"] = true, ["header:x-api-key"] = true }
@@ -357,6 +366,30 @@ function M.record(store, match, value, ctx, now)
   local ok, serr = call(store, "set", key, encoded, ttl)
   if not ok then return nil, serr or "payload_cache: store set failed" end
   return id
+end
+
+-- export ----------------------------------------------------------------------------------------
+function M.export(e)
+  if type(e) ~= "table" or type(e.id) ~= "string" or type(e.count) ~= "number" or type(e.first) ~= "number" then
+    return nil
+  end
+  local out = {}
+  for i = 1, #M.EXPORT_FIELDS do
+    local k = M.EXPORT_FIELDS[i]
+    local v = e[k]
+    if k == "ips" then
+      if type(v) == "table" then
+        local ips = setmetatable({}, json.array_mt)
+        for j = 1, math.min(#v, M.MAX_IPS) do
+          if type(v[j]) == "string" then ips[#ips + 1] = v[j] end
+        end
+        out.ips = ips
+      end
+    elseif type(v) == "string" or type(v) == "number" then
+      out[k] = v
+    end
+  end
+  return out
 end
 
 return M

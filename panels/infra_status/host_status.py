@@ -99,6 +99,46 @@ def _wireguard(doc: dict[str, Any]) -> dict[str, Any] | None:
     return {"generated_at": _int(doc.get("generated_at")), "peers": peers}
 
 
+_SNAPSHOT_CHARS = frozenset("0123456789abcdef")
+
+
+def _num(value: Any) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value < 0:
+        return None
+    if isinstance(value, float) and value == float("inf"):
+        return None
+    return value
+
+
+def _bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _snapshot(value: Any) -> str | None:
+    if isinstance(value, str) and 8 <= len(value) <= 64 and set(value) <= _SNAPSHOT_CHARS:
+        return value
+    return None
+
+
+def _offsite(value: Any) -> dict[str, Any] | None:
+    """Off-site (restic) backup state, D10: times, ok flags, snapshot id and a short error code only."""
+    if not isinstance(value, dict):
+        return None
+    error = _str(value.get("last_run_error"))
+    return {
+        "last_backup_ok": _int(value.get("last_backup_ok")),
+        "last_offsite_ok": _int(value.get("last_offsite_ok")),
+        "last_offsite_snapshot": _snapshot(value.get("last_offsite_snapshot")),
+        "last_check_ok": _int(value.get("last_check_ok")),
+        "last_restore_ok": _bool(value.get("last_restore_ok")),
+        "last_restore_test": _int(value.get("last_restore_test")),
+        "last_restore_duration_s": _num(value.get("last_restore_duration_s")),
+        "last_run_ok": _bool(value.get("last_run_ok")),
+        "last_run_finished_at": _int(value.get("last_run_finished_at")),
+        "last_run_error": error[:120] if error else None,
+    }
+
+
 def _backups(doc: dict[str, Any]) -> dict[str, Any] | None:
     backups = _entries(
         doc.get("backups"),
@@ -115,6 +155,7 @@ def _backups(doc: dict[str, Any]) -> dict[str, Any] | None:
         "generated_at": _int(doc.get("generated_at")),
         "backups": backups,
         "last_restore_test": _int(doc.get("last_restore_test")),
+        "offsite": _offsite(doc.get("offsite")),
     }
 
 

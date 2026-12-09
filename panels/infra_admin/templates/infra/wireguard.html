@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "infra/_infra.html" import status_banner, no_data, stale_note, level_badge %}
+{% block title %}{{ t("infra.nav.wireguard") }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ t("infra.wg.title") }}</h1><div class="muted">{{ t("infra.wg.intro") }}</div></div></div>
+{{ status_banner(status_error) }}
+{% if not status_error %}
+<section class="panel">
+  {% if peers is none %}{{ no_data() }}{% else %}
+  {{ stale_note(stale) }}
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("infra.wg.peer") }}</th><th>{{ t("infra.wg.key") }}</th><th>{{ t("infra.wg.handshake") }}</th><th class="num">{{ t("infra.wg.rx") }}</th><th class="num">{{ t("infra.wg.tx") }}</th></tr></thead>
+    <tbody>
+    {% for p in peers %}
+    <tr>
+      <td>{{ (p.name or t("infra.wg.unnamed")) | inert }}</td>
+      <td><code>{{ p.key_hint | inert }}</code></td>
+      <td>{{ level_badge(p.level, t("infra.wg.never") if p.handshake_age is none else t("infra.ago", age=fmt_duration(p.handshake_age))) }}</td>
+      <td class="num">{{ fmt_bytes(p.rx) }}</td><td class="num">{{ fmt_bytes(p.tx) }}</td>
+    </tr>
+    {% else %}<tr><td colspan="5" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% endif %}
+<section class="panel"><h3>{{ t("infra.wg.runbook_title") }}</h3><p class="muted">{{ t("infra.wg.runbook") }}</p></section>
+{% endblock %}

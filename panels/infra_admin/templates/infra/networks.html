@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "infra/_infra.html" import status_banner %}
+{% block title %}{{ t("infra.nav.networks") }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>{{ t("infra.networks.title") }}</h1><div class="muted">{{ t("infra.networks.intro") }}</div></div>
+  {% if not status_error %}{% if drift_count %}<span class="badge badge-danger">{{ t("infra.networks.drift_count", n=drift_count) }}</span>{% else %}<span class="badge badge-success">{{ t("infra.networks.no_drift") }}</span>{% endif %}{% endif %}
+</div>
+{{ status_banner(status_error) }}
+{% if not status_error %}
+<section class="panel">
+  <div class="table-wrap"><table class="data networks">
+    <thead><tr><th>{{ t("infra.networks.network") }}</th><th>{{ t("infra.networks.internal") }}</th><th>{{ t("infra.networks.subnet") }}</th><th>{{ t("infra.networks.members") }}</th><th>{{ t("infra.networks.drift") }}</th></tr></thead>
+    <tbody>
+    {% for v in views %}
+    <tr class="{{ 'is-drift' if v.drift else '' }}">
+      <td><code>{{ v.name | inert }}</code></td>
+      <td>{% if v.present %}{{ t("infra.yes") if v.internal else (t("infra.no") if v.internal is not none else "—") }}{% else %}—{% endif %}{% if v.expected and v.internal_mismatch and v.present %} <span class="badge badge-danger">{{ t("infra.networks.expected", value=(t("infra.yes") if v.expected.internal else t("infra.no"))) }}</span>{% endif %}</td>
+      <td><code>{{ (v.subnet or "—") | inert }}</code>{% if v.subnet_mismatch %} <span class="badge badge-danger">{{ t("infra.networks.expected", value=v.expected.subnet) }}</span>{% endif %}</td>
+      <td>{% for m in v.members %}<span class="chip{{ ' chip-danger' if m in v.unexpected else '' }}">{{ m | inert }}</span>{% else %}<span class="muted">—</span>{% endfor %}</td>
+      <td>
+        {% if not v.present %}<span class="badge badge-danger">{{ t("infra.networks.missing_network") }}</span>{% endif %}
+        {% if v.expected is none %}<span class="badge badge-danger">{{ t("infra.networks.unexpected_network") }}</span>{% endif %}
+        {% if v.missing %}<div class="drift-line">{{ t("infra.networks.missing_members") }} {% for m in v.missing %}<span class="chip chip-danger">{{ m }}</span>{% endfor %}</div>{% endif %}
+        {% if v.unexpected %}<div class="drift-line">{{ t("infra.networks.unexpected_members") }} {% for m in v.unexpected %}<span class="chip chip-danger">{{ m | inert }}</span>{% endfor %}</div>{% endif %}
+        {% if v.internal_mismatch and v.present %}<div class="drift-line">{{ t("infra.networks.internal_mismatch") }}</div>{% endif %}
+        {% if v.one_shot_absent %}<div class="subtle">{{ t("infra.networks.one_shot") }} {{ v.one_shot_absent | join(", ") }}</div>{% endif %}
+        {% if not v.drift %}<span class="badge badge-success">{{ t("infra.networks.ok") }}</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="subtle">{{ t("infra.networks.legend") }}</p>
+</section>
+{% endif %}
+{% endblock %}

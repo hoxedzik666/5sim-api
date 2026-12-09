@@ -10,6 +10,8 @@ wireguard/*.conf
 host/nftables.conf
 host/platform-status.env
 host/wg-peers.map
+# Owner app registry for waf-gateway (real hosts; created from waf/apps/apps.example.json)
+gateway/apps.json
 # PKI output must live outside the repository (pki.sh refuses git work trees); belt and braces:
 pki/out/
 pki/**/*.key

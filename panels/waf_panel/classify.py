@@ -105,7 +105,11 @@ def _apps(out: list[Change], before: dict[str, Any], after: dict[str, Any]) -> N
             elif key == "hosts":
                 _list_diff(out, kp, va, vb, WEAKENING, TIGHTENING, "app.hosts")
             elif key == "public_paths":
-                _list_diff(out, kp, va, vb, WEAKENING, TIGHTENING, "app.public_paths")
+                if va and not vb:
+                    # An empty list lifts the allow-list completely (waf.apps.path_public): weakening.
+                    out.append(Change(kp, WEAKENING, va, vb, "app.public_paths.cleared"))
+                else:
+                    _list_diff(out, kp, va, vb, WEAKENING, TIGHTENING, "app.public_paths")
             elif key == "deny_paths":
                 _list_diff(out, kp, va, vb, TIGHTENING, WEAKENING, "app.deny_paths")
             elif key == "never_deceive":

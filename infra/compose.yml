@@ -1,8 +1,8 @@
 # PROPOSED — not deployed; see .docs/architecture/INFRA_V2.md and INFRA_V2_CONTRACTS.md (binding).
 #
 # Target topology of infrastructure v2 (INFRA_V2 sections 2.1, 2.2, 5, 8; owner decisions D1-D8 in
-# INFRA_V2_CONTRACTS section 0) as one Compose file. Statically audited only
-# (`python3 ai-engineering/bin/aie compose audit infra/compose.yml`); it has never been started.
+# INFRA_V2_CONTRACTS section 0) as one Compose file. Audited with `aie compose audit` and run locally
+# with the test stand-ins of infra/test/ (`infra/test/run.sh`); never deployed.
 # Relative paths resolve from this directory (infra/).
 #
 # Removed by owner decision: cf-exporter + egress-cf (D6, manual CSV export, no Cloudflare API token
@@ -185,10 +185,14 @@ services:
     # User `nobody` from the image. Config overrides, all read-only:
     #  - realip.conf: trust CF-Connecting-IP only from cloudflared's fixed address (replaces the v1
     #    10/8 + 172.16/12 recursive-XFF file, threat model C3)
-    #  - waf.conf:    replaces the image's v1 server block; includes limits.conf and apps.d/*.conf
+    #  - waf.conf:    includes limits.conf, upstreams.conf and the image's public.conf (generic
+    #                 server; apps.d/ removed)
+    #  - apps.json:   the owner's app registry (created from waf/apps/apps.example.json with the real
+    #                 hosts; gitignored). Without it the image default (apps.example.json) applies.
     volumes:
       - ./gateway/realip.conf:/etc/openresty/waf/conf/realip.conf:ro
       - ./gateway/waf.conf:/etc/openresty/waf/conf/waf.conf:ro
+      - ./gateway/apps.json:/etc/openresty/waf/apps/apps.json:ro
       - ./gateway:/etc/openresty/infra:ro
     networks:
       edge:
@@ -236,7 +240,9 @@ services:
       HUB_ROLE: shop
       # Exactly one proxy hop in front (waf-gateway), which overwrites X-Forwarded-*.
       TRUSTED_PROXIES: "1"
-    networks: [app-hub-public, data-hub]  # no egress (shop routes make no outbound calls)
+    # data-hub-shop, not data-hub: only db and redis are on it, so a compromised shop cannot reach the
+    # hub admin UI (web:5000) and bypass mgmt-gateway's mTLS. No egress (shop routes make no outbound calls).
+    networks: [app-hub-public, data-hub-shop]
     # Same check as the image HEALTHCHECK (GET /healthz on 127.0.0.1:5000), restated for clarity.
     healthcheck: &hub-http-health
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"]
@@ -309,7 +315,7 @@ services:
       - /var/run/postgresql:size=1m,mode=1777
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    networks: [data-hub]
+    networks: [data-hub, data-hub-shop]
     healthcheck: *pg-health
     deploy:
       resources:
@@ -331,7 +337,7 @@ services:
     command: ["sh", "-c", "umask 077; printf 'requirepass %s\\n' \"$$(cat /run/secrets/hub_redis_password)\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes"]
     volumes:
       - redis_data:/data
-    networks: [data-hub]
+    networks: [data-hub, data-hub-shop]
     healthcheck: *redis-health
     deploy:
       resources:
@@ -545,8 +551,8 @@ services:
     # the host status files - never Env, command lines, mounts, other label values, logs or files.
     # Restarts (D2): only the code allow-list (waf-gateway, shop, web, worker, worker-telegram,
     # scheduler, waf-panel, event-sink, waf-publisher), only for this Compose project, and only when
-    # INFRA_ALLOW_RESTARTS=1. THIS allow-list is the narrow control: socket-proxy's ALLOW_RESTARTS
-    # permits stop/restart/kill of ANY container on the host (see socket-proxy below).
+    # INFRA_ALLOW_RESTARTS=1. THIS allow-list is the narrow control: socket-proxy's restart rule
+    # permits POST /containers/<id>/restart for ANY container id on the host (see socket-proxy below).
     <<: *panel
     command: ["gunicorn", "--config", "/app/panels/gunicorn.conf.py", "panels.infra_status.wsgi:app"]
     environment:
@@ -577,57 +583,36 @@ services:
     # D1: the owner granted an exception to docker-infrastructure.md 2.4 for THIS service only. The
     # ONLY container that sees the Docker socket, reachable only by infra-status (internal network
     # `socket`). `aie compose audit` reports the mount as critical by design. `:ro` on a socket does
-    # NOT make the API read-only; the HAProxy ACLs below are the control, and CONTAINERS=1 still
-    # allows every GET under /containers (Env, logs, archive, export) - which is why infra-admin
-    # never talks to it and infra-status filters every response.
+    # NOT make the API read-only; the HAProxy allow-list is the control.
+    # Runtime fix (v2test run, 2026-12-08), verified on the pinned 0.3.0:
+    #  - the image entrypoint writes /usr/local/etc/haproxy/haproxy.cfg and exits 1 on the read-only
+    #    root filesystem (restart loop) -> haproxy is started directly with our config;
+    #  - the image template puts `deny unless METH_GET || POST` BEFORE the ALLOW_RESTARTS rule, so
+    #    restarts were always denied with POST=0, and CONTAINERS=1 opened every GET under /containers
+    #    (Env, logs, archive, export) -> socket-proxy/haproxy.cfg allows exactly the infra-status calls
+    #    (GET _ping, version, containers/json, containers/<id>/json|stats, networks[/<id>]) and
+    #    POST containers/<id>/restart only when ALLOW_RESTARTS=1. The tecnativa *=0/1 flags are no
+    #    longer read. infra-status keeps the per-service allow-list (any container id would pass here).
     <<: *hardening
     image: tecnativa/docker-socket-proxy:0.3.0   # placeholder pin: confirm the tag and switch to a digest
-    # Runs as root inside (root-owned socket, HAProxy setup); cap_drop ALL and no-new-privileges
-    # still apply and the only network is internal.
+    # Runs as root inside (root-owned socket); cap_drop ALL and no-new-privileges still apply and the
+    # only network is internal.
+    entrypoint: ["haproxy", "-db", "-f", "/usr/local/etc/haproxy/platform.cfg"]
+    command: []
     environment:
-      CONTAINERS: "1"                     # GET /containers/json, /containers/{id}/json, stats
-      IMAGES: "0"                         # infra-status reports the image tag from the container
-      NETWORKS: "1"                       # GET /networks (contract 6 /v1/networks)
-      INFO: "0"
-      PING: "1"
-      VERSION: "1"
-      EVENTS: "0"
-      # Upstream haproxy.cfg (tecnativa/docker-socket-proxy): `http-request deny unless METH_GET ||
-      # { env(POST) -m bool }` keeps every other write call closed with POST=0. The ALLOW_START /
-      # ALLOW_STOP / ALLOW_RESTARTS `allow` rules come BEFORE that deny line, so they work with
-      # POST=0. ALLOW_RESTARTS matches /containers/<any id or name>/(stop|restart|kill): it is NOT
-      # limited to this project or to restart. Verify on the pinned tag before phase 4 (README).
-      POST: "0"
-      ALLOW_RESTARTS: ${INFRA_ALLOW_RESTARTS:-1}   # D2; same switch as infra-status
-      ALLOW_START: "0"
-      ALLOW_STOP: "0"
-      DELETE: "0"                         # newer releases only; ignored where unknown
-      EXEC: "0"
-      BUILD: "0"
-      COMMIT: "0"
-      VOLUMES: "0"
-      # SECRETS (Swarm secrets API) stays at the image default 0; not repeated here.
-      CONFIGS: "0"
-      SERVICES: "0"
-      TASKS: "0"
-      NODES: "0"
-      SWARM: "0"
-      PLUGINS: "0"
-      SYSTEM: "0"
-      AUTH: "0"
-      DISTRIBUTION: "0"
-      SESSION: "0"
+      ALLOW_RESTARTS: ${INFRA_ALLOW_RESTARTS:-1}   # D2; same switch as infra-status; only "1" enables
     tmpfs:
-      - /tmp:size=16m,mode=1777
-      - /run:size=8m,mode=1777          # HAProxy runtime files; read_only support to verify on the tag
+      - /tmp:size=16m,mode=1777          # pid file
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./socket-proxy/haproxy.cfg:/usr/local/etc/haproxy/platform.cfg:ro
     networks: [socket]
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:2375/_ping || exit 1"]
       interval: 30s
       timeout: 3s
       retries: 3
+      start_period: 5s
     deploy:
       resources:
         limits:
@@ -749,6 +734,13 @@ networks:
     ipam:
       config:
         - subnet: 172.30.11.0/24
+  data-hub-shop:
+    internal: true                       # shop, db, redis only (shop must not reach web, workers, scheduler)
+    driver_opts:
+      com.docker.network.bridge.name: br-hub-shop
+    ipam:
+      config:
+        - subnet: 172.30.14.0/24
   egress-hub:
     internal: false                      # outbound webhooks, Telegram, 5SIM
     driver_opts:

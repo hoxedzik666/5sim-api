@@ -1,0 +1,14 @@
+# PROPOSED — not deployed; see platform-backup.service.
+# Hourly at :17 (+ up to 5 min jitter) -> RPO <= ~1 h 10 min for both databases and the config.
+# Persistent: a run missed while the host was down starts at boot.
+[Unit]
+Description=Hourly platform backup (RPO 1 h)
+
+[Timer]
+OnCalendar=*-*-* *:17:00
+RandomizedDelaySec=5min
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

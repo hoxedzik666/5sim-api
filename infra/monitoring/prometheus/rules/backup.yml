@@ -1,0 +1,61 @@
+# PROPOSED — not deployed (D9 + D10). Off-site backup (restic) alerts from the platform-backup
+# textfile metrics (backup.prom / backup_unit_failures.prom, read by node-exporter's textfile
+# collector). Metric names: .docs/operations/backup-and-restore.md section 7. RPO 1 h (hourly runs),
+# weekly `restic check` and restore verification. After a disaster recovery the stale alerts fire until
+# the first new run: expected.
+groups:
+  - name: backup
+    rules:
+      - alert: BackupOffsiteStale
+        # RPO 1 h: two missed hourly runs.
+        expr: time() - platform_backup_last_success_timestamp_seconds{kind="offsite"} > 2.5 * 3600
+        for: 10m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "last successful off-site backup was {{ $value | humanizeDuration }} ago (RPO 1 h)"
+          runbook: "`systemctl status platform-backup.timer platform-backup.service`; `journalctl -t platform-backup -n 100`; /var/lib/platform/backup/status.json last_run.stage/error (locked, repo_missing, wrong_password, S3 credentials)"
+      - alert: BackupRunFailed
+        expr: platform_backup_last_run_success{kind="backup"} == 0
+        for: 1m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "the last backup run failed"
+          runbook: "status.json last_run.error; `journalctl -t platform-backup -n 100`; run `/usr/local/lib/platform-backup/backup.sh run` by hand; BackupOffsiteStale pages if the next run fails too"
+      - alert: BackupVerificationFailed
+        expr: platform_backup_last_run_success{kind=~"check|restore_verify"} == 0
+        for: 1m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "the last backup {{ $labels.kind }} failed: backups may not be restorable"
+          runbook: "status.json last_check / last_restore (error code, failing database/check); `journalctl -t platform-backup -n 200`; re-run `backup.sh check` or `restore-verify.sh`; do not prune until resolved"
+      - alert: BackupCheckStale
+        expr: time() - platform_backup_last_success_timestamp_seconds{kind="check"} > 8 * 86400
+        for: 1h
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "last successful restic check was {{ $value | humanizeDuration }} ago (weekly expected)"
+          runbook: "`systemctl list-timers 'platform-backup*'`; `systemctl status platform-backup-check.service`; run `backup.sh check`"
+      - alert: BackupRestoreVerifyStale
+        expr: time() - platform_backup_last_success_timestamp_seconds{kind="restore_verify"} > 8 * 86400
+        for: 1h
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "last successful restore verification was {{ $value | humanizeDuration }} ago (weekly expected)"
+          runbook: "`systemctl status platform-backup-verify.service`; run `restore-verify.sh` (backup-and-restore.md section 8)"
+      - alert: BackupUnitFailed
+        # OnFailure hook (platform-backup-alert@) writes the time a backup unit failed.
+        expr: time() - platform_backup_unit_failed_timestamp_seconds < 3 * 3600
+        for: 0m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "systemd unit {{ $labels.unit }} failed {{ $value | humanizeDuration }} ago"
+          runbook: "`systemctl status {{ $labels.unit }}`; `journalctl -u {{ $labels.unit }} -n 100`"
+      - alert: BackupMetricsMissing
+        # Textfile never written or collector broken, while node-exporter itself is up (else
+        # MonitoringTargetDown covers it).
+        expr: absent(platform_backup_last_success_timestamp_seconds{kind="offsite"}) and on () (max(up{job="node"}) == 1)
+        for: 30m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "no platform-backup metrics (backup.prom) in node-exporter"
+          runbook: "`ls -l /var/lib/node_exporter/textfile/`; was infra/backup/install.sh run? node-exporter mounts the dir read-only at /textfile; first backup run done?"

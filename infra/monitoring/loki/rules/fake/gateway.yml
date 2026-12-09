@@ -1,0 +1,54 @@
+# PROPOSED — not deployed (D9). Loki ruler alerts on log lines (journal -> Alloy -> Loki).
+# Lines and their source: waf/lua/waf/ngx_adapter.lua (ngx.log ERR, "waf: <signature> ..."), the
+# gateway access log waf_json (waf/conf/nginx.conf, JSON with status/app/action/rt). Labels added by
+# Alloy: service (Compose service), container, unit, level.
+groups:
+  - name: gateway-logs
+    rules:
+      - alert: WafFailOpen
+        # Lua error in evaluate: the request passed uninspected (INFRA_V2 6.11).
+        expr: 'sum by (service) (count_over_time({service="waf-gateway"} |= "waf: evaluation_error" [5m])) > 0'
+        for: 1m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "waf-gateway failed open {{ $value }} time(s) in 5 min (evaluation_error)"
+          runbook: "Grafana Explore {service=\"waf-gateway\"} |= \"evaluation_error\"; recent ruleset/snapshot change? roll back the config in the WAF panel; openresty-debugging"
+      - alert: WafConfigNotLoaded
+        expr: 'sum by (service) (count_over_time({service="waf-gateway"} |= "waf: config not loaded" [5m])) > 0'
+        for: 0m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "waf-gateway refuses requests: config not loaded"
+          runbook: "Image config broken (init failed): journal of platform-waf-gateway-1 since start; roll back WAF_TAG"
+      - alert: WafConfigRejected
+        expr: 'sum by (service) (count_over_time({service="waf-gateway"} |= "waf: config_rejected" [10m])) > 0'
+        for: 0m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "waf-gateway rejected a config snapshot (keeps the previous one)"
+          runbook: "Reason is in the line (signature, serial, expired, key_id, validation): {service=\"waf-gateway\"} |= \"config_rejected\"; check waf-publisher, WAF_KEY_ID vs waf/keys, min_serial"
+      - alert: WafEventsDropped
+        expr: 'sum by (service) (count_over_time({service="waf-gateway"} |= "waf: events_dropped" [15m])) > 0'
+        for: 0m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "waf-gateway dropped events (queue full or Redis unavailable)"
+          runbook: "waf-redis up and not at maxmemory? (RedisDown/RedisMemoryNearMax); event-sink lag; evidence is lost while this fires"
+      - alert: WafRedisErrors
+        expr: 'sum by (service) (count_over_time({service="waf-gateway"} |= "waf: redis_error" [10m])) > 5'
+        for: 10m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "waf-gateway logs Redis errors ({{ $value }} in 10 min)"
+          runbook: "waf-redis health and ACL (user gateway); config stays on the last good snapshot, events go to the error log"
+      - alert: GatewayUpstream5xxRate
+        # Share of gateway responses with status >= 500 (access-log JSON lines only).
+        expr: |
+          (sum by (service) (count_over_time({service="waf-gateway"} |= "\"status\":" | json status | status >= 500 [5m]))
+            / sum by (service) (count_over_time({service="waf-gateway"} |= "\"status\":" | json status | __error__="" [5m]))) > 0.05
+          and sum by (service) (count_over_time({service="waf-gateway"} |= "\"status\":" [5m])) > 20
+        for: 10m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of public responses are 5xx"
+          runbook: "Grafana 'Gateway / WAF' status split and upstream; shop healthy? db/redis? journal of platform-shop-1"

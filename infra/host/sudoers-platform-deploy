@@ -1,0 +1,8 @@
+# PROPOSED — installed as /etc/sudoers.d/platform-deploy (root:root 0440) by bootstrap-debian13.sh
+# after `visudo -cf`. The `deploy` user (SSH forced command infra/deploy/ssh-gate.sh) may run exactly
+# these root-owned scripts, with these argument shapes, and nothing else. The scripts validate their
+# arguments again. Regular expressions in sudoers need sudo >= 1.9.10 (Debian 13 ships 1.9.16).
+Defaults:deploy !requiretty, env_reset, !lecture, secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+deploy ALL=(root) NOPASSWD: /usr/local/lib/platform-deploy/deploy.sh ^v[0-9.]+(-[0-9A-Za-z.-]+)? --manifest -$, \
+                            /usr/local/lib/platform-deploy/rollback.sh ^(previous|v[0-9.]+(-[0-9A-Za-z.-]+)?)$, \
+                            /usr/local/lib/platform-deploy/status.sh ""

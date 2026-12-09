@@ -1,0 +1,35 @@
+# PROPOSED — not deployed; see infra/backup/on-failure.sh.
+# OnFailure target of the platform-backup units: an ALERT line in the journal (tag platform-backup,
+# priority err) and platform_backup_unit_failed_timestamp_seconds{unit="%i"} in the textfile directory.
+[Unit]
+Description=Platform backup failure hook for %i
+Documentation=file:///opt/5sim-api/.docs/operations/backup-and-restore.md
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/lib/platform-backup/on-failure.sh %i
+SyslogIdentifier=platform-backup
+TimeoutStartSec=30s
+ReadWritePaths=-/var/lib/node_exporter/textfile
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX

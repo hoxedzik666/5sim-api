@@ -15,7 +15,7 @@ timeout = 60  # >= 30: infra-status restart calls take up to ~15 s
 graceful_timeout = 20
 keepalive = 5
 # Read-only root filesystem: worker heartbeat files go to the tmpfs.
-worker_tmp_dir = "/tmp"  # noqa: S108 - tmpfs mount in the container, not a shared directory
+worker_tmp_dir = "/tmp"  # noqa: S108 - tmpfs mount in the container, not a shared directory  # nosec B108
 
 # Only the local host may set X-Forwarded-* for gunicorn itself; the app applies Werkzeug's ProxyFix
 # with TRUSTED_PROXIES hops (panels.common.security), so the mgmt-gateway's headers are honoured
@@ -38,6 +38,6 @@ proc_name = "platform-panel"
 # read-only and nothing uses it, so it is disabled (the path is kept on the tmpfs in case a version
 # ignores the switch).
 control_socket_disable = True
-control_socket = "/tmp/gunicorn.ctl"  # noqa: S108 - tmpfs
+control_socket = "/tmp/gunicorn.ctl"  # noqa: S108 - tmpfs  # nosec B108
 
 preload_app = False

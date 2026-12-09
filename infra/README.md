@@ -34,10 +34,10 @@ changes, secret creation and anything that affects availability are owner steps
 | cloudflared | public | edge (fixed 172.30.0.10) | none | `cloudflared tunnel ready` |
 | waf-gateway | public | edge (172.30.0.20), app-hub-public, waf-gw | none | `/waf-health` |
 | migrate, scheduler | application | data-hub | none | one-shot / disabled |
-| shop | application | app-hub-public, data-hub | none | `/healthz` |
+| shop | application | app-hub-public, data-hub-shop | none | `/healthz` |
 | web | application | admin-hub, data-hub, egress-hub | none | `/healthz` |
 | worker, worker-telegram | application | data-hub, egress-hub | none | disabled (no listener) |
-| db, redis (hub) | data | data-hub | none | pg_isready, ping |
+| db, redis (hub) | data | data-hub, data-hub-shop | none | pg_isready, ping |
 | waf-redis | waf-control | waf-gw, waf-control | none | AUTH as `panel` + PING |
 | waf-db | waf-control | waf-control | none | pg_isready |
 | panels-migrate | waf-control | waf-control | none | one-shot |
@@ -53,7 +53,8 @@ changes, secret creation and anything that affects availability are owner steps
 | edge | 172.30.0.0/24 | no | cloudflared, waf-gateway |
 | app-hub-public | 172.30.10.0/24 | yes | waf-gateway, shop |
 | admin-hub | 172.30.13.0/24 | yes | mgmt-gateway, web |
-| data-hub | 172.30.11.0/24 | yes | migrate, shop, web, worker, worker-telegram, scheduler, db, redis |
+| data-hub | 172.30.11.0/24 | yes | migrate, web, worker, worker-telegram, scheduler, db, redis |
+| data-hub-shop | 172.30.14.0/24 | yes | shop, db, redis (the shop cannot reach web or the workers) |
 | egress-hub | 172.30.12.0/24 | no | web, worker, worker-telegram |
 | waf-gw | 172.30.8.0/24 | yes | waf-gateway, waf-redis |
 | waf-control | 172.30.2.0/24 | yes | waf-redis, waf-db, panels-migrate, event-sink, waf-publisher, waf-panel, infra-admin |
@@ -166,22 +167,25 @@ phase 4, and test a restore into a scratch database. `waf-db` init scripts run o
 The owner granted (INFRA_V2_CONTRACTS D1, 2026-12-07) an exception to
 `docker-infrastructure.md` section 2.4 ("never mount the Docker socket") **for `socket-proxy` only**:
 read-only bind mount of `/var/run/docker.sock`, reachable only from `infra-status` on the internal
-`socket` network, HAProxy filtering with `CONTAINERS=1`, `NETWORKS=1`, `PING`/`VERSION`, `POST=0`,
-and `ALLOW_RESTARTS=${INFRA_ALLOW_RESTARTS:-1}` (D2). No other service, and no agent, gets socket
-access. `aie compose audit infra/compose.yml` keeps reporting the mount as CRITICAL; that finding is
-this exception.
+`socket` network. No other service, and no agent, gets socket access. `aie compose audit
+infra/compose.yml` keeps reporting the mount as CRITICAL; that finding is this exception.
 
-Restart semantics (verify on the pinned image before phase 4:
-`docker run --rm --entrypoint sh tecnativa/docker-socket-proxy:<tag> -c 'cat /usr/local/etc/haproxy/haproxy.cfg*' | grep -n -e ALLOW_ -e POST`):
-in the upstream `haproxy.cfg` the `ALLOW_START` / `ALLOW_STOP` / `ALLOW_RESTARTS` allow rules come
-before `http-request deny unless METH_GET || { env(POST) -m bool }`, so restarts work while every
-other write stays closed with `POST=0`. `ALLOW_RESTARTS` matches
-`/containers/<any id or name>/(stop|restart|kill)` - **any container on the host**, not just this
-project and not just restart. The narrow control is therefore `infra-status`: code allow-list
-(waf-gateway, shop, web, worker, worker-telegram, scheduler, waf-panel, event-sink, waf-publisher),
-the explicit never-list, the Compose project label check, `INFRA_ALLOW_RESTARTS=1`, the bearer
-token, and in infra-admin owner role + fresh TOTP step-up + audit event. Set
-`INFRA_ALLOW_RESTARTS=0` to close both layers at once.
+The filter is our own `socket-proxy/haproxy.cfg`, mounted read-only and started directly with
+`haproxy -db -f /usr/local/etc/haproxy/platform.cfg` (the image entrypoint writes `haproxy.cfg` into
+the read-only root filesystem and exits). The live test (2026-12-09) showed that the
+tecnativa/docker-socket-proxy:0.3.0 template could not be used as configured: it denies every POST
+before the `ALLOW_RESTARTS` rule (so D2 restarts never worked with `POST=0`), and `CONTAINERS=1` opens
+every GET under `/containers` (Env, logs, archive, export). Our allow-list permits exactly what
+`panels/infra_status/docker_api.py` calls: GET `/_ping`, `/version`, `/containers/json`,
+`/containers/<id>/json|stats`, `/networks[/<id>]`, plus POST `/containers/<id>/restart` only with
+`ALLOW_RESTARTS=1` (from `INFRA_ALLOW_RESTARTS`). Paths are URL-decoded before matching and ids must
+start with an alphanumeric character; everything else gets 403.
+
+The restart rule still accepts any container id on the host. The narrow control is therefore
+`infra-status`: code allow-list (waf-gateway, shop, web, worker, worker-telegram, scheduler,
+waf-panel, event-sink, waf-publisher), the explicit never-list, the Compose project label check,
+`INFRA_ALLOW_RESTARTS=1`, the bearer token, and in infra-admin owner role + fresh TOTP step-up +
+audit event. Set `INFRA_ALLOW_RESTARTS=0` to close both layers at once.
 
 ## Validate
 
@@ -224,7 +228,7 @@ for n in $(python3 -c "import yaml;print(' '.join(yaml.safe_load(open('infra/com
 | 3 WAF control | waf-redis (`waf-redis/start.sh`), waf-db (`waf-db/initdb/`), panels-migrate, event-sink, waf-publisher, gateway `WAF_REDIS_*` | schedule `TARGET=waf DB_CONTAINER=platform-waf-db-1 bash scripts/backup.sh` next to the hub backup and copy both off the host |
 | 4 Panels | mgmt-gateway (`mgmt/nginx.conf`, `pki/`), waf-panel, infra-admin, infra-status, socket-proxy, `host/platform-status.*` | test from outside WireGuard and without a client certificate: closed |
 | 5-7 Deception | `gateway/*` | apps stay `monitor` until the owner switches |
-| 8 Next app | new `apps.d/<app>.conf`, `app-<n>-public`, `admin-<n>`, `data-<n>` networks | `docker-service-onboarding` workflow |
+| 8 Next app | an entry in `gateway/apps.json` (mode monitor) and an upstream in `gateway/upstreams.conf`, `app-<n>-public`, `admin-<n>`, `data-<n>` networks | `docker-service-onboarding` workflow |
 
 Rollback for every phase: the previous compose files in the repository root are unchanged; phase 4
 rollback = stop the management services (public site unaffected).

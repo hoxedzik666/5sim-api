@@ -103,6 +103,17 @@ def test_paths():
     assert classify(before, after).weakening
 
 
+def test_clearing_public_paths_is_weakening():
+    # an empty public_paths list lifts the gateway allow-list completely (waf.apps.path_public)
+    before, after = edit(lambda d: app(d).update(public_paths=[]))
+    result = classify(before, after)
+    assert result.weakening
+    assert result.changes[0].reason == "app.public_paths.cleared"
+    # removing one entry of several still narrows the allow-list: tightening
+    before, after = edit(lambda d: app(d)["public_paths"].append("/static/"))
+    assert classify(after, before).changes[0].kind == TIGHTENING
+
+
 def test_unknown_app_field_change_is_weakening():
     before, after = edit(lambda d: app(d).update(upstream="other"))
     assert classify(before, after).weakening

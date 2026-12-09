@@ -1,0 +1,14 @@
+# PROPOSED — not deployed (D9 + D10). Loki ruler alerts on host journal lines.
+groups:
+  - name: host-logs
+    rules:
+      - alert: BackupAlertLogged
+        # infra/backup/lib/common.sh alert(): "platform-backup[<mode>]: ALERT <code>" at priority err;
+        # the log-based twin of BackupRunFailed / BackupVerificationFailed (works even when the
+        # textfile metrics are not written).
+        expr: 'sum by (syslog_identifier) (count_over_time({syslog_identifier="platform-backup"} |= "ALERT" [30m])) > 0'
+        for: 0m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "platform-backup logged {{ $value }} ALERT line(s) in 30 min"
+          runbook: "Grafana Explore {syslog_identifier=\"platform-backup\"} |= \"ALERT\" for the error code; /var/lib/platform/backup/status.json; .docs/operations/backup-and-restore.md section 7"

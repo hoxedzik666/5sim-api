@@ -1,0 +1,61 @@
+# PROPOSED — not deployed (D9). Alertmanager template: start.sh copies it to /tmp/alertmanager.yml and
+# replaces the chat_id marker line with the numeric id from /run/secrets/alertmanager_telegram_chat_id.
+# The bot token is read by Alertmanager itself (bot_token_file). Neither value is ever in this file,
+# the container Env or argv. Only the owner's own bot and chat (alerting skill: no third parties).
+global:
+  resolve_timeout: 5m
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl
+
+route:
+  receiver: telegram
+  group_by: [alertname, service, db, instance]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  routes:
+    - matchers: ['severity="critical"']
+      receiver: telegram
+      repeat_interval: 1h
+    - matchers: ['severity="info"']
+      receiver: telegram-review
+      repeat_interval: 7d
+
+inhibit_rules:
+  # Docker API down: container state is unknown, do not page for "down/unhealthy" guesses.
+  - source_matchers: ['alertname="DockerApiUnavailable"']
+    target_matchers: ['alertname=~"ServiceDown|ServiceVanished|ServiceUnhealthy|ServiceUnhealthyPublic|ContainerRestartLoop"']
+  # A dead datastore explains its own exporter's other alerts.
+  - source_matchers: ['alertname=~"PostgresDown|RedisDown"']
+    target_matchers: ['alertname=~"Hub.*|WafEvent.*|WafSnapshot.*|PostgresConnectionsHigh|RedisMemoryNearMax"']
+    equal: [db]
+  # Critical twin silences the warning of the same thing.
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: [alertname, service, db, instance, mountpoint, name, stream]
+  - source_matchers: ['alertname="HostDiskUsageCritical"']
+    target_matchers: ['alertname="HostDiskUsageHigh"']
+    equal: [mountpoint]
+  - source_matchers: ['alertname="CertificateExpiryCritical"']
+    target_matchers: ['alertname="CertificateExpiringSoon"']
+    equal: [name]
+  - source_matchers: ['alertname="WafEventSinkLagCritical"']
+    target_matchers: ['alertname="WafEventSinkLag"']
+
+receivers:
+  - name: telegram
+    telegram_configs:
+      - bot_token_file: /run/secrets/alertmanager_telegram_bot_token
+        chat_id: 1  # @TELEGRAM_CHAT_ID@ (replaced by start.sh; the placeholder 1 is never used)
+        parse_mode: HTML
+        send_resolved: true
+        message: '{{ template "platform.telegram.message" . }}'
+  - name: telegram-review
+    telegram_configs:
+      - bot_token_file: /run/secrets/alertmanager_telegram_bot_token
+        chat_id: 1  # @TELEGRAM_CHAT_ID@
+        parse_mode: HTML
+        send_resolved: false
+        disable_notifications: true
+        message: '{{ template "platform.telegram.message" . }}'

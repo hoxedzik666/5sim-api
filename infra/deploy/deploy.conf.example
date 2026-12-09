@@ -1,0 +1,65 @@
+# PROPOSED — example for /etc/platform/deploy.conf (root:root 0600), read by infra/deploy/lib.sh.
+# KEY=VALUE per line, parsed against an allow-list - never sourced or executed. No secrets here: the
+# registry token is a separate root-only file named by REGISTRY_TOKEN_FILE.
+
+# The reviewed repository checkout on the host provides the compose file and scripts/backup.sh.
+COMPOSE_FILES=/opt/5sim-api/infra/compose.yml
+COMPOSE_PROJECT=platform
+# Non-secret compose interpolation values (POSTGRES_DB, WAF_KEY_ID, WG_ADDR, PUBLIC_HOST, ...).
+PLATFORM_ENV_FILE=/etc/platform/platform.env
+RELEASES_DIR=/var/lib/platform/releases
+LOCK_FILE=/run/lock/platform-deploy.lock
+
+# Images: the host accepts only manifests whose three digests are under this prefix (lowercase owner).
+IMAGE_PREFIX=ghcr.io/OWNER/
+REGISTRY=ghcr.io
+# GHCR needs a classic PAT with read:packages only (dedicated machine user recommended). Set
+# REGISTRY_LOGIN=0 if the three packages are public.
+REGISTRY_USER=OWNER
+REGISTRY_TOKEN_FILE=/etc/platform/ghcr-read-token
+REGISTRY_LOGIN=1
+# Local names the current compose.yml uses (image: <name>:${*_TAG}, pull_policy: never).
+HUB_LOCAL_NAME=operations-hub
+WAF_LOCAL_NAME=waf-gateway
+PANEL_LOCAL_NAME=platform-panels
+
+# Service groups (infra/compose.yml). APP_SERVICES empty = every other service.
+DATA_SERVICES="db redis waf-db waf-redis"
+MIGRATE_SERVICES="migrate panels-migrate"
+APP_SERVICES=
+
+# Health gate (seconds).
+HEALTH_TIMEOUT=300
+MIGRATE_TIMEOUT=900
+MIN_UPTIME=10
+POLL_INTERVAL=3
+
+# Preflight.
+MIN_FREE_MB=3072
+DOCKER_ROOT=/var/lib/docker
+REQUIRE_WG=1
+WG_IF=wg0
+# 1 = refuse to deploy while PUBLIC_HOST is still the D12 placeholder shop.example.com.
+REQUIRE_REAL_DOMAIN=0
+
+# Pre-migration backup. Drivers (space-separated, all must succeed):
+#   scripts - scripts/backup.sh per TARGET:container (local pg_dump into $BACKUP_REPO_DIR/backups)
+#   restic  - RESTIC_BACKUP_CMD (infra/backup/backup.sh run: dumps + encrypted off-site snapshot, D10)
+BACKUP_DRIVER=scripts
+BACKUP_TARGETS="hub:platform-db-1 waf:platform-waf-db-1"
+BACKUP_KEEP=14
+BACKUP_REPO_DIR=/opt/5sim-api
+# Root-owned installed copy from infra/backup/install.sh (never the writable checkout).
+RESTIC_BACKUP_CMD="/usr/local/lib/platform-backup/backup.sh run"
+# Seconds to wait for a scheduled backup that holds the lock.
+BACKUP_LOCK_WAIT=600
+ALLOW_NO_BACKUP=0
+
+# Smoke checks. The gateway probe runs in a throw-away container on the edge network with a fixed
+# address that is NOT cloudflared's 172.30.0.10 (the gateway trusts CF-Connecting-IP only from .10).
+SMOKE_EDGE_NETWORK=platform_edge
+SMOKE_EDGE_IP=172.30.0.250
+SMOKE_GATEWAY_URL=http://172.30.0.20:8080
+SMOKE_GATEWAY_PATHS=/healthz
+SMOKE_EXEC_CHECKS="shop:5000:/readyz web:5000:/readyz waf-panel:8000:/healthz infra-admin:8000:/healthz infra-status:8000:/healthz"
+SMOKE_RETRIES=5

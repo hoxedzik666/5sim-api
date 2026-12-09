@@ -111,7 +111,7 @@ class PanelConfig:
     require_client_cert: bool = True
     base_url: str = ""
     infra_status_url: str = ""
-    heartbeat_file: str = "/tmp/heartbeat"  # noqa: S108 - tmpfs in the container (contract section 1)
+    heartbeat_file: str = "/tmp/heartbeat"  # noqa: S108 - tmpfs in the container (contract section 1)  # nosec B108
     payload_cache_role: str = "owner"
     #: Extra Flask settings (tests only); never read from the environment.
     flask_overrides: Mapping[str, Any] = field(default_factory=dict, repr=False)
@@ -202,7 +202,7 @@ def load_config(
         require_client_cert=_flag(env, "REQUIRE_CLIENT_CERT", True),
         base_url=(env.get("PANEL_BASE_URL") or "").strip().rstrip("/"),
         infra_status_url=(env.get("INFRA_STATUS_URL") or "").strip().rstrip("/"),
-        heartbeat_file=(env.get("HEARTBEAT_FILE") or "/tmp/heartbeat").strip(),  # noqa: S108
+        heartbeat_file=(env.get("HEARTBEAT_FILE") or "/tmp/heartbeat").strip(),  # noqa: S108 - tmpfs default  # nosec B108
         payload_cache_role=payload_role,
     )
 

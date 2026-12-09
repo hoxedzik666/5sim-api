@@ -1,0 +1,25 @@
+# PROPOSED — not deployed (D9). Black-box probes (blackbox-edge, blackbox-mgmt).
+groups:
+  - name: probes
+    rules:
+      - alert: PublicProbeFailed
+        expr: probe_success{probe_group="public"} == 0
+        for: 3m
+        labels: {severity: critical, owner: owner}
+        annotations:
+          summary: "public probe {{ $labels.instance }} fails"
+          runbook: "waf-gateway-tcp down = gateway dead; waf-gateway only = WAF/upstream path (shop?); shop only = app. Journal of waf-gateway/shop; Cloudflare tunnel state"
+      - alert: PublicProbeSlow
+        expr: probe_duration_seconds{probe_group="public"} > 2
+        for: 10m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "public probe {{ $labels.instance }} takes {{ $value | humanizeDuration }}"
+          runbook: "Gateway p99 (Loki rt) vs upstream urt in Grafana 'Gateway / WAF'; shop CPU/memory; db slow?"
+      - alert: MgmtProbeFailed
+        expr: probe_success{probe_group="mgmt"} == 0
+        for: 5m
+        labels: {severity: warning, owner: owner}
+        annotations:
+          summary: "management probe {{ $labels.instance }} fails"
+          runbook: "Panel/gateway container state (ServiceDown?), journal of the service; the public site is not affected"

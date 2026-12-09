@@ -76,9 +76,9 @@ The compose skeleton is `infra/compose.yml` (one file per plane as overlays wher
 |---|---|---|---|---|---|---|
 | cloudflared | edge | `cloudflare/cloudflared:<pinned>` | edge | none | token via env_file | `cloudflared tunnel ready` endpoint (metrics port, internal) |
 | waf-gateway | edge/WAF | `waf-gateway` (this repo, `waf/docker`) | edge, app-*-public, waf-gw | none | tmpfs only | `/waf-health` |
-| shop (hub public) | app | `operations-hub` (this repo), `HUB_ROLE=shop` | app-hub-public, data-hub | none | volumes in data tier | `/healthz` |
+| shop (hub public) | app | `operations-hub` (this repo), `HUB_ROLE=shop` | app-hub-public, data-hub-shop | none | volumes in data tier | `/healthz` |
 | web (hub admin UI), worker, worker-telegram, scheduler | app | `operations-hub` | web: admin-hub, data-hub, egress-hub (5SIM catalogue, test webhooks); workers: data-hub, egress-hub; scheduler: data-hub | none | volumes in data tier | `/healthz` / process |
-| db, redis (hub) | data | postgres:16-alpine, redis:7-alpine | data-hub | none | volumes | pg_isready, redis-cli ping |
+| db, redis (hub) | data | postgres:16-alpine, redis:7-alpine | data-hub, data-hub-shop | none | volumes | pg_isready, redis-cli ping |
 | waf-redis | WAF control | redis:7-alpine | waf-gw, waf-control | none | AOF volume (rebuildable) | ping |
 | waf-db | WAF control | postgres:16-alpine | waf-control | none | volume, backed up | pg_isready |
 | event-sink | WAF control | `waf-panel` image, `worker` command | waf-control | none | - | process check |
@@ -100,7 +100,9 @@ name, plane, state, health, image tag, restart count, and `stats?stream=false` C
 pipeline, not from Docker. Restarts, if the owner enables them (`INFRA_ALLOW_RESTARTS=1`, default
 `0`), go through an allow-listed service-name map in `infra-status` that never includes
 `cloudflared`, `socket-proxy`, `infra-status`, any `db*`, `waf-redis` or `waf-db`. Pull, up and
-rollback stay owner runbook steps. Secrets move from `env_file` to Compose `secrets:` (files under
+rollback never go through the panels: they run as `infra/deploy/deploy.sh` / `rollback.sh` on the host,
+started by the owner-approved `deploy.yml` workflow (D11) or by the owner over WireGuard
+(`.docs/operations/deploy-and-rollback.md`). Secrets move from `env_file` to Compose `secrets:` (files under
 `/run/secrets`, not in the container `Env`) where the image supports `*_FILE` variables.
 
 ### 2.2 Networks and reachability
@@ -112,7 +114,8 @@ Fixed subnets, so real-IP trust can be pinned to one container address instead o
 | edge | 172.30.0.0/24 | no (cloudflared needs egress) | cloudflared, waf-gateway |
 | app-hub-public | 172.30.10.0/24 | yes | waf-gateway, shop |
 | admin-hub | 172.30.13.0/24 | yes | mgmt-gateway, web |
-| data-hub | 172.30.11.0/24 | yes | migrate, shop, web, worker, worker-telegram, scheduler, db, redis |
+| data-hub | 172.30.11.0/24 | yes | migrate, web, worker, worker-telegram, scheduler, db, redis |
+| data-hub-shop | 172.30.14.0/24 | yes | shop, db, redis (live test 2026-12-09: a shared data-hub let the shop reach web:5000 directly) |
 | egress-hub | 172.30.12.0/24 | no | web, worker, worker-telegram (outbound webhooks, Telegram, 5SIM) |
 | waf-gw | 172.30.8.0/24 | yes | waf-gateway, waf-redis (the public gateway never shares a network with waf-db, panels or infra-admin) |
 | waf-control | 172.30.2.0/24 | yes | waf-redis, waf-db, panels-migrate, event-sink, waf-publisher, waf-panel, infra-admin |
@@ -137,7 +140,7 @@ the rest.
 {"schema": 1, "version": "2026.12.07-1",
  "apps": [
   {"id": "hub", "hosts": ["shop.example.com"], "upstream": "hub_shop", "mode": "monitor",
-   "public_paths": ["/d/", "/static/", "/healthz", "/contact", "/pgp.asc", "/lang/"],
+   "public_paths": ["/", "/d/", "/static/", "/healthz", "/contact", "/pgp.asc", "/lang/"],
    "deny_paths": ["/admin", "/api/v1"],
    "never_deceive": ["/d/"],
    "deception_profile": "soft-200", "llm": false,
@@ -192,7 +195,7 @@ init_worker timer (every 1-5 s, one worker)
 | Real client IP | `real_ip_header CF-Connecting-IP; set_real_ip_from 172.30.0.10/32; real_ip_recursive off;` (cloudflared gets `ipv4_address: 172.30.0.10`). Nothing else trusted, from phase 1 on: the current `waf/conf/realip.conf` (10/8 + 172.16/12, recursive XFF) is replaced before the tunnel goes live (threat model C3). `X-Forwarded-For` from clients is ignored. Cloudflare Pseudo-IPv4 stays off; IPv6 clients are keyed by their /64 |
 | Headers used | `CF-Connecting-IP` (client), `CF-IPCountry` (event field, rule input), `CF-Ray` (event correlation), `CF-Visitor` (scheme) |
 | Tunnel token | Docker secret (`/run/secrets/tunnel_token`), never in `Env`; the read-only API watches the connector count and origin IPs and alerts on a second, unknown connector (a stolen token would receive part of the traffic — threat model H6) |
-| Edge configuration (owner, in the CF dashboard) | SSL Full (strict) to the tunnel, managed WAF ruleset on, rate-limiting rule per app, Bot Fight Mode, Under Attack mode as the DDoS runbook switch, cache rules only for `/static/` |
+| Edge configuration (owner, in the CF dashboard) | SSL/TLS mode Full (strict) for the zone (it does not govern tunnel traffic, which reaches `cloudflared` over its own authenticated connection; it still protects any proxied record outside the tunnel), managed WAF ruleset on, rate-limiting rule per app, Bot Fight Mode, Under Attack mode as the DDoS runbook switch, cache rules only for `/static/` |
 | API integration | None (owner decision D6): no Cloudflare API token in the stack. The WAF panel exports `confirmed` + exportable IPs as CSV (owner + step-up) for a manual import into a Cloudflare IP List; checklist in `infra/CLOUDFLARE.md` (ADR-016) |
 | Deception vs Cloudflare | A CF block would reveal detection; the default stays origin deception. Volumetric attacks are Cloudflare's job, not the WAF's |
 
@@ -435,6 +438,23 @@ payload cache is owner-only by default.
 | WireGuard | peers, last handshake, transfer (exporter runs only `wg show wg0 latest-handshakes` and `transfer` — never `dump` or `showconf`, which print the private key) | none (peer changes are an owner runbook) |
 | Certificates | private CA and tunnel certificate expiry | - |
 | Logs | recent logs per service, redacted, capped | - |
+| Apps | onboarding requests for new containers (draft -> approved -> applied / cancelled) | create and approve **[owner + step-up]**; download the frozen bundle; mark applied/cancelled **[owner]** |
+
+Implemented now: Services, Resources, Networks (published ports are not shown: `/v1/networks` does not
+report them), Backups, WireGuard, Certificates, Apps. Deployments are covered by `infra/deploy/status.sh`
+and Logs by Grafana/Loki (D9); neither has a panel page yet.
+
+**App onboarding** ("attach new containers from the admin panel"). The panel never applies anything
+(D1): it validates the request, renders a bundle at approval, freezes it in the database with its
+SHA-256 and serves it as a deterministic zip. The owner applies it on the host through the deploy
+runbook. Rules: app id `[a-z][a-z0-9]{1,7}` (Linux bridge names are capped at 15 characters), image
+pinned by tag or digest (`latest` refused), port 1024-65535, at most 10 hosts (no `.internal`, no
+wildcards), CPU 0.10-4.00, memory 64-4096 MiB, pids 32-1024, a required `public_paths` list (1-100
+entries; clearing it later is a weakening change in the WAF panel). Subnets: slot n (1-59) uses
+`172.30.(16+4n).0/24` for `app-<id>-public`, then +1 `data-<id>`, +2 `egress-<id>`, +3 `admin-<id>`.
+Bundle: `infra/apps/<id>.override.yml` (hardened service, networks, limits, healthcheck, optional
+`<id>-db`, no ports), `waf/apps/<id>.app.json` (mode `monitor`), `infra/gateway/upstreams.<id>.conf`,
+`CHECKLIST.md`, `MANIFEST.txt`.
 
 ### 7.3 App admin panels
 
@@ -495,8 +515,15 @@ socket-proxy exception granted for `infra-status` (D1); restarts allowed with ow
 allow-list (D2); panels behind WireGuard + mTLS client certificates + TOTP (D3); Ed25519-signed config
 with a separate `waf-publisher` service as the only holder of the signing key (D4); retention 30 days
 events / 7 days payloads and full IPs (D5); Cloudflare export manual CSV only, `cf-exporter` removed
-(D6); charts in the WAF panel, no Grafana (D7); LFI decoy is a plain 404 (D8). The table below keeps
-the original defaults for reference.
+(D6); charts in the WAF panel, no Grafana (D7, replaced by D9); LFI decoy is a plain 404 (D8).
+
+**Owner decisions taken 2026-12-08:** Prometheus + Alertmanager + Loki + Grafana on the management
+plane, reachable only as `grafana.internal` through `mgmt-gateway` mTLS, with no Docker socket for
+monitoring (container metrics from `infra-status` `/metrics`, host metrics from node-exporter, logs
+from the host journal) and alerts to the owner's Telegram (D9, replaces D7; WAF panel charts stay);
+restic to S3-compatible storage (D10); push deployments from GitHub Actions with a manually approved
+`production` environment and automatic rollback (D11); domain placeholder `PUBLIC_HOST` (D12). The
+table below keeps the original defaults for reference.
 
 | # | Item | Default in this design |
 |---|---|---|

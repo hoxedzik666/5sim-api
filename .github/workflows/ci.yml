@@ -3,6 +3,8 @@ name: CI
 on:
   push:
   pull_request:
+  # release.yml runs exactly these jobs before it builds images (one definition of "the tests").
+  workflow_call:
 
 permissions:
   contents: read
@@ -69,3 +71,66 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ------------------------------------------------------------------ infrastructure v2 additions
+  # New jobs pin third-party actions by full commit SHA (tag in the comment). The jobs above still
+  # use major tags; pinning them is listed as a follow-up in .docs/operations/deploy-and-rollback.md.
+  panels:
+    # Management panels (panels/): lint, types, tests, security lint, dependency audit.
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: waf_test
+          POSTGRES_USER: waf
+          POSTGRES_PASSWORD: ci-password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U waf -d waf_test" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # conftest.py uses this server instead of starting its own; redis falls back to fakeredis.
+      PANELS_TEST_DATABASE_URL: postgresql+psycopg2://waf:ci-password@localhost:5432/waf_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements-dev.txt -r panels/requirements.txt
+      - name: Login roles the grants refer to (conftest creates them only for its own cluster)
+        env:
+          PGPASSWORD: ci-password
+        run: |
+          for role in waf_panel waf_publisher event_sink infra_admin; do
+            psql -h localhost -U waf -d waf_test -v ON_ERROR_STOP=1 -c "CREATE ROLE ${role} LOGIN"
+          done
+      - name: Lint
+        run: ruff check panels
+      - name: Type check
+        run: mypy panels
+      - name: Tests
+        run: python -m pytest -o addopts="" -q panels/tests panels/infra_status/tests
+      - name: Security lint
+        run: bandit -q -c pyproject.toml -r panels
+      - name: Dependency audit
+        run: pip-audit -r panels/requirements.txt
+
+  infra-config:
+    # docker compose config of infra/compose.yml (+ monitoring overlay when present) with a dummy env
+    # and dummy secret files in a scratch copy; deploy scripts syntax + shellcheck; manifest example.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compose config with dummy env and secrets
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || pip install --user pyyaml
+          bash infra/deploy/ci-compose-config.sh
+      - name: Deploy and host scripts - bash -n and shellcheck
+        run: |
+          for f in infra/deploy/*.sh infra/deploy/tests/*.sh infra/host/bootstrap-debian13.sh; do bash -n "$f"; done
+          shellcheck -x infra/deploy/*.sh infra/deploy/tests/*.sh infra/host/bootstrap-debian13.sh

@@ -13,8 +13,13 @@ section 7; UI: `infra/panels/design-system.md`.
 | `static/css/` | `tokens.css` (Hub tokens + WAF tokens), `panel.css` (components) |
 | `i18n/` | `pl.json` (default), `en.json` - same keys |
 | `waf_panel/` | WAF panel (schema `waf`), `publisher.py`, `event_sink.py`, `keys.py`, `cli.py` |
-| `infra_status/` | infra-status sidecar (separate owner) |
+| `infra_status/` | infra-status sidecar (separate owner); tests in `panels/infra_status/tests` |
+| `infra_admin/` | infra admin panel (schema `infra`): services, resources, network drift, WireGuard, backups, certificates, app onboarding; tests in `panels/infra_admin/tests` (own conftest and throwaway cluster); `python -m panels.infra_admin.tests.support --port N --token-file F` runs a fake infra-status for manual checks |
 | `tests/` | `python -m pytest -q panels/tests` (starts a throwaway PostgreSQL and redis-server under /tmp) |
+
+All panel suites: `.venv/bin/python -m pytest -q panels/tests panels/infra_status/tests panels/infra_admin`.
+The section below is the original guide used to build `infra_admin/`; the shipped grants are narrower
+(see contract section 3).
 
 ## Adding a panel (the infra admin, schema `infra`)
 

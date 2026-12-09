@@ -1,0 +1,67 @@
+# infra/test/ — run infrastructure v2 locally and prove its runtime behaviour (v2test)
+
+TEST ONLY. Starts `infra/compose.yml` unchanged plus the stand-ins in `compose.test.yml` as Compose
+project **`v2test`**, runs checks 1–8 and prints `PASS`/`FAIL` with evidence. Nothing here is a
+production file, and nothing creates or removes Docker resources outside the `v2test` project.
+
+```bash
+export V2TEST_DIR=/some/scratch/dir      # OUTSIDE any git work tree (refused otherwise)
+infra/test/run.sh build                  # waf-gateway, platform-panels, operations-hub (:v2test)
+infra/test/run.sh up                     # prepare (throwaway material) + start + wait for health
+infra/test/run.sh test [1..8]            # all checks or one section; exit 1 on any FAIL
+infra/test/run.sh down [--purge]         # only v2test containers/networks/volumes; images stay;
+                                         # --purge also deletes $V2TEST_DIR
+```
+
+## Stand-ins (and why)
+
+| Real component | Stand-in | Notes |
+|---|---|---|
+| `cloudflared` (tunnel, needs a Cloudflare account) | `test-client` (python:3.13-slim) on `edge` at **172.30.0.10** | so `set_real_ip_from 172.30.0.10/32` applies; it sends `CF-Connecting-IP`, `CF-Ray`, `CF-IPCountry` itself. `cloudflared` is disabled with a profile |
+| `../.env` (hub app secrets) | `$V2TEST_DIR/hub.env` (dummy values) | `env_file: !override`; the real `.env` is never referenced or read |
+| `infra/secrets/*` | `$V2TEST_DIR/secrets/*` (random) | same names, mode 0444 |
+| WireGuard address `10.66.0.1` | `WG_ADDR=127.0.0.1` | mgmt-gateway publishes `127.0.0.1:443` |
+| mgmt `allow 10.66.0.0/24` | generated copy of `infra/mgmt/nginx.conf` + `allow 172.30.7.1` per server | Docker's userland proxy presents a loopback client as the mgmt-ingress gateway address. Check 4.10 runs the **unmodified** file and proves it answers 403 to a valid certificate from outside 10.66.0.0/24 |
+| `infra/mgmt/tls/` (owner PKI) | throwaway PKI made by `infra/pki/pki.sh` in `$V2TEST_DIR/pki` | passphrases fed on a pty by `pki_feed.py` (pki.sh only reads them from a terminal); devices `owner-laptop` (valid), `lost-phone` (revoked), `rogue` (same CN, foreign CA) |
+| `waf/keys/<id>.pub` | `$V2TEST_DIR/gw-keys/v2test.pub` mounted over `/etc/openresty/waf/keys` | from `python -m panels.waf_panel.keys generate`; never written to `waf/keys/` |
+| `infra/gateway/apps.json` | `$V2TEST_DIR/apps.json` = `waf/apps/apps.example.json` with `PUBLIC_HOST` | default `shop.example.com` (D12) |
+| external hub volumes, `../sessions`, `/var/lib/platform/status` | fresh `v2test_*` volumes, scratch dir | |
+| bridge names `br-*` | `v2t-*` | the daemon may be shared |
+
+Sandbox-only build options (this machine reaches PyPI only through a TLS-intercepting proxy and
+cannot reach the Debian/PostgreSQL apt mirrors): `V2TEST_CA_BUNDLE=<bundle>` builds a derived base
+`v2test-pybase` that trusts the proxy CA for pip, and `V2TEST_HUB_VARIANT=sandbox` builds the hub
+from a generated copy of the root `Dockerfile` without the apt layer (no `pg_dump`). Images built
+that way carry the label `v2test.variant` and must never be pushed or deployed.
+
+`V2TEST_WORKAROUNDS=1` additionally applies stand-ins for open bugs so that the checks behind them
+can run: **W1** `compose.workarounds.yml` (gateway reaches waf-redis by a pinned address because the
+gateway config has no `resolver`), **W2** `GRANT SELECT (id) ON waf.audit_events TO waf_publisher` in
+the test database (the publisher's `INSERT ... RETURNING` needs it). A run with workarounds is labelled
+as such in its summary; the strict run is the verdict on the code as written.
+
+## Checks
+
+1. every service healthy / one-shots exited 0; hub `flask db upgrade` and `panels.migrate` at head; waf-db roles
+2. public path: `/healthz` and `/contact` 200 for the public host; unknown Host and `/admin`, `/api/v1` -> 404 and
+   absent from the shop log; SQLi/XSS/traversal in monitor mode proxied, schema 2 event in Redis `waf:events`
+   (via `XINFO ... FULL` as ACL user `panel`) and in `waf.events`; `/d/<token>` in no container log
+3. only `127.0.0.1:443` published; edge, shop and waf-gateway cannot reach what they must not (by name and IP);
+   `CF-Connecting-IP` trusted only from 172.30.0.10
+4. mTLS: no cert / revoked / foreign CA -> closed; valid -> panel login; unknown SNI -> handshake refused;
+   `hub-admin.internal`, `infra.internal`; unmodified config -> 403 outside 10.66.0.0/24
+5. signed config: owner created with the CLI, signs in through mgmt-gateway (TOTP enrolled from the page),
+   publishes two versions (observable behaviour change), then tampered / replayed / unknown-key envelopes are
+   written with the publisher's Redis user (publisher stopped meanwhile) and must be rejected
+6. waf-redis ACLs per user, `default` refused
+7. infra-status from infra-admin: token required, no Env/Cmd/Mounts, restart allow-list
+8. runtime hardening from `docker inspect` and `id -u`
+
+## Helpers
+
+`probe.py` (HTTP/TCP probes inside containers), `mgmt_client.py` (TLS with SNI and client
+certificates from the host, panel sign-in and publish), `pki_feed.py` (pty passphrase feeder),
+`resp.py` (redis-cli inline commands with values read from files, never argv).
+
+Not testable here: the Cloudflare tunnel and edge, WireGuard, a public domain with a public CA
+certificate, the VPS kernel/nftables rules (`infra/host/`), Docker with `userland-proxy: false`.

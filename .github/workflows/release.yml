@@ -1,0 +1,179 @@
+# Release (owner decision D11): on a tag v*, run the CI jobs, build the three platform images with
+# Buildx, push them to GHCR under the tag, and publish a release manifest (image digests) as an
+# artifact. Deploying is a separate, manually approved workflow (deploy.yml).
+#
+# Supply chain: every action is pinned by full commit SHA (tag in the comment, resolved 2026-12-08).
+# No build cache (a poisoned cache entry from another ref cannot reach a release image). BuildKit
+# SBOM + max provenance attestations are attached to each image in the registry. GitHub artifact
+# attestations (Sigstore) run only when the repository variable ENABLE_GITHUB_ATTESTATIONS is "true"
+# (private repositories need a plan that supports them).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # Manual re-run: choose the TAG in "Use workflow from" (not a branch), so the reused CI jobs and the
+  # build check out the same commit. A branch ref is refused by the validate job.
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Validate the release tag
+        id: tag
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::run this workflow from a tag ref (Use workflow from: vX.Y.Z), not a branch"
+            exit 1
+          fi
+          tag=$REF_NAME
+          # Same pattern as infra/deploy/lib.sh PD_TAG_RE.
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[0-9A-Za-z][0-9A-Za-z.-]{0,39})?$'; then
+            echo "::error::release tag must be vX.Y.Z[-pre]"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  tests:
+    # Exactly the CI jobs (hub tests, panels, ai-engineering/WAF, infra config, secret scan).
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  build:
+    needs: [validate, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write          # push to ghcr.io/<owner>/<image> - this job only
+      id-token: write          # Sigstore signing for the optional GitHub attestation
+      attestations: write      # optional GitHub attestation
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - image: operations-hub
+            dockerfile: Dockerfile
+          - image: waf-gateway
+            dockerfile: waf/docker/Dockerfile
+          - image: platform-panels
+            dockerfile: panels/Dockerfile
+    env:
+      TAG: ${{ needs.validate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.validate.outputs.tag }}
+          persist-credentials: false
+      - name: Image name (lowercase owner)
+        id: name
+        env:
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "repo=ghcr.io/$owner/$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          pull: true
+          no-cache: true
+          provenance: mode=max
+          sbom: true
+          tags: |
+            ${{ steps.name.outputs.repo }}:${{ env.TAG }}
+            ${{ steps.name.outputs.repo }}:sha-${{ steps.name.outputs.commit }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.name.outputs.commit }}
+            org.opencontainers.image.version=${{ env.TAG }}
+            org.opencontainers.image.title=${{ matrix.image }}
+      - name: GitHub artifact attestation (optional)
+        if: vars.ENABLE_GITHUB_ATTESTATIONS == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.repo }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Record the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          REPO: ${{ steps.name.outputs.repo }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          printf '%s' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "::error::no digest"; exit 1; }
+          mkdir -p digests
+          printf '%s@%s\n' "$REPO" "$DIGEST" > "digests/$IMAGE"
+          echo "$IMAGE: $REPO@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.image }}
+          path: digests/${{ matrix.image }}
+          if-no-files-found: error
+          retention-days: 7
+
+  manifest:
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.validate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.validate.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - name: Write and check the release manifest
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          bash infra/deploy/manifest.sh write --tag "$TAG" --commit "$(git rev-parse HEAD)" --repo "$REPOSITORY" \
+            --hub "$(cat digests/operations-hub)" --waf "$(cat digests/waf-gateway)" \
+            --panel "$(cat digests/platform-panels)" --run-url "$RUN_URL" > "release-manifest-$TAG.env"
+          bash infra/deploy/manifest.sh check "release-manifest-$TAG.env" --prefix "ghcr.io/$owner/" --tag "$TAG"
+          { echo '### Release manifest'; echo '```'; cat "release-manifest-$TAG.env"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # deploy.yml looks this artifact up by name and checks it came from this workflow at the
+          # tag's commit. Hosts keep their own copy (/var/lib/platform/releases) for rollbacks.
+          name: release-manifest-${{ needs.validate.outputs.tag }}
+          path: release-manifest-${{ needs.validate.outputs.tag }}.env
+          if-no-files-found: error
+          retention-days: 90
