@@ -7,6 +7,8 @@
 #   infra/test/run.sh prepare    throwaway secrets, PKI, signing key, env files in $V2TEST_DIR
 #   infra/test/run.sh up         prepare (if needed) + start the stack, wait for health
 #   infra/test/run.sh test       run every check; prints PASS/FAIL with evidence, exit 1 on any FAIL
+#   infra/test/run.sh reset-config  publish the unmodified apps.json again (section 5 also does this
+#                                at its end, so `test` can run again on the same volumes)
 #   infra/test/run.sh down       stop the stack, remove ONLY v2test containers/networks/volumes
 #                                (images stay); `down --purge` also deletes $V2TEST_DIR
 #   infra/test/run.sh all        build + up + test + down
@@ -411,11 +413,24 @@ t2_public() {
     for kind in sqli xss traversal; do
         r=${ATT_RAY[$kind]}
         local line; line=$(grep -F "\"$r\"" <<< "$stream" | head -1)
-        ok "$([[ -n $line && $line == *'"schema":2'* ]]; echo $?)" "2.6.$kind" "schema 2 event in Redis waf:events (XINFO as user panel)" "$(python3 - "$line" <<'PY'
+        local via="" ev=""
+        if [[ -n $line && $line == *'"schema":2'* ]]; then
+            via=stream
+        elif [[ -z $line ]]; then
+            # The sink trims entries it has stored (every 30 s): then the waf-db row carries the Redis stream id
+            # of the XADD entry it was read from - the sink reads nothing but the stream.
+            wait_for 40 bash -c "[[ -n \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c \"select 1 from waf.events where cf_ray='$r'\") ]]"
+            ev=$(psql_waf "select schema || ' ' || stream_id from waf.events where cf_ray='$r'")
+            [[ $ev =~ ^2\ [0-9]+-[0-9]+$ ]] && via=trimmed
+        fi
+        ok "$([[ -n $via ]]; echo $?)" "2.6.$kind" "schema 2 event in Redis waf:events (XINFO as user panel; or stored from its stream id once trimmed)" "$(python3 - "$line" "$via" "$ev" <<'PY'
 import json,sys
-try:
-    e=json.loads(sys.argv[1]); print({k:e.get(k) for k in ("schema","app","action","would","mode","client_ip","country","cf_ray","rule_ids","path")})
-except Exception: print("no matching entry")
+if sys.argv[2] == "trimmed":
+    print("trimmed from the stream after the sink stored it: schema/stream_id =", sys.argv[3])
+else:
+    try:
+        e=json.loads(sys.argv[1]); print({k:e.get(k) for k in ("schema","app","action","would","mode","client_ip","country","cf_ray","rule_ids","path")})
+    except Exception: print("no matching entry", sys.argv[3])
 PY
 )"
         local row=""
@@ -656,6 +671,31 @@ PY
     local restored=""
     wait_for 40 bash -c "docker logs $(cname waf-publisher) 2>&1 | grep -q 'restore: serial'" && restored=$(logs_of waf-publisher | grep 'restore: serial' | tail -1)
     ok "$([[ -n $restored ]]; echo $?)" 5.7 "waf-publisher restores the signed key after tampering (new serial)" "${restored:-no restore within 40 s}"
+
+    # Leave the stack as section 2 expects it, so the suite can run again on the same volumes.
+    local base; base=$(publish_baseline)
+    ok "$([[ $base == restored* ]]; echo $?)" 5.8 "baseline apps.json published again (/contact 200, www host 404 decoy): suite re-runnable" "$base"
+}
+
+# Publish the unmodified apps.json through the panel and wait until the gateway serves it.
+publish_baseline() {
+    local pwf="$V2TEST_DIR/panel-owner-password" out i contact="" www=""
+    import_cfg "$V2TEST_DIR/apps.json" >/dev/null
+    out=$(mc panel-publish --state "$V2TEST_DIR/run/totp-state.json" --email "$OWNER_EMAIL" --password-file "$pwf" \
+        --cert "$V2TEST_DIR/clients/owner-laptop.crt" --key "$V2TEST_DIR/clients/owner-laptop.key" 2>&1 | tail -1)
+    for i in $(seq 30); do
+        contact=$(jf "$(gw_get /contact "$(ray)")" status); www=$(jf "$(gw_get /healthz "$(ray)" "www.$PUBLIC_HOST")" status)
+        [[ $contact == 200 && $www == 404 ]] && { echo "restored: /contact=$contact www=$www"; return 0; }
+        sleep 2
+    done
+    echo "not restored: /contact=$contact www=$www publish=$out"
+    return 1
+}
+
+cmd_reset_config() {
+    guard
+    [[ -f $V2TEST_DIR/run/totp-state.json ]] || die "no panel session state yet (run.sh test 5 enrols the owner first)"
+    publish_baseline
 }
 
 import_cfg() {
@@ -770,8 +810,9 @@ case ${1:-} in
     build) cmd_build ;;
     prepare) cmd_prepare ;;
     up) cmd_up ;;
+    reset-config) cmd_reset_config ;;
     test) shift; cmd_test "${1:-all}" ;;
     down) shift; cmd_down "${1:-}" ;;
     all) cmd_build && cmd_up && { cmd_test; rc=$?; cmd_down; exit $rc; } ;;
-    *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
