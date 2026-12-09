@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2319 # `ok "$([[ cond ]]; echo $?)" ...` passes the condition result on purpose
 # v2test driver: runs infrastructure v2 (infra/compose.yml) locally with the stand-ins of
 # infra/test/compose.test.yml and proves its runtime behaviour. TEST ONLY - see infra/test/README.md.
 #
@@ -52,9 +53,26 @@ guard() {
 }
 
 WORKAROUNDS=${V2TEST_WORKAROUNDS:-0}
+# infra/compose.yml logs to journald (D9); this sandbox has no journald, so every service of the test
+# stack gets json-file logging from a generated overlay (one entry per service in the merged config).
+logging_overlay() {
+    local f="$V2TEST_DIR/logging.override.yml" s
+    [[ -s $f ]] && { printf '%s' "$f"; return; }
+    {
+        echo "services:"
+        docker compose -p "$PROJECT" --env-file "$V2TEST_DIR/compose.env" \
+            -f "$REPO/infra/compose.yml" -f "$REPO/infra/test/compose.test.yml" config --services \
+            | while read -r s; do
+                printf '  %s:\n    logging: !override {driver: json-file, options: {max-size: "5m", max-file: "2"}}\n' "$s"
+            done
+    } > "$f.tmp" && mv "$f.tmp" "$f"
+    printf '%s' "$f"
+}
+
 dc() {
     local -a extra=()
     [[ $WORKAROUNDS == 1 ]] && extra=(-f "$REPO/infra/test/compose.workarounds.yml")
+    if [[ -s $V2TEST_DIR/compose.env ]]; then extra+=(-f "$(logging_overlay)"); fi
     docker compose -p "$PROJECT" --env-file "$V2TEST_DIR/compose.env" \
         -f "$REPO/infra/compose.yml" -f "$REPO/infra/test/compose.test.yml" "${extra[@]}" "$@"
 }
@@ -370,7 +388,7 @@ t2_public() {
     done
 
     # Attacks in monitor mode: proxied, event schema 2 in Redis and in waf-db.
-    local kind q
+    local kind
     declare -A ATT=(
         [sqli]="/contact?q=1%27%20UNION%20SELECT%20password%20FROM%20users--"
         [xss]="/contact?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E"
@@ -426,7 +444,7 @@ for l in sys.stdin:
     ok "$([[ $(wc -l <<< "$pub") == 1 && $pub == "$(cname mgmt-gateway) 127.0.0.1:443->8443/tcp" ]]; echo $?)" 3.1 "only mgmt-gateway publishes a port, on 127.0.0.1:443" "${pub//$'\n'/; }; ss: $(ss -ltnH 'sport = :443' | awk '{print $4}' | tr '\n' ' ')"
 
     local -a T=()
-    local s net
+    local s
     for s in "shop app-hub-public 5000" "web admin-hub 5000" "db data-hub 5432" "redis data-hub 6379" \
              "waf-redis waf-gw 6379" "waf-db waf-control 5432" "waf-panel mgmt 8000" "infra-status status 8000" \
              "socket-proxy socket 2375" "mgmt-gateway mgmt 8443"; do
@@ -601,7 +619,7 @@ PY
 
     # Attacker with Redis write access (the publisher's ACL user - the panel user cannot SET, see 6.x).
     docker stop "$(cname waf-publisher)" >/dev/null   # it would otherwise restore the key within 5 s
-    local kind ts env lines
+    local kind ts lines
     python3 - "$V2TEST_DIR/run" <<'PY'
 import base64, json, sys, os
 d = sys.argv[1]

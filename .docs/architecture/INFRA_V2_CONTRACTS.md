@@ -155,6 +155,7 @@ Responses never contain Env, command lines, mounts, label values other than `pla
 | `GET /v1/networks` | `[{name, internal, subnet, members: [service]}]` for the project's networks |
 | `GET /v1/host` | contents of `HOST_STATUS_DIR/{wireguard,backups,certs}.json` (missing file -> `null`) |
 | `POST /v1/restart/<service>` | 202 `{service, restarted: true}`; 403 when `INFRA_ALLOW_RESTARTS != 1` or the service is not allowed; body `{actor, request_id}` is logged |
+| `GET /metrics` (D9) | Prometheus text format 0.0.4: per-container state, health, restarts, CPU, memory, pids vs limits, and host-file ages; label values limited to `[A-Za-z0-9._-]{1,64}`, at most 200 services and 100 host series. Own optional bearer token from `INFRA_STATUS_METRICS_TOKEN_FILE` (infra_status_metrics_token), valid only for `GET`/`HEAD /metrics`; the API token also works |
 
 Restart allow-list (code constant; env may only narrow it): `waf-gateway`, `shop`, `web`, `worker`,
 `worker-telegram`, `scheduler`, `waf-panel`, `event-sink`, `waf-publisher`. Never: `cloudflared`,

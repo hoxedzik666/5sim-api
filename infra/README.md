@@ -1,7 +1,7 @@
 # infra/ — infrastructure v2 (PROPOSED, not deployed)
 
 Binding: [`.docs/architecture/INFRA_V2_CONTRACTS.md`](../.docs/architecture/INFRA_V2_CONTRACTS.md)
-(interfaces, owner decisions D1–D8) and [`.docs/architecture/INFRA_V2.md`](../.docs/architecture/INFRA_V2.md)
+(interfaces, owner decisions D1–D12) and [`.docs/architecture/INFRA_V2.md`](../.docs/architecture/INFRA_V2.md)
 (design, ADR-014..017). Nothing in this directory has been started or deployed. Deployment, host
 changes, secret creation and anything that affects availability are owner steps
 (`ai-engineering/canonical/policies/agent-security-policy.md`).
@@ -25,6 +25,11 @@ changes, secret creation and anything that affects availability are owner steps
 | `gateway/*` | Public gateway config (OpenResty engineer's scope) | waf-gateway |
 | `panels/*` | Panel design system and mockup (design scope) | - |
 | `.gitignore` | `secrets/`, `mgmt/tls/`, PKI output and key material, filled-in host/WireGuard/cloudflared files | - |
+| `compose.monitoring.yml`, `monitoring/**` | D9 overlay: Prometheus, Alertmanager (Telegram), Loki, Grafana, Alloy (host journal), node-exporter, Postgres/Redis exporters, blackbox probes; networks 172.30.20-23.0/24 (onboarding slot 1 is reserved for them); no Docker socket, no published ports. Integration steps in `monitoring/integration/` | `docker compose ... -f compose.yml -f compose.monitoring.yml` |
+| `socket-proxy/haproxy.cfg` | Docker API allow-list for infra-status (D1/D2, section "Docker socket exception") | mounted read-only in socket-proxy |
+| `backup/**` | D10 restic off-site backups, restore-verify, systemd units, drill (`.docs/operations/backup-and-restore.md`) | `/usr/local/lib/platform-backup` via `backup/install.sh` |
+| `deploy/**`, `host/bootstrap-debian13.sh`, `host/*platform*` | D11 deploy/rollback scripts, SSH gate, Debian 13 bootstrap and host hardening (`.docs/operations/deploy-and-rollback.md`) | `/usr/local/lib/platform-deploy`, `/etc/...` via the bootstrap |
+| `test/**` | Local runtime test of the whole stack (`test/README.md`, checks 1-8) | test only |
 | `../panels/Dockerfile` | `platform-panels` image: multi-stage, `python:3.13-slim-bookworm` (same as the hub), uid/gid 10001, code root-owned, `HOME=/tmp`, `HEALTHCHECK NONE` (Compose defines checks) | built from the repository root |
 
 ## Services, networks and reachability
@@ -124,7 +129,10 @@ rotates with a new key id: add `waf/keys/<new>.pub` to the gateway image first, 
 
 1. **Host (phase 0)**: `scripts/backup.sh`; nftables (`host/nftables.conf.example`, set `PUB_IF`),
    WireGuard (`wireguard/wg0.conf.example`), sshd on `10.66.0.1`, `host/docker-after-wg.conf`,
-   Docker `daemon.json` `{"userland-proxy": false, "ip": "127.0.0.1"}`. Test from a console session.
+   Docker `host/docker-daemon.json` (`userland-proxy: false`, `ip: 127.0.0.1`, journald logging, address
+   pools outside 172.30/16; reasons in `host/docker-daemon.json.md`), journald caps
+   (`monitoring/integration/journald-platform.conf`). `host/bootstrap-debian13.sh` does all of this
+   (dry run by default). Test from a console session.
 2. **WireGuard peer add**: on the device `wg genkey | tee priv | wg pubkey`; on the host add a
    `[Peer]` with the public key, `wg genpsk` PresharedKey and `AllowedIPs = 10.66.0.NN/32` (next free address from .10),
    `wg syncconf wg0 <(wg-quick strip wg0)`; add `<pubkey> <device-name>` to `/etc/platform/wg-peers.map`.
@@ -153,7 +161,18 @@ rotates with a new key id: add `waf/keys/<new>.pub` to the gateway image first, 
 
 `infra/platform.env` (gitignored, no secrets): `HUB_TAG`, `WAF_TAG`, `PANEL_TAG`, `POSTGRES_DB`,
 `POSTGRES_USER`, `WAF_KEY_ID`, optional `WAF_MODE` (default monitor), `WG_ADDR`,
-`INFRA_ALLOW_RESTARTS` (default 1), `INFRA_RESTART_ALLOW`, `HUB_PG_VOLUME`, `HUB_BACKUPS_VOLUME`.
+`INFRA_ALLOW_RESTARTS` (default 1), `INFRA_RESTART_ALLOW`, `HUB_PG_VOLUME`, `HUB_BACKUPS_VOLUME`,
+`PUBLIC_HOST` (D12) and, with the monitoring overlay, `JOURNAL_GID` (gid of `systemd-journal`). On the
+VPS the deploy scripts read it as `/etc/platform/platform.env` (`infra/deploy/deploy.conf.example`).
+
+11. **Monitoring (D9)**: `sudo bash infra/monitoring/integration/secrets.sh`, then the Telegram bot
+    token and chat id by hand; monitor roles with `monitoring/integration/{hub,waf}-monitor-role.sql`;
+    `/var/lib/node_exporter/textfile`; `monitoring/integration/nftables-monitoring.conf`;
+    `grafana.internal` is already in `mgmt/nginx.conf`, `pki/pki.sh` and the WireGuard hosts line
+    (re-issue the server certificate). Then `up -d` with `-f compose.monitoring.yml` and fire one test
+    alert to the real chat.
+12. **Backups (D10)**: `.docs/operations/backup-and-restore.md` (bucket with versioning or object lock,
+    restic password in two safe places, `infra/backup/install.sh --enable`).
 
 DATA SAFETY: the hub database volume is the existing external volume; never run this stack's `db`
 and the old stack's `db` at the same time (same data directory). `waf_db_data` holds panel config,

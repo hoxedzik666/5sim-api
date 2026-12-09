@@ -28,7 +28,7 @@ set -Eeuo pipefail
 umask 077
 
 PKI_DIR=${PKI_DIR:-"$HOME/platform-pki"}
-SERVER_NAMES=(waf.internal infra.internal hub-admin.internal)
+SERVER_NAMES=(waf.internal infra.internal hub-admin.internal grafana.internal)
 CA_DAYS=${CA_DAYS:-3650}          # 10 years; the keys stay offline
 LEAF_DAYS=${LEAF_DAYS:-397}       # stays under the 398/825-day limits browsers and Apple apply
 CRL_DAYS=${CRL_DAYS:-180}         # nginx rejects ALL clients once the CRL expires: renew before

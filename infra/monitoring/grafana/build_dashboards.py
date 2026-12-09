@@ -270,7 +270,9 @@ def redis() -> Board:
        [q("redis_memory_used_bytes", "{{db}}"), q("redis_memory_max_bytes > 0", "{{db}} max")], w=12, unit="bytes")
     ts(b, "Commands / s", "How busy is each instance?", [q("rate(redis_commands_processed_total[5m])", "{{db}}")], w=12, unit="ops")
     ts(b, "Keys", "How many keys (RQ jobs, waf keys)?", [q("sum by (db) (redis_db_keys)", "{{db}}")], w=12, unit="short")
-    ts(b, "Errors / s by type", "NOPERM = an ACL user tries a command it may not run; OOM = maxmemory reached",
+    ts(b, "Errors / s by type",
+       "NOPERM = an ACL user ran a command it may not run. Baseline: about 1 NOPERM per scrape from the exporter's "
+       "SLOWLOG GET, denied on purpose so slow-log arguments never leave Redis. OOM = maxmemory reached (writes refused)",
        [q("sum by (db, err) (rate(redis_errors_total[5m]))", "{{db}} {{err}}")], w=12, unit="ops")
     ts(b, "waf:events / waf:payloads length", "Stream sizes (MAXLEN ~1e6 / 2e5)", [q('redis_stream_length{db="waf"}', "{{stream}}")],
        w=12, unit="short")
