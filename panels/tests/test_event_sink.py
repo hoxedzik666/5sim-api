@@ -194,12 +194,19 @@ def test_trim_keeps_pending_and_drops_acked(engine, clean, redis_client):
         redis_client.xadd("waf:events", {"e": json.dumps(event(request_id=f"r{i}"))})
 
     assert redis_client.xlen("waf:events") == 320
+    calls = []
+    real_xtrim = redis_client.xtrim
+    redis_client.xtrim = lambda *a, **kw: calls.append(kw) or real_xtrim(*a, **kw)
     sink.trim()
+    redis_client.xtrim = real_xtrim
+    ev_call = next(c for c in calls if c.get("minid"))
+    floor = stuck_ids[0].decode() if isinstance(stuck_ids[0], bytes) else stuck_ids[0]
+    assert ev_call["minid"] == floor, "floor = oldest pending entry"
+    assert ev_call["limit"] == 0 and ev_call["approximate"] is True
     # XTRIM MINID ~ trims whole radix-tree nodes, so some acked entries may stay; pending ones always stay
     left = [eid for eid, _ in redis_client.xrange("waf:events")]
     assert set(stuck_ids) <= set(left)
     assert len(left) < 320, "300 acked entries span several nodes: at least one node must go"
-    assert min(left) <= min(stuck_ids)
     sink.trim()  # idempotent
     assert set(stuck_ids) <= {eid for eid, _ in redis_client.xrange("waf:events")}
 
@@ -211,7 +218,12 @@ def test_trim_exact_floor_and_missing_stream(engine, clean, redis_client):
     ids = [redis_client.xadd("waf:events", {"e": json.dumps(event(request_id=f"r{i}"))}) for i in range(5)]
     assert sink.trim().get("waf:events", 0) == 0  # nothing delivered yet: last-delivered-id is "$" at creation
     sink.handle(sink._read())
-    redis_client.xtrim("waf:events", minid=ids[0], approximate=False)  # sanity: exact MINID keeps the floor entry
-    assert redis_client.xlen("waf:events") == 5
+    calls = []
+    real_xtrim = redis_client.xtrim
+    redis_client.xtrim = lambda *a, **kw: calls.append(kw) or real_xtrim(*a, **kw)
     sink.trim()
-    assert redis_client.xlen("waf:events") <= 5
+    redis_client.xtrim = real_xtrim
+    last = ids[4].decode() if isinstance(ids[4], bytes) else ids[4]
+    assert [c["minid"] for c in calls] == [last], "nothing pending: floor = last delivered id"
+    assert last.encode() in [e if isinstance(e, bytes) else e.encode() for e, _ in redis_client.xrange("waf:events")]
+    assert "trimmed_events" not in sink.counts  # zero counts are not recorded

@@ -23,6 +23,10 @@ local sub, match, floor = string.sub, string.match, math.floor
 M.SCHEMA = 2
 M.PREFIX = "waf_event "
 M.MAX_PAYLOAD_IDS = 16
+-- The consumer's limits (panels/waf_panel/eventschema.py): an event over them is rejected whole, so the
+-- producer keeps the strongest matches instead of losing the event.
+M.MAX_MATCHES = 64
+M.MAX_SKIPPED = 32
 M.SIGNALS = { honeypot = true, canary = true, scanner = true, ["404-burst"] = true, ratelimit = true }
 M.REP_STATES = { clean = true, watch = true, suspicious = true, confirmed = true }
 M.WOULD = { allow = true, deceive = true, challenge = true }
@@ -38,11 +42,31 @@ end
 M.path_only = path_only
 
 local function matches_of(decision, array_mt)
+  local list = decision.matches or {}
+  local order = {}
+  for i = 1, #list do order[i] = i end
+  if #order > M.MAX_MATCHES then  -- highest score first, rule order on ties
+    local function sc(i) local v = list[i].score; return type(v) == "number" and v == v and v or 0 end
+    table.sort(order, function(a, b)
+      local sa, sb = sc(a), sc(b)
+      if sa ~= sb then return sa > sb end
+      return a < b
+    end)
+    for i = #order, M.MAX_MATCHES + 1, -1 do order[i] = nil end
+    table.sort(order)
+  end
   local matches = {}
-  for i, m in ipairs(decision.matches or {}) do
+  for i, k in ipairs(order) do
+    local m = list[k]
     matches[i] = { id = m.id, category = m.category, score = m.score, stage = m.stage, target = m.target }
   end
   return setmetatable(matches, array_mt)
+end
+
+local function skipped_of(decision, array_mt)
+  local list, out = decision.skipped or {}, {}
+  for i = 1, math.min(#list, M.MAX_SKIPPED) do out[i] = list[i] end
+  return setmetatable(out, array_mt)
 end
 
 local function build_v1(request, decision, ctx)
@@ -61,7 +85,7 @@ local function build_v1(request, decision, ctx)
     score_total = decision.score_total,
     ruleset_version = decision.ruleset_version,
     ratelimited = decision.ratelimited and true or false,
-    skipped = setmetatable(decision.skipped or {}, ctx.array_mt),
+    skipped = skipped_of(decision, ctx.array_mt),
     matches = matches_of(decision, ctx.array_mt),
   }
 end
@@ -141,7 +165,7 @@ function M.build(request, decision, ctx)
     score_total = decision.score_total,
     ruleset_version = decision.ruleset_version or "",
     ratelimited = decision.ratelimited and true or false,
-    skipped = setmetatable(decision.skipped or {}, ctx.array_mt),
+    skipped = skipped_of(decision, ctx.array_mt),
     matches = matches_of(decision, ctx.array_mt),
     app = app_id(decision.app),
     reputation = reputation_of(decision.reputation),

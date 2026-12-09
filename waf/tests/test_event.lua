@@ -52,4 +52,20 @@ function T.legacy_core_decision_still_builds_schema1(t)
   local e = event.build({ uri = "/" }, d, { array_mt = json.array_mt })
   t.eq(e.schema, 1); t.eq(e.app, nil); t.eq(e.signals, nil)
 end
+function T.match_and_skip_lists_are_capped_at_consumer_limits(t)
+  local matches, skipped = {}, {}
+  for i = 1, 100 do
+    matches[i] = { id = "WAF-" .. i, category = "sqli", score = (i == 90) and 99 or 5, stage = "validated", target = "args" }
+    skipped[i] = "WAF-S" .. i
+  end
+  local e = event.build({ uri = "/" }, v2({ matches = matches, skipped = skipped }), { array_mt = json.array_mt })
+  t.eq(#e.matches, event.MAX_MATCHES); t.eq(#e.skipped, event.MAX_SKIPPED)
+  local ids = {}
+  for _, m in ipairs(e.matches) do ids[m.id] = true end
+  t.ok(ids["WAF-90"], "the strongest match survives the cap")
+  t.eq(e.matches[1].id, "WAF-1", "kept in rule order"); t.eq(e.matches[#e.matches].id, "WAF-90")
+  t.eq(e.skipped[1], "WAF-S1")
+  local small = event.build({ uri = "/" }, v2({ matches = { matches[1], matches[2] } }), { array_mt = json.array_mt })
+  t.eq(#small.matches, 2); t.eq(small.matches[2].id, "WAF-2")
+end
 return T

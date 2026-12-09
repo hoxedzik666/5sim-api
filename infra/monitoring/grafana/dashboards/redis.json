@@ -361,7 +361,7 @@
         "type": "prometheus",
         "uid": "${prometheus}"
       },
-      "description": "Stream sizes (MAXLEN ~1e6 / 2e5)",
+      "description": "Stream sizes (MAXLEN ~120k / 50k; the sink trims stored entries every 30 s)",
       "fieldConfig": {
         "defaults": {
           "unit": "short"

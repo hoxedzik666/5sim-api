@@ -96,7 +96,9 @@ the container command):
 Keys:
 
 - `waf:config:current` — string, JSON envelope (section 5). Only `publisher` writes it.
-- `waf:events` — stream, entries `XADD waf:events MAXLEN ~ 120000 * e <event JSON, schema 2>`.
+- `waf:events` — stream, entries `XADD waf:events MAXLEN ~ 120000 * e <event JSON, schema 2>`. The
+  producer keeps the consumer's limits: at most 64 `matches` (highest score first, rule order kept) and
+  32 `skipped`; event-sink rejects a larger event whole.
 - `waf:payloads` — stream, entries `XADD waf:payloads MAXLEN ~ 50000 * p <payload entry JSON>`; the
   entry is the `waf.payload_cache` entry (`id, rule, category, target, app, stage, first, last,
   count[, excerpt_b64, display, ips]`). Pushed when an entry is created and at most once per minute

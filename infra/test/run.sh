@@ -409,7 +409,10 @@ t2_public() {
     # XINFO ... FULL lists entries oldest first, and the panel ACL has no XRANGE: size COUNT to the stream so
     # the newest entries are included even on a stack that kept earlier events (run.sh up keeps volumes).
     local xlen; xlen=$(printf 'XLEN waf:events\n' | redis_as panel 2>&1 | grep -E '^[0-9]+$' | tail -1)
-    local stream; stream=$(printf 'XINFO STREAM waf:events FULL COUNT %d\n' "$(( ${xlen:-0} + 100 ))" | redis_as panel 2>&1)
+    # Capped at 20000: past that the stream is far beyond this run's entries (MAXLEN ~ 120000) and the 2.6
+    # fallback (stored row from the stream id) covers what XINFO no longer reaches.
+    local count=$(( ${xlen:-0} + 100 )); (( count > 20000 )) && count=20000
+    local stream; stream=$(printf 'XINFO STREAM waf:events FULL COUNT %d\n' "$count" | redis_as panel 2>&1)
     for kind in sqli xss traversal; do
         r=${ATT_RAY[$kind]}
         local line; line=$(grep -F "\"$r\"" <<< "$stream" | head -1)
@@ -606,13 +609,15 @@ PY
         echo "W2 (workaround): $(psql_waf 'GRANT SELECT (id) ON waf.audit_events TO waf_publisher')"
     fi
     local before; before=$(gw_get /healthz "$(ray)" "www.$PUBLIC_HOST")
+    # Wait for a serial above the one before each publish (a count would pass at once on a re-run).
+    local s0; s0=$(psql_waf "select coalesce(max(serial), 0) from waf.published_snapshots")
     import_cfg "$va"
     out=$(mc panel-publish --state "$V2TEST_DIR/run/totp-state.json" --email "$OWNER_EMAIL" --password-file "$pwf" \
         --cert "$V2TEST_DIR/clients/owner-laptop.crt" --key "$V2TEST_DIR/clients/owner-laptop.key" 2>&1 | tail -1)
     ok "$([[ $(jf "$out" login) == ok ]]; echo $?)" 5.2 "owner signs in through mgmt-gateway (password + TOTP enrolment) and requests a publish" "$out"
 
     local s1=""
-    wait_for 70 bash -c "[[ \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c 'select count(*) from waf.published_snapshots') -ge 1 ]]" \
+    wait_for 70 bash -c "[[ \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c 'select coalesce(max(serial), 0) from waf.published_snapshots') -gt ${s0:-0} ]]" \
         && s1=$(psql_waf "select max(serial) from waf.published_snapshots")
     local e1; e1=$(envelope_get); local rs1; rs1=$(envelope_serial <<< "$e1")
     printf '%s' "$e1" > "$V2TEST_DIR/run/env1.json"
@@ -626,11 +631,12 @@ PY
     ok "$([[ $(jf "$before" status) == 404 && $after == 200 ]]; echo $?)" 5.4 "gateway accepted the signed snapshot (www.$PUBLIC_HOST: 404 decoy before, 200 after)" "before=$(jf "$before" status) after=${after:-unchanged} rejected_lines=$(logs_of waf-gateway | grep -c config_rejected)"
 
     # Version B: deny /contact (tightening) -> second publish, behaviour change again.
+    s0=${s1:-$(psql_waf "select coalesce(max(serial), 0) from waf.published_snapshots")}
     import_cfg "$vb"
     out=$(mc panel-publish --state "$V2TEST_DIR/run/totp-state.json" --email "$OWNER_EMAIL" --password-file "$pwf" \
         --cert "$V2TEST_DIR/clients/owner-laptop.crt" --key "$V2TEST_DIR/clients/owner-laptop.key" 2>&1 | tail -1)
     local s2=""
-    wait_for 40 bash -c "[[ \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c 'select count(*) from waf.published_snapshots') -ge 2 ]]" \
+    wait_for 40 bash -c "[[ \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c 'select coalesce(max(serial), 0) from waf.published_snapshots') -gt ${s0:-0} ]]" \
         && s2=$(psql_waf "select max(serial) from waf.published_snapshots")
     local blocked=""
     for i in $(seq 15); do
@@ -694,6 +700,7 @@ publish_baseline() {
 
 cmd_reset_config() {
     guard
+    [[ -f $V2TEST_DIR/compose.env ]] || die "not prepared/up"
     [[ -f $V2TEST_DIR/run/totp-state.json ]] || die "no panel session state yet (run.sh test 5 enrols the owner first)"
     publish_baseline
 }
@@ -814,5 +821,5 @@ case ${1:-} in
     test) shift; cmd_test "${1:-all}" ;;
     down) shift; cmd_down "${1:-}" ;;
     all) cmd_build && cmd_up && { cmd_test; rc=$?; cmd_down; exit $rc; } ;;
-    *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -32,7 +32,7 @@
 --                      (IPv6) and never overlapping private, loopback, link-local, CGNAT, IPv4-mapped
 --                      or WireGuard ranges (threat model C3: a broken real-IP setup must not turn an
 --                      allowlist entry into "allow everyone")
--- Path checks lowercase the path, drop ?query/#fragment, decode %XX once, map "\\" to "/", remove
+-- Path checks lowercase the path, drop ?query/#fragment, decode %XX (1..3 rounds, every reading), map "\\" to "/", remove
 -- dot segments and collapse repeated slashes, so they err towards matching. A non-string path, or one
 -- whose path part exceeds MAX_NORM_PATH bytes, counts as matching when the list is not empty (deny: fail
 -- closed; never_deceive: an honest answer instead of a decoy) and as NOT public for public_paths.
@@ -251,29 +251,24 @@ function M.match(compiled, host)
   return nil
 end
 
--- Lowercase, drop ?query/#fragment, decode %XX once, treat "\\" as "/", then remove dot segments
--- (RFC 3986 5.2.4: "." dropped, ".." pops; never above the root) and empty segments.
+-- Path readings. The backend gets the raw path and may decode it once (Werkzeug, nginx), twice, or
+-- treat ";params" as path parameters (Tomcat, Jetty). Every plausible reading is computed and the
+-- caller is conservative in both directions: denied / never_deceive if ANY reading matches, public only
+-- if ALL readings are public. A single over-decoded reading would let "/admin/%252e%252e/static/x"
+-- (once decoded: under /admin) pass as public.
+-- Each reading: lowercase, drop ?query/#fragment, decode %XX 1..3 rounds (stop when stable, like
+-- normalize.urldecode_multi), "\\" as "/", optionally drop ";params" per segment, then remove dot
+-- segments (RFC 3986 5.2.4: "." dropped, ".." pops; never above the root) and empty segments.
 -- Returns nil when the path (without query) is longer than MAX_NORM_PATH: truncating it could cut off
 -- dot segments ("/static/<4 KB>/../../admin") and change what the path resolves to, so callers fail
 -- closed instead (deny/never_deceive: matching; public_paths: not public).
-local function norm_path(path)
-  path = match(path, "^[^?#]*")
-  if #path > M.MAX_NORM_PATH then return nil end
-  -- Decode like the detector (normalize.urldecode_multi: up to 3 rounds, stop when stable) so that a
-  -- double-encoded "%252e%252e" cannot classify differently from what a double-decoding backend sees.
-  for _ = 1, 3 do
-    local decoded = gsub(path, "%%(%x%x)", function(hex) return char(tonumber(hex, 16)) end)
-    if decoded == path then break end
-    path = decoded
-  end
-  path = lower(gsub(path, "\\", "/"))
-  local segs, n = {}, 0
+local function resolve(path, strip_params)
+  local segs, n, last = {}, 0, nil
   for raw in path:gmatch("[^/]+") do
-    -- ";params" are dropped per segment, so "..;" counts as ".." and "admin;x" as "admin" (Tomcat/Jetty
-    -- semantics, the strictest backend reading).
-    local seg = match(raw, "^[^;]*")
+    local seg = strip_params and match(raw, "^[^;]*") or raw
+    last = seg
     if seg == "" then
-      -- "/;x/" is an empty segment
+      -- "/;x/" is an empty segment once its params are dropped
     elseif seg == ".." then
       if n > 0 then segs[n] = nil; n = n - 1 end
     elseif seg ~= "." then
@@ -281,18 +276,43 @@ local function norm_path(path)
     end
   end
   local out = "/" .. table.concat(segs, "/")
-  if n > 0 and (sub(path, -1) == "/" or match(path, "/%.%.?$")) then out = out .. "/" end
+  -- A directory-like ending keeps its slash: "x/", or a last segment that is ".", ".." or empty
+  -- ("/secret/x/..;" and "/secret/;x" both mean "/secret/" to a Tomcat-style backend).
+  if n > 0 and (sub(path, -1) == "/" or last == "" or last == "." or last == "..") then out = out .. "/" end
   return out
 end
+
+local function norm_paths(path)
+  path = match(path, "^[^?#]*")
+  if #path > M.MAX_NORM_PATH then return nil end
+  local out, seen = {}, {}
+  local function add(p)
+    if not seen[p] then seen[p] = true; out[#out + 1] = p end
+  end
+  local cur = path
+  for _ = 1, 3 do
+    local decoded = gsub(cur, "%%(%x%x)", function(hex) return char(tonumber(hex, 16)) end)
+    local stage = lower(gsub(decoded, "\\", "/"))
+    add(resolve(stage, false))
+    add(resolve(stage, true))
+    if decoded == cur then break end
+    cur = decoded
+  end
+  return out
+end
+M._norm_paths = norm_paths  -- tests
 
 local function prefix_match(list, path)
   if #list == 0 then return false end
   if type(path) ~= "string" then return true end
-  local p = norm_path(path)
-  if not p then return true end
-  for i = 1, #list do
-    local pre = list[i]
-    if sub(p, 1, #pre) == pre then return true end
+  local ps = norm_paths(path)
+  if not ps then return true end
+  for j = 1, #ps do
+    local p = ps[j]
+    for i = 1, #list do
+      local pre = list[i]
+      if sub(p, 1, #pre) == pre then return true end
+    end
   end
   return false
 end
@@ -307,16 +327,7 @@ function M.never_deceive(app, path)
   return prefix_match(app.never_deceive_lc or lower_list(app.never_deceive), path)
 end
 
--- public_paths: entry "/" = the root only, entry ending in "/" = prefix, anything else = exact match,
--- all on the normalised path. An empty or absent list means "no restriction" (every path not in
--- deny_paths is proxied, the behaviour before public_paths was enforced).
-function M.path_public(app, path)
-  if type(app) ~= "table" then return false end
-  local list = app.public_lc or lower_list(app.public_paths)
-  if #list == 0 then return true end
-  if type(path) ~= "string" then return false end
-  local p = norm_path(path)
-  if not p then return false end
+local function public_one(list, p)
   for i = 1, #list do
     local entry = list[i]
     if entry == "/" then
@@ -328,6 +339,22 @@ function M.path_public(app, path)
     end
   end
   return false
+end
+
+-- public_paths: entry "/" = the root only, entry ending in "/" = prefix, anything else = exact match,
+-- on every reading of the path (all must be public). An empty or absent list means "no restriction"
+-- (every path not in deny_paths is proxied, the behaviour before public_paths was enforced).
+function M.path_public(app, path)
+  if type(app) ~= "table" then return false end
+  local list = app.public_lc or lower_list(app.public_paths)
+  if #list == 0 then return true end
+  if type(path) ~= "string" then return false end
+  local ps = norm_paths(path)
+  if not ps then return false end
+  for j = 1, #ps do
+    if not public_one(list, ps[j]) then return false end
+  end
+  return true
 end
 
 return M

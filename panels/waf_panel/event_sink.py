@@ -240,24 +240,36 @@ class Sink:
         out: dict[str, int] = {}
         for stream in STREAMS:
             try:
-                groups = self.redis.xinfo_groups(stream)
-            except ResponseError:  # stream does not exist (yet)
-                continue
-            floor: tuple[int, int] | None = None
-            for g in groups or []:
-                name = _field(g, "name")
-                if _int(_field(g, "pending")) > 0:
-                    cand = _parse_id(_field(self.redis.xpending(stream, name), "min"))
-                else:
-                    cand = _parse_id(_field(g, "last-delivered-id"))
-                if cand is None:  # unreadable id: keep everything rather than guess
-                    floor = (0, 0)
-                    break
-                floor = cand if floor is None else min(floor, cand)
-            if floor is None or floor == (0, 0):
-                continue
-            out[stream] = int(self.redis.xtrim(stream, minid=f"{floor[0]}-{floor[1]}", approximate=True) or 0)
+                floor = self._trim_floor(stream)
+                if floor is None:
+                    continue
+                # LIMIT 0: no cap on the work of one call (the implicit cap for "~" is 100 x node size, about
+                # 10000 entries, which a flood can outrun at one call per 30 s).
+                out[stream] = int(self.redis.xtrim(stream, minid=f"{floor[0]}-{floor[1]}", approximate=True,
+                                                   limit=0) or 0)
+            except ResponseError as exc:  # stream missing, NOGROUP race, or an ACL without XPENDING yet
+                self.counts[f"trim_error_{type(exc).__name__}"] += 1
         return out
+
+    def _trim_floor(self, stream: str) -> tuple[int, int] | None:
+        """Lowest id any group still needs; None = trim nothing (no groups, nothing delivered, unreadable)."""
+        try:
+            groups = self.redis.xinfo_groups(stream)
+        except ResponseError:  # stream does not exist (yet)
+            return None
+        floor: tuple[int, int] | None = None
+        for g in groups or []:
+            name = _field(g, "name")
+            if name is None:
+                return None
+            if _int(_field(g, "pending")) > 0:
+                cand = _parse_id(_field(self.redis.xpending(stream, name), "min"))
+            else:
+                cand = _parse_id(_field(g, "last-delivered-id"))
+            if cand is None or cand == (0, 0):  # unreadable or nothing delivered: keep everything
+                return None
+            floor = cand if floor is None else min(floor, cand)
+        return floor
 
     # ── retention (D5) ───────────────────────────────────────────────────────────────────────────
     def retention(self) -> dict[str, int]:
@@ -308,7 +320,8 @@ class Sink:
         if clock - self.last_trim >= TRIM_EVERY_S:
             self.last_trim = clock
             for stream, n in self.trim().items():
-                self.counts[f"trimmed_{stream.split(':', 1)[1]}"] += n
+                if n:
+                    self.counts[f"trimmed_{stream.split(':', 1)[1]}"] += n
         batches = self._claim() or self._read()
         handled = self.handle(batches) if batches else 0
         if clock - self.last_report >= 60 and self.counts:

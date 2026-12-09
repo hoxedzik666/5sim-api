@@ -61,6 +61,9 @@ M.CONFIG_KEY = "waf:config:current"
 -- Sized so both full streams fit waf-redis' maxmemory 200mb with room for the config key: measured
 -- ~0.7 KiB per event entry, ~1 KiB per payload entry (256-byte excerpt) -> ~85 MB + ~50 MB.
 -- Above it Redis would refuse writes (noeviction), which also blocks config publishing.
+-- Worst case is larger: an event with event.MAX_MATCHES (64) matches is ~6.7 KB, so a sustained flood of such
+-- requests while event-sink is stopped fills maxmemory near 30000 entries. RedisMemoryNearMax (85 %),
+-- RedisRejectingWrites and WafEventSinkLag* fire before or at that point; the gateway keeps serving.
 M.EVENTS_STREAM, M.EVENTS_MAXLEN = "waf:events", 120000
 M.PAYLOADS_STREAM, M.PAYLOADS_MAXLEN = "waf:payloads", 50000
 M.MAX_EVENTS = 5000          -- queued events (waf_queue, ~1 KB each)

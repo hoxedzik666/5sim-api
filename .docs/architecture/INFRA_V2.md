@@ -356,7 +356,7 @@ separate from events (the event schema forbids payloads).
   an Ed25519 verifier in the image (`lua-resty-openssl`; to be confirmed for the pinned OpenResty). Invalid -> keep the previous config, log ERR, report
   `config_rejected` to the panel. Rules on disk remain the bootstrap if Redis is down.
 - Events: the log phase queues events in a shared dict; the timer `XADD`s them to the Redis stream
-  `waf:events` (`MAXLEN ~ 1e6`); `event-sink` moves them into `waf-db` (partitioned by day,
+  `waf:events` (`MAXLEN ~ 120000`, trimmed by `event-sink` below its oldest pending entry); `event-sink` moves them into `waf-db` (partitioned by day,
   retention **[owner]**, default 30 days, client IPs truncated after 7 days). The `waf_event`
   error-log line stays as the fallback. Sink lag and stream trimming are alerted on, and repeated
   identical events are aggregated, so a flood cannot quietly evict the evidence (threat model M7).
