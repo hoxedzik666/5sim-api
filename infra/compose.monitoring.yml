@@ -167,6 +167,9 @@ services:
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
       GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
       GF_LOG_MODE: console
+      # Grafana Live needs a WebSocket upgrade through mgmt-gateway, whose proxy headers are http-level
+      # only (a location-level Upgrade header would drop them all); dashboards refresh by polling.
+      GF_LIVE_MAX_CONNECTIONS: "0"
       GF_PATHS_PROVISIONING: /etc/grafana/provisioning
     secrets: [grafana_admin_password, grafana_secret_key]
     volumes:
@@ -242,6 +245,9 @@ services:
       - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+|var/lib/containerd/.+)($$|/)
       - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tracefs|tmpfs)$$
       - --no-collector.wifi
+      # platform-backup metrics (backup.prom, backup_unit_failures.prom; D10,
+      # .docs/operations/backup-and-restore.md section 7), written by root-run backup jobs.
+      - --collector.textfile.directory=/textfile
     # Bridge network, not host network: nothing listens on a host interface. Trade-off: network
     # counters are the container's own (host NIC traffic is not visible); disk, memory, CPU, load,
     # filesystems and OOM kills are the host's.
@@ -249,6 +255,7 @@ services:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
       - /:/rootfs:ro,rslave
+      - /var/lib/node_exporter/textfile:/textfile:ro   # created by infra/backup/install.sh (0755, files 0644)
     networks: [monitoring]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/"]

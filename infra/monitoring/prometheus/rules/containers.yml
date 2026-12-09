@@ -80,12 +80,14 @@ groups:
   - name: host-status
     rules:
       - alert: BackupTooOld
-        expr: time() - platform_backup_last_time_seconds > 26 * 3600
+        # Local dump files on disk (backups.json via infra-status), an independent cross-check of the
+        # backup job's own metrics (backup.yml). Backups are hourly (D10, RPO 1 h): 2.5 h = two missed runs.
+        expr: time() - platform_backup_last_time_seconds > 2.5 * 3600
         for: 15m
-        labels: {severity: critical, owner: owner}
+        labels: {severity: warning, owner: owner}
         annotations:
-          summary: "newest {{ $labels.database }} backup is {{ $value | humanizeDuration }} old (> 26 h)"
-          runbook: "`ls -lt /opt/5sim-api/backups | head`; run the backup by hand (scripts/backup.sh, TARGET=waf for waf-db) and check the backup timer/cron log"
+          summary: "newest local {{ $labels.database }} dump file is {{ $value | humanizeDuration }} old (> 2.5 h)"
+          runbook: "`systemctl status platform-backup.timer platform-backup.service`; `journalctl -t platform-backup -n 100`; BACKUP_SOURCES in /etc/platform/platform-status.env points at the local dump directory?"
       - alert: BackupMissing
         expr: (absent(platform_backup_last_time_seconds{database="hub"}) or absent(platform_backup_last_time_seconds{database="waf"})) and on () (max(platform_host_status_file_ok{file="backups"}) == 1)
         for: 30m
@@ -93,13 +95,6 @@ groups:
         annotations:
           summary: "no backup file listed for database {{ $labels.database }}"
           runbook: "BACKUP_SOURCES in /etc/platform/platform-status.env matches the backup directory/glob? Run scripts/backup.sh"
-      - alert: RestoreTestOld
-        expr: time() - platform_backup_restore_test_time_seconds > 35 * 86400
-        for: 1h
-        labels: {severity: info, owner: owner}
-        annotations:
-          summary: "last successful restore test {{ $value | humanizeDuration }} ago"
-          runbook: "Run the restore test into a scratch database and touch /var/lib/platform/last_restore_test"
       - alert: CertificateExpiringSoon
         # Certificates and the client CRL (not_after = nextUpdate). < 21 days.
         expr: platform_cert_not_after_time_seconds - time() < 21 * 86400

@@ -40,7 +40,7 @@ groups:
           summary: "Redis {{ $labels.db }} at {{ $value | humanizePercentage }} of maxmemory"
           runbook: "waf-redis is noeviction: at 100% XADD fails and events go to the error log. Check redis_stream_length / sink lag; hub: RQ backlog (HubRqQueueBacklog)"
       - alert: RedisRejectingWrites
-        expr: increase(redis_errorstat_total{err="OOM"}[10m]) > 0
+        expr: increase(redis_errors_total{err="OOM"}[10m]) > 0
         for: 0m
         labels: {severity: critical, owner: owner}
         annotations:
