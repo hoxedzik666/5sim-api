@@ -208,6 +208,24 @@ tests:
       exp_annotations:
         summary: host status file wireguard.json missing or invalid
         runbook: '`ls -l /var/lib/platform/status/`; run `/usr/local/sbin/platform-status` by hand and read its stderr'
+- name: BackupTooOld
+  interval: 1m
+  input_series:
+  - series: platform_backup_last_time_seconds{database="hub", job="infra-status", instance="infra-status"}
+    values: '0x200'
+  alert_rule_test:
+  - eval_time: 170m
+    alertname: BackupTooOld
+    exp_alerts:
+    - exp_labels:
+        database: hub
+        job: infra-status
+        instance: infra-status
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: newest local hub dump file is 2h 50m 0s old (> 2.5 h)
+        runbook: '`systemctl status platform-backup.timer platform-backup.service`; `journalctl -t platform-backup -n 100`; BACKUP_SOURCES in /etc/platform/platform-status.env points at the local dump directory?'
 - name: BackupMissing
   interval: 1m
   input_series:
@@ -825,3 +843,96 @@ tests:
       exp_annotations:
         summary: Loki has received no log lines for 15 min
         runbook: Alloy healthy? JOURNAL_GID right? Journal persistent (/var/log/journal exists)? Log alerts (fail-open, config_rejected) are blind meanwhile
+- name: BackupOffsiteStale
+  interval: 1m
+  input_series:
+  - series: platform_backup_last_success_timestamp_seconds{job="node", instance="host", kind="offsite"}
+    values: '0x200'
+  alert_rule_test:
+  - eval_time: 165m
+    alertname: BackupOffsiteStale
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        kind: offsite
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: last successful off-site backup was 2h 45m 0s ago (RPO 1 h)
+        runbook: '`systemctl status platform-backup.timer platform-backup.service`; `journalctl -t platform-backup -n 100`; /var/lib/platform/backup/status.json last_run.stage/error (locked, repo_missing,
+          wrong_password, S3 credentials)'
+- name: BackupRunFailed
+  interval: 1m
+  input_series:
+  - series: platform_backup_last_run_success{job="node", instance="host", kind="backup"}
+    values: '0x5'
+  - series: platform_backup_last_run_success{job="node", instance="host", kind="check"}
+    values: 1x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: BackupRunFailed
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        kind: backup
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: the last backup run failed
+        runbook: status.json last_run.error; `journalctl -t platform-backup -n 100`; run `/usr/local/lib/platform-backup/backup.sh run` by hand; BackupOffsiteStale pages if the next run fails too
+- name: BackupVerificationFailed
+  interval: 1m
+  input_series:
+  - series: platform_backup_last_run_success{job="node", instance="host", kind="restore_verify"}
+    values: '0x5'
+  - series: platform_backup_last_run_success{job="node", instance="host", kind="backup"}
+    values: 1x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: BackupVerificationFailed
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        kind: restore_verify
+        severity: critical
+        owner: owner
+      exp_annotations:
+        summary: 'the last backup restore_verify failed: backups may not be restorable'
+        runbook: status.json last_check / last_restore (error code, failing database/check); `journalctl -t platform-backup -n 200`; re-run `backup.sh check` or `restore-verify.sh`; do not prune until resolved
+- name: BackupUnitFailed
+  interval: 1m
+  input_series:
+  - series: platform_backup_unit_failed_timestamp_seconds{job="node", instance="host", unit="platform-backup.service"}
+    values: 60x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: BackupUnitFailed
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        unit: platform-backup.service
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: systemd unit platform-backup.service failed 4m 0s ago
+        runbook: '`systemctl status platform-backup.service`; `journalctl -u platform-backup.service -n 100`'
+- name: BackupMetricsMissing
+  interval: 1m
+  input_series:
+  - series: up{job="node", instance="host"}
+    values: 1x40
+  alert_rule_test:
+  - eval_time: 31m
+    alertname: BackupMetricsMissing
+    exp_alerts:
+    - exp_labels:
+        kind: offsite
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: no platform-backup metrics (backup.prom) in node-exporter
+        runbook: '`ls -l /var/lib/node_exporter/textfile/`; was infra/backup/install.sh run? node-exporter mounts the dir read-only at /textfile; first backup run done?'

@@ -6,41 +6,6 @@ rule_files:
 - ../rules/*.yml
 evaluation_interval: 1h
 tests:
-- name: BackupTooOld
-  interval: 1h
-  input_series:
-  - series: platform_backup_last_time_seconds{database="hub", job="infra-status", instance="infra-status"}
-    values: '0x40'
-  alert_rule_test:
-  - eval_time: 28h
-    alertname: BackupTooOld
-    exp_alerts:
-    - exp_labels:
-        database: hub
-        job: infra-status
-        instance: infra-status
-        severity: critical
-        owner: owner
-      exp_annotations:
-        summary: newest hub backup is 1d 4h 0m 0s old (> 26 h)
-        runbook: '`ls -lt /opt/5sim-api/backups | head`; run the backup by hand (scripts/backup.sh, TARGET=waf for waf-db) and check the backup timer/cron log'
-- name: RestoreTestOld
-  interval: 1h
-  input_series:
-  - series: platform_backup_restore_test_time_seconds{job="infra-status", instance="infra-status"}
-    values: '0x900'
-  alert_rule_test:
-  - eval_time: 37d
-    alertname: RestoreTestOld
-    exp_alerts:
-    - exp_labels:
-        job: infra-status
-        instance: infra-status
-        severity: info
-        owner: owner
-      exp_annotations:
-        summary: last successful restore test 37d 0h 0m 0s ago
-        runbook: Run the restore test into a scratch database and touch /var/lib/platform/last_restore_test
 - name: WireGuardPeerStale
   interval: 1h
   input_series:
@@ -59,3 +24,39 @@ tests:
       exp_annotations:
         summary: WireGuard peer old-phone has had no handshake for 30+ days
         runbook: 'Still needed? If not or the device is lost: `wg set wg0 peer <pubkey> remove`, remove from wg0.conf and wg-peers.map, revoke its client certificate (README lost-device runbook)'
+- name: BackupCheckStale
+  interval: 1h
+  input_series:
+  - series: platform_backup_last_success_timestamp_seconds{job="node", instance="host", kind="check"}
+    values: '0x300'
+  alert_rule_test:
+  - eval_time: 9d
+    alertname: BackupCheckStale
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        kind: check
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: last successful restic check was 9d 0h 0m 0s ago (weekly expected)
+        runbook: '`systemctl list-timers ''platform-backup*''`; `systemctl status platform-backup-check.service`; run `backup.sh check`'
+- name: BackupRestoreVerifyStale
+  interval: 1h
+  input_series:
+  - series: platform_backup_last_success_timestamp_seconds{job="node", instance="host", kind="restore_verify"}
+    values: '0x300'
+  alert_rule_test:
+  - eval_time: 9d
+    alertname: BackupRestoreVerifyStale
+    exp_alerts:
+    - exp_labels:
+        job: node
+        instance: host
+        kind: restore_verify
+        severity: warning
+        owner: owner
+      exp_annotations:
+        summary: last successful restore verification was 9d 0h 0m 0s ago (weekly expected)
+        runbook: '`systemctl status platform-backup-verify.service`; run `restore-verify.sh` (backup-and-restore.md section 8)'

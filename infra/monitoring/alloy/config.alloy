@@ -3,7 +3,7 @@
 // covers every container and the host's own units (sshd, wg-quick, platform-status, docker).
 //
 // Labels (low cardinality, log-analysis skill): unit, container, service (Compose service from the
-// container name platform-<service>-<n>), level (journal priority). Never request data as labels.
+// container name platform-<service>-<n>), level (journal priority), syslog_identifier. Never request data as labels.
 
 loki.relabel "journal" {
   forward_to = []
@@ -24,6 +24,12 @@ loki.relabel "journal" {
   rule {
     source_labels = ["__journal_priority_keyword"]
     target_label  = "level"
+  }
+  // Host units' SYSLOG_IDENTIFIER (platform-backup, sshd, platform-status ...); for containers it
+  // equals the journald tag (= container name), so it adds no cardinality.
+  rule {
+    source_labels = ["__journal_syslog_identifier"]
+    target_label  = "syslog_identifier"
   }
 }
 
