@@ -113,6 +113,30 @@ services:
           memory: 128m
           pids: 64
 
+  loki-init:
+    # One-shot: a fresh named volume at /loki is root-owned (in the image only /loki/rules* belong to
+    # 10001), so Loki could not create /loki/chunks. Chowns the volume's top directory only (not -R),
+    # as root with CHOWN as the single capability, no network, then exits. busybox from the pinned
+    # Prometheus image (the Loki image is distroless).
+    image: prom/prometheus:v3.8.0@sha256:d936808bdea528155c0154a922cd42fd75716b8bb7ba302641350f9f3eaeba09
+    user: "0:0"
+    entrypoint: ["chown", "10001:10001", "/loki"]
+    command: []
+    restart: "no"
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    logging: *mon-logging
+    labels:
+      platform.plane: monitoring
+    volumes:
+      - loki_data:/loki
+    healthcheck:
+      disable: true                       # one-shot; completion is the signal
+    deploy: *exporter-limits
+
   loki:
     <<: *mon-hardening
     image: grafana/loki:3.6.0@sha256:6a705de65df88aa0d90a44779606b0042722c86637335a73858f65f9fe9f9557
@@ -136,6 +160,9 @@ services:
           cpus: "1.0"
           memory: 1g
           pids: 256
+    depends_on:
+      loki-init:
+        condition: service_completed_successfully
 
   grafana:
     <<: *mon-hardening

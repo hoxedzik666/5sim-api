@@ -6,7 +6,7 @@ groups:
         # infra/backup/lib/common.sh alert(): "platform-backup[<mode>]: ALERT <code>" at priority err;
         # the log-based twin of BackupRunFailed / BackupVerificationFailed (works even when the
         # textfile metrics are not written).
-        expr: sum by (syslog_identifier) (count_over_time({syslog_identifier="platform-backup"} |= "ALERT" [30m])) > 0
+        expr: 'sum by (syslog_identifier) (count_over_time({syslog_identifier="platform-backup"} |= "ALERT" [30m])) > 0'
         for: 0m
         labels: {severity: warning, owner: owner}
         annotations:

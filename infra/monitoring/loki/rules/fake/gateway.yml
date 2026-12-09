@@ -7,35 +7,35 @@ groups:
     rules:
       - alert: WafFailOpen
         # Lua error in evaluate: the request passed uninspected (INFRA_V2 6.11).
-        expr: sum by (service) (count_over_time({service="waf-gateway"} |= "waf: evaluation_error" [5m])) > 0
+        expr: 'sum by (service) (count_over_time({service="waf-gateway"} |= "waf: evaluation_error" [5m])) > 0'
         for: 1m
         labels: {severity: critical, owner: owner}
         annotations:
           summary: "waf-gateway failed open {{ $value }} time(s) in 5 min (evaluation_error)"
           runbook: "Grafana Explore {service=\"waf-gateway\"} |= \"evaluation_error\"; recent ruleset/snapshot change? roll back the config in the WAF panel; openresty-debugging"
       - alert: WafConfigNotLoaded
-        expr: sum by (service) (count_over_time({service="waf-gateway"} |= "waf: config not loaded" [5m])) > 0
+        expr: 'sum by (service) (count_over_time({service="waf-gateway"} |= "waf: config not loaded" [5m])) > 0'
         for: 0m
         labels: {severity: critical, owner: owner}
         annotations:
           summary: "waf-gateway refuses requests: config not loaded"
           runbook: "Image config broken (init failed): journal of platform-waf-gateway-1 since start; roll back WAF_TAG"
       - alert: WafConfigRejected
-        expr: sum by (service) (count_over_time({service="waf-gateway"} |= "waf: config_rejected" [10m])) > 0
+        expr: 'sum by (service) (count_over_time({service="waf-gateway"} |= "waf: config_rejected" [10m])) > 0'
         for: 0m
         labels: {severity: warning, owner: owner}
         annotations:
           summary: "waf-gateway rejected a config snapshot (keeps the previous one)"
           runbook: "Reason is in the line (signature, serial, expired, key_id, validation): {service=\"waf-gateway\"} |= \"config_rejected\"; check waf-publisher, WAF_KEY_ID vs waf/keys, min_serial"
       - alert: WafEventsDropped
-        expr: sum by (service) (count_over_time({service="waf-gateway"} |= "waf: events_dropped" [15m])) > 0
+        expr: 'sum by (service) (count_over_time({service="waf-gateway"} |= "waf: events_dropped" [15m])) > 0'
         for: 0m
         labels: {severity: warning, owner: owner}
         annotations:
           summary: "waf-gateway dropped events (queue full or Redis unavailable)"
           runbook: "waf-redis up and not at maxmemory? (RedisDown/RedisMemoryNearMax); event-sink lag; evidence is lost while this fires"
       - alert: WafRedisErrors
-        expr: sum by (service) (count_over_time({service="waf-gateway"} |= "waf: redis_error" [10m])) > 5
+        expr: 'sum by (service) (count_over_time({service="waf-gateway"} |= "waf: redis_error" [10m])) > 5'
         for: 10m
         labels: {severity: warning, owner: owner}
         annotations:
