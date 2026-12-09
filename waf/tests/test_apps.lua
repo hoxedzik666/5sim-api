@@ -213,9 +213,11 @@ function T.path_denied_prefix(t)
     t.eq(apps.path_denied(hub, p), false, p)
   end
   t.eq(apps.path_denied(hub, nil), true, "unreadable path fails closed for the deny check")
-  -- dot segments are removed after the single %XX decode
+  -- dot segments are removed after %XX decoding (up to 3 rounds, like the detector) and ";params" stripping
   for _, p in ipairs({ "/x/../admin", "/static/%2e%2e/admin", "/./admin", "/static/..%2fadmin", "/a/b/../../admin/x",
-                       "/../../admin", "/static\\..\\admin" }) do
+                       "/../../admin", "/static\\..\\admin",
+                       "/static/%252e%252e/admin/x", "/static/%25252e%25252e/admin", "/static/..;/admin/x",
+                       "/static/..;x=1/admin", "/admin;foo=bar", "/;x/admin", "/static/%2e%2e;/admin" }) do
     t.eq(apps.path_denied(hub, p), true, p)
   end
   t.eq(apps.path_denied(hub, "/admin/../static"), false)
@@ -235,12 +237,13 @@ function T.path_public_semantics(t)
   local a = apps.compile(reg(app({ public_paths = { "/", "/d/", "/static/", "/healthz", "/Contact" } }))).by_id.hub
   for _, p in ipairs({ "/", "", "//", "/.", "/?q=1", "/#x", "/d/tok", "/d/tok/claim", "/D/tok", "/static/css/app.css",
                        "/healthz", "/healthz?x=1", "/contact", "/CONTACT", "/static/x/../y.css",
-                       "/d/.." }) do  -- /d/.. resolves to "/" (root is public)
+                       "/d/..", "/contact;jsessionid=1", "/static/a%2520b.css" }) do  -- /d/.. resolves to "/" (root is public)
     t.eq(apps.path_public(a, p), true, "public: " .. p)
   end
   for _, p in ipairs({ "/index.html", "/d", "/healthz/", "/healthzx", "/healthz/x", "/contact/", "/contacts",
                        "/static", "/staticx/a", "/login", "/admin", "/static/../login", "/static/%2e%2e/login",
-                       "/d/%2E%2E/admin", "/static\\..\\login", "/readyz" }) do
+                       "/d/%2E%2E/admin", "/static\\..\\login", "/readyz", "/static/%252e%252e/login",
+                       "/static/..;/login" }) do
     t.eq(apps.path_public(a, p), false, "not public: " .. p)
   end
   t.eq(apps.path_public(a, nil), false, "non-string path fails closed")

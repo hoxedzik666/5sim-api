@@ -259,11 +259,22 @@ end
 local function norm_path(path)
   path = match(path, "^[^?#]*")
   if #path > M.MAX_NORM_PATH then return nil end
-  path = gsub(path, "%%(%x%x)", function(hex) return char(tonumber(hex, 16)) end)
+  -- Decode like the detector (normalize.urldecode_multi: up to 3 rounds, stop when stable) so that a
+  -- double-encoded "%252e%252e" cannot classify differently from what a double-decoding backend sees.
+  for _ = 1, 3 do
+    local decoded = gsub(path, "%%(%x%x)", function(hex) return char(tonumber(hex, 16)) end)
+    if decoded == path then break end
+    path = decoded
+  end
   path = lower(gsub(path, "\\", "/"))
   local segs, n = {}, 0
-  for seg in path:gmatch("[^/]+") do
-    if seg == ".." then
+  for raw in path:gmatch("[^/]+") do
+    -- ";params" are dropped per segment, so "..;" counts as ".." and "admin;x" as "admin" (Tomcat/Jetty
+    -- semantics, the strictest backend reading).
+    local seg = match(raw, "^[^;]*")
+    if seg == "" then
+      -- "/;x/" is an empty segment
+    elseif seg == ".." then
       if n > 0 then segs[n] = nil; n = n - 1 end
     elseif seg ~= "." then
       n = n + 1; segs[n] = seg

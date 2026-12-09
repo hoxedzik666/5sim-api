@@ -105,7 +105,7 @@ def create_panel_app(spec: PanelSpec, config: PanelConfig | None = None) -> Flas
         SESSION_COOKIE_NAME=f"__Host-{spec.name}_panel" if secure else f"{spec.name}_panel",
         SESSION_COOKIE_SECURE=secure,
         SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SAMESITE="Strict",  # INFRA_V2 §3; panels are only opened directly, never cross-site
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
         WTF_CSRF_TIME_LIMIT=8 * 3600,
         WTF_CSRF_SSL_STRICT=False,  # the same-origin check below covers Referer/Origin for every scheme

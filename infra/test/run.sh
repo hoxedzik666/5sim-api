@@ -404,7 +404,10 @@ t2_public() {
         ok "$([[ $(jf "$out" status) =~ ^(200|404)$ && $seen -ge 1 ]]; echo $?)" "2.5.$kind" "$kind payload in monitor mode -> proxied to shop" "status=$(jf "$out" status) shop_log_hits=$seen cf_ray=$r"
     done
     sleep 6
-    local stream; stream=$(printf 'XINFO STREAM waf:events FULL COUNT 2000\n' | redis_as panel 2>&1)
+    # XINFO ... FULL lists entries oldest first, and the panel ACL has no XRANGE: size COUNT to the stream so
+    # the newest entries are included even on a stack that kept earlier events (run.sh up keeps volumes).
+    local xlen; xlen=$(printf 'XLEN waf:events\n' | redis_as panel 2>&1 | grep -E '^[0-9]+$' | tail -1)
+    local stream; stream=$(printf 'XINFO STREAM waf:events FULL COUNT %d\n' "$(( ${xlen:-0} + 100 ))" | redis_as panel 2>&1)
     for kind in sqli xss traversal; do
         r=${ATT_RAY[$kind]}
         local line; line=$(grep -F "\"$r\"" <<< "$stream" | head -1)
