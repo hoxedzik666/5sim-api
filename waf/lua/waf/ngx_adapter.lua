@@ -57,8 +57,12 @@ M.POLL_INTERVAL = 5
 M.FLUSH_INTERVAL = 1
 M.SYNC_INTERVAL = 1
 M.CONFIG_KEY = "waf:config:current"
-M.EVENTS_STREAM, M.EVENTS_MAXLEN = "waf:events", 1000000
-M.PAYLOADS_STREAM, M.PAYLOADS_MAXLEN = "waf:payloads", 200000
+-- MAXLEN is the backstop for a stopped event-sink (which normally trims below its oldest pending entry).
+-- Sized so both full streams fit waf-redis' maxmemory 200mb with room for the config key: measured
+-- ~0.7 KiB per event entry, ~1 KiB per payload entry (256-byte excerpt) -> ~85 MB + ~50 MB.
+-- Above it Redis would refuse writes (noeviction), which also blocks config publishing.
+M.EVENTS_STREAM, M.EVENTS_MAXLEN = "waf:events", 120000
+M.PAYLOADS_STREAM, M.PAYLOADS_MAXLEN = "waf:payloads", 50000
 M.MAX_EVENTS = 5000          -- queued events (waf_queue, ~1 KB each)
 M.MAX_PAYLOAD_IDS = 2000
 M.BATCH = 200

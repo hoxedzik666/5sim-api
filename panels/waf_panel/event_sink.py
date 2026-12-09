@@ -12,6 +12,10 @@
   7 days are truncated to /24 (IPv4) or /48 (IPv6); payload excerpts and IPs are cleared/truncated
   7 days after the payload was last seen and the row deleted after 30 days; idle `ip_reputation`
   rows (30 days without a signal) are deleted.
+- Stream trimming every 30 s: each stream is cut (`XTRIM MINID ~`) below the oldest entry any consumer
+  group still needs - the lowest pending id (`XPENDING`), or the last delivered id when nothing is
+  pending. Without it the streams only shrink at the gateway's MAXLEN, which is far more than
+  waf-redis' `maxmemory` holds (load test F1).
 - The heartbeat file is touched every cycle. Info logs carry counts only.
 """
 
@@ -44,6 +48,7 @@ BATCH = 500
 BLOCK_MS = 2000
 CLAIM_IDLE_MS = 60_000
 RETENTION_EVERY_S = 3600
+TRIM_EVERY_S = 30
 EVENTS_DAYS = 30
 FULL_IP_DAYS = 7
 PAYLOAD_EXCERPT_DAYS = 7
@@ -53,6 +58,30 @@ DELETE_CHUNK = 5000
 MAX_SIGNALS = 16
 
 EV, PL, IR = Event.__table__, Payload.__table__, IpReputation.__table__
+
+
+def _field(d: Any, key: str) -> Any:
+    """XINFO/XPENDING replies come keyed by str or bytes depending on the client parser."""
+    if not isinstance(d, dict):
+        return None
+    return d.get(key, d.get(key.encode()))
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_id(value: Any) -> tuple[int, int] | None:
+    text = value.decode() if isinstance(value, bytes) else value
+    if not isinstance(text, str):
+        return None
+    ms, sep, seq = text.partition("-")
+    if not sep or not ms.isdigit() or not seq.isdigit():
+        return None
+    return int(ms), int(seq)
 
 
 def _s(value: Any) -> str:
@@ -66,6 +95,7 @@ class Sink:
         self.counts: Counter[str] = Counter()
         self.last_retention = 0.0
         self.last_report = 0.0
+        self.last_trim = 0.0
 
     def now(self) -> datetime:
         return datetime.fromtimestamp(self.clock(), tz=timezone.utc)
@@ -204,6 +234,31 @@ class Sink:
             },
         ))
 
+    # ── stream trimming (load test F1) ───────────────────────────────────────────────────────────
+    def trim(self) -> dict[str, int]:
+        """Drop stream entries every consumer group is done with; never an entry still pending."""
+        out: dict[str, int] = {}
+        for stream in STREAMS:
+            try:
+                groups = self.redis.xinfo_groups(stream)
+            except ResponseError:  # stream does not exist (yet)
+                continue
+            floor: tuple[int, int] | None = None
+            for g in groups or []:
+                name = _field(g, "name")
+                if _int(_field(g, "pending")) > 0:
+                    cand = _parse_id(_field(self.redis.xpending(stream, name), "min"))
+                else:
+                    cand = _parse_id(_field(g, "last-delivered-id"))
+                if cand is None:  # unreadable id: keep everything rather than guess
+                    floor = (0, 0)
+                    break
+                floor = cand if floor is None else min(floor, cand)
+            if floor is None or floor == (0, 0):
+                continue
+            out[stream] = int(self.redis.xtrim(stream, minid=f"{floor[0]}-{floor[1]}", approximate=True) or 0)
+        return out
+
     # ── retention (D5) ───────────────────────────────────────────────────────────────────────────
     def retention(self) -> dict[str, int]:
         now = self.now()
@@ -250,6 +305,10 @@ class Sink:
             self.last_retention = clock
             stats = self.retention()
             log.info("retention: %s", ", ".join(f"{k}={v}" for k, v in sorted(stats.items())) or "nothing")
+        if clock - self.last_trim >= TRIM_EVERY_S:
+            self.last_trim = clock
+            for stream, n in self.trim().items():
+                self.counts[f"trimmed_{stream.split(':', 1)[1]}"] += n
         batches = self._claim() or self._read()
         handled = self.handle(batches) if batches else 0
         if clock - self.last_report >= 60 and self.counts:

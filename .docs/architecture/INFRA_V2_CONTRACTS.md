@@ -91,13 +91,13 @@ the container command):
 | gateway | waf_redis_gateway_password | `+get ~waf:config:current` `+xadd ~waf:events ~waf:payloads` `+ping` |
 | publisher | waf_redis_publisher_password | `+set +get ~waf:config:current` `+ping` |
 | panel | waf_redis_panel_password | `+get ~waf:config:current` `+xinfo +xlen ~waf:events ~waf:payloads` `+ping` |
-| sink | waf_redis_sink_password | `+xgroup +xreadgroup +xack +xautoclaim +xinfo +xtrim +xlen ~waf:events ~waf:payloads` `+ping` |
+| sink | waf_redis_sink_password | `+xgroup +xreadgroup +xack +xautoclaim +xinfo +xpending +xtrim +xlen ~waf:events ~waf:payloads` `+ping` |
 
 Keys:
 
 - `waf:config:current` — string, JSON envelope (section 5). Only `publisher` writes it.
-- `waf:events` — stream, entries `XADD waf:events MAXLEN ~ 1000000 * e <event JSON, schema 2>`.
-- `waf:payloads` — stream, entries `XADD waf:payloads MAXLEN ~ 200000 * p <payload entry JSON>`; the
+- `waf:events` — stream, entries `XADD waf:events MAXLEN ~ 120000 * e <event JSON, schema 2>`.
+- `waf:payloads` — stream, entries `XADD waf:payloads MAXLEN ~ 50000 * p <payload entry JSON>`; the
   entry is the `waf.payload_cache` entry (`id, rule, category, target, app, stage, first, last,
   count[, excerpt_b64, display, ips]`). Pushed when an entry is created and at most once per minute
   per id afterwards (count/last updates).

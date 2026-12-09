@@ -176,3 +176,42 @@ def test_retention(engine, clean, redis_client):
         assert [str(r[0]) for r in conn.execute(sa.select(IR.c.ip))] == ["198.51.100.2"]
     again = Sink(engine, redis_client, consumer="r", clock=lambda: NOW).retention()
     assert again["event_ips_truncated"] == 0 and again["payloads_minimized"] == 0
+
+
+def test_trim_keeps_pending_and_drops_acked(engine, clean, redis_client):
+    """Load test F1: the sink trims the streams below the oldest entry any group still needs."""
+    sink = Sink(engine, redis_client, consumer="t1", block_ms=10)
+    sink.ensure_groups()
+    for i in range(300):
+        redis_client.xadd("waf:events", {"e": json.dumps(event(request_id=f"r{i}"))})
+    sink.handle(sink._read())  # consumed and acked
+    # a crashed consumer leaves entries pending: they must survive trimming
+    for i in range(300, 310):
+        redis_client.xadd("waf:events", {"e": json.dumps(event(request_id=f"r{i}"))})
+    stuck = redis_client.xreadgroup("sink", "crashed", {"waf:events": ">"}, count=10)
+    stuck_ids = [eid for eid, _ in stuck[0][1]]
+    for i in range(310, 320):
+        redis_client.xadd("waf:events", {"e": json.dumps(event(request_id=f"r{i}"))})
+
+    assert redis_client.xlen("waf:events") == 320
+    sink.trim()
+    # XTRIM MINID ~ trims whole radix-tree nodes, so some acked entries may stay; pending ones always stay
+    left = [eid for eid, _ in redis_client.xrange("waf:events")]
+    assert set(stuck_ids) <= set(left)
+    assert len(left) < 320, "300 acked entries span several nodes: at least one node must go"
+    assert min(left) <= min(stuck_ids)
+    sink.trim()  # idempotent
+    assert set(stuck_ids) <= {eid for eid, _ in redis_client.xrange("waf:events")}
+
+
+def test_trim_exact_floor_and_missing_stream(engine, clean, redis_client):
+    sink = Sink(engine, redis_client, consumer="t1", block_ms=10)
+    assert sink.trim() == {}  # no streams yet: nothing to do, no error
+    sink.ensure_groups()
+    ids = [redis_client.xadd("waf:events", {"e": json.dumps(event(request_id=f"r{i}"))}) for i in range(5)]
+    assert sink.trim().get("waf:events", 0) == 0  # nothing delivered yet: last-delivered-id is "$" at creation
+    sink.handle(sink._read())
+    redis_client.xtrim("waf:events", minid=ids[0], approximate=False)  # sanity: exact MINID keeps the floor entry
+    assert redis_client.xlen("waf:events") == 5
+    sink.trim()
+    assert redis_client.xlen("waf:events") <= 5
