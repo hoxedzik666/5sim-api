@@ -116,7 +116,10 @@ CFG_BACKUP_DRIVER=scripts
 CFG_BACKUP_TARGETS="hub:platform-db-1 waf:platform-waf-db-1"
 CFG_BACKUP_KEEP=14
 CFG_BACKUP_REPO_DIR=/opt/5sim-api
-CFG_RESTIC_BACKUP_CMD="/opt/5sim-api/infra/backup/backup.sh run"
+# Installed root-owned copy (infra/backup/install.sh): root never runs scripts from a checkout the deploy user can write.
+CFG_RESTIC_BACKUP_CMD="/usr/local/lib/platform-backup/backup.sh run"
+# Seconds the deploy waits for a running scheduled backup to release its lock (backup.sh LOCK_WAIT).
+CFG_BACKUP_LOCK_WAIT=600
 CFG_ALLOW_NO_BACKUP=0
 CFG_SMOKE_EDGE_NETWORK=platform_edge
 CFG_SMOKE_EDGE_IP=172.30.0.250
@@ -131,7 +134,7 @@ readonly PD_CONF_KEYS=(COMPOSE_FILES COMPOSE_PROJECT PLATFORM_ENV_FILE RELEASES_
     IMAGE_PREFIX REGISTRY REGISTRY_USER REGISTRY_TOKEN_FILE REGISTRY_LOGIN HUB_LOCAL_NAME WAF_LOCAL_NAME
     PANEL_LOCAL_NAME DATA_SERVICES MIGRATE_SERVICES APP_SERVICES HEALTH_TIMEOUT MIGRATE_TIMEOUT MIN_UPTIME
     POLL_INTERVAL MIN_FREE_MB DOCKER_ROOT REQUIRE_WG WG_IF BACKUP_DRIVER BACKUP_TARGETS BACKUP_KEEP
-    BACKUP_REPO_DIR RESTIC_BACKUP_CMD ALLOW_NO_BACKUP SMOKE_EDGE_NETWORK SMOKE_EDGE_IP SMOKE_GATEWAY_URL
+    BACKUP_REPO_DIR RESTIC_BACKUP_CMD BACKUP_LOCK_WAIT ALLOW_NO_BACKUP SMOKE_EDGE_NETWORK SMOKE_EDGE_IP SMOKE_GATEWAY_URL
     SMOKE_GATEWAY_PATHS SMOKE_EXEC_CHECKS SMOKE_RETRIES REQUIRE_REAL_DOMAIN PLACEHOLDER_HOST)
 
 # File must be root-owned and not writable by group/other when we run as root: the config names
@@ -173,7 +176,7 @@ pd_validate_config() {
     [[ $CFG_COMPOSE_PROJECT =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || pd_die "$PD_EXIT_USAGE" "COMPOSE_PROJECT invalid"
     [[ -n $CFG_IMAGE_PREFIX ]] || pd_die "$PD_EXIT_USAGE" "IMAGE_PREFIX must be set (e.g. ghcr.io/<owner>/)"
     [[ $CFG_IMAGE_PREFIX =~ ^[a-z0-9.:-]+(/[a-z0-9._-]+)*/$ ]] || pd_die "$PD_EXIT_USAGE" "IMAGE_PREFIX must be lowercase and end with /"
-    for v in HEALTH_TIMEOUT MIGRATE_TIMEOUT MIN_UPTIME POLL_INTERVAL MIN_FREE_MB BACKUP_KEEP SMOKE_RETRIES; do
+    for v in HEALTH_TIMEOUT MIGRATE_TIMEOUT MIN_UPTIME POLL_INTERVAL MIN_FREE_MB BACKUP_KEEP BACKUP_LOCK_WAIT SMOKE_RETRIES; do
         local ref="CFG_$v"
         [[ ${!ref} =~ ^[0-9]{1,7}$ ]] || pd_die "$PD_EXIT_USAGE" "$v must be a non-negative integer"
     done
@@ -609,7 +612,7 @@ pd_backup() { # first_deploy(0|1) tag
                 read -r -a cmd <<< "$CFG_RESTIC_BACKUP_CMD"
                 [[ -x ${cmd[0]} ]] || { pd_log "backup: restic command ${cmd[0]} missing or not executable"; return 1; }
                 pd_log "backup: restic (${cmd[0]})"
-                pd_run env PLATFORM_DEPLOY_TAG="$tag" "${cmd[@]}" >&2 || { pd_log "backup: restic FAILED"; return 1; }
+                pd_run env PLATFORM_DEPLOY_TAG="$tag" LOCK_WAIT="$CFG_BACKUP_LOCK_WAIT" "${cmd[@]}" >&2 || { pd_log "backup: restic FAILED"; return 1; }
                 ;;
             none)
                 [[ $CFG_ALLOW_NO_BACKUP == 1 ]] || { pd_log "backup: driver none needs ALLOW_NO_BACKUP=1"; return 1; }

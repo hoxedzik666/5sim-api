@@ -49,7 +49,10 @@ BACKUP_DRIVER=scripts
 BACKUP_TARGETS="hub:platform-db-1 waf:platform-waf-db-1"
 BACKUP_KEEP=14
 BACKUP_REPO_DIR=/opt/5sim-api
-RESTIC_BACKUP_CMD="/opt/5sim-api/infra/backup/backup.sh run"
+# Root-owned installed copy from infra/backup/install.sh (never the writable checkout).
+RESTIC_BACKUP_CMD="/usr/local/lib/platform-backup/backup.sh run"
+# Seconds to wait for a scheduled backup that holds the lock.
+BACKUP_LOCK_WAIT=600
 ALLOW_NO_BACKUP=0
 
 # Smoke checks. The gateway probe runs in a throw-away container on the edge network with a fixed
