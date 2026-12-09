@@ -254,13 +254,15 @@ rollback = stop the management services (public site unaffected).
 
 ## Status
 
+Readiness verdict and owner conditions: `.docs/operations/production-readiness-2026-12.md`.
+
 | Item | Written | Checked | Started / deployed |
 |---|---|---|---|
-| `compose.yml` | yes | `aie compose audit`; `docker compose config -q` on a copy with dummy env and secrets | not started |
+| `compose.yml` | yes | `aie compose audit`; `docker compose config -q`; run as the local `v2test` stack (`test/run.sh`), load-tested and pentested | not deployed |
 | `waf-redis/start.sh` | yes | run against a local redis 7.0 with dummy secrets: every allowed and denied command per user as contract 4 | not started |
 | `waf-db/initdb/10-roles.sh` | yes | run against a local PostgreSQL 16 scratch cluster: roles, attributes, SCRAM login, idempotent re-run, sourced mode, no secret in the server log | not started |
-| `mgmt/nginx.conf` | yes | `aie nginx lint` only; never run under `openresty -t` | not started |
+| `mgmt/nginx.conf` | yes | `aie nginx lint`; `openresty -t` and live in `v2test` (mTLS, SNI, TOTP checks) | not deployed |
 | `pki/pki.sh` | yes | end to end on dummy passphrases in a scratch directory | no real CA exists |
 | `host/platform-status.*` | yes | script against a fake `wg` and dummy files, output parsed by `panels/infra_status/host_status.py`; `systemd-analyze verify` | not installed |
 | `host/nftables.conf.example` | yes | `nft -c -f` | not installed |
-| `panels/Dockerfile` | yes | `aie dockerfile audit`; not built (no daemon) | not built |
+| `panels/Dockerfile` | yes | `aie dockerfile audit`; built and run in `v2test` | not deployed |
