@@ -27,6 +27,8 @@ GRANTS: dict[str, list[str]] = {
         *table_grants(["config_versions", "publish_requests", "published_snapshots"], "SELECT"),
         "GRANT UPDATE (status, processed_at, serial, error_code) ON {schema}.publish_requests TO {role}",
         *table_grants(["published_snapshots", "audit_events"], "INSERT"),
+        # SQLAlchemy inserts with RETURNING id: the returned column needs SELECT (only that column).
+        "GRANT SELECT (id) ON {schema}.audit_events TO {role}",
         _SEQ,
     ],
     "event_sink": [

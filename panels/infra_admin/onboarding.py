@@ -58,6 +58,9 @@ MAX_PATHS = 100
 MAX_PATH_LEN = 256
 _BAD_PATH = re.compile(r"[\s\x00-\x1f\x7f]")
 SLOT_MIN, SLOT_MAX = 1, 59
+#: Slots taken by the platform itself: slot 1 = 172.30.20-23.0/24, the monitoring networks
+#: (infra/compose.monitoring.yml: mon-*, D9). Never handed to an app.
+RESERVED_SLOTS = frozenset({1})
 WAF_LIMITS = {"rps": 20, "burst": 40, "conn": 30, "body_kb": 64}
 
 
@@ -192,7 +195,7 @@ def conflicts(spec: Spec) -> dict[str, str]:
 
 def free_slot() -> int | None:
     used = {row.subnet_slot for row in live_requests()}
-    return next((s for s in range(SLOT_MIN, SLOT_MAX + 1) if s not in used), None)
+    return next((s for s in range(SLOT_MIN, SLOT_MAX + 1) if s not in used and s not in RESERVED_SLOTS), None)
 
 
 def expected_networks() -> list[NetworkDesign]:

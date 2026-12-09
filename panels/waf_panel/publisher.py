@@ -100,7 +100,7 @@ class Publisher:
         now = int(self.clock())
         with self.engine.begin() as conn:
             conn.execute(sa.text("SELECT pg_advisory_xact_lock(:k)"), {"k": LOCK_ID})
-            redis_serial = snap.read_envelope_serial(self.redis.get(snap.REDIS_KEY))
+            redis_serial, redis_key_id, redis_sha = snap.read_envelope_identity(self.redis.get(snap.REDIS_KEY))
             pending = conn.execute(sa.select(PR).where(PR.c.status == "pending").order_by(PR.c.id)).all()
             last = self._last_snapshot(conn)
             if pending:
@@ -125,7 +125,7 @@ class Publisher:
                 return "published"
             if last is None:
                 return None
-            if redis_serial != last.serial:
+            if redis_serial != last.serial or redis_key_id != last.key_id or redis_sha != last.sha256:
                 reason = "restore"
             elif now - int(last.issued_at.timestamp()) >= snap.RESIGN_AFTER_S:
                 reason = "resign"

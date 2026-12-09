@@ -66,7 +66,8 @@ Secrets are Compose file secrets (`infra/secrets/<name>`, created by the owner) 
   - `waf_panel`: read/write config, users, step-up and audit-insert tables in `waf`; SELECT on events,
     payloads, ip_reputation.
   - `waf_publisher`: SELECT on the config tables and publish requests; UPDATE of publish status only;
-    INSERT into the audit table and into `published_snapshots` (the serial history).
+    INSERT into the audit table and into `published_snapshots` (the serial history); SELECT on
+    `audit_events.id` only (SQLAlchemy inserts with `RETURNING id`; live test 2026-12-09).
   - `event_sink`: INSERT on events and payloads, INSERT/UPDATE on ip_reputation, DELETE on events,
     payloads and ip_reputation (retention), UPDATE of `client_ip` on events (truncation), plus SELECT on
     events, payloads and ip_reputation and UPDATE on payloads (Postgres needs them for upserts and

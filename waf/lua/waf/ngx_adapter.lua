@@ -307,7 +307,8 @@ local function poll_config(red, now)
   use(compiled, raw, gen)
   local cleared, errs = pipeline.apply_ip_clear(compiled, stores(), ngx.time())
   for _, e in ipairs(errs) do log_err("waf: store_error ip_clear ", e) end
-  ngx.log(ngx.NOTICE, "waf: config_accepted serial=", compiled.serial, " apps=", tostring(compiled.apps_version),
+  -- WARN, not NOTICE: error_log is at warn, and acceptance must be visible in the logs.
+  ngx.log(ngx.WARN, "waf: config_accepted serial=", compiled.serial, " apps=", tostring(compiled.apps_version),
     " ruleset=", tostring(compiled.ruleset_version), " ip_cleared=", cleared)
   return nil
 end
@@ -405,6 +406,10 @@ function M.init_worker()
           ": requests for them get 502")
       end
     end
+  elseif wid == 0 then
+    -- Without it upstream names in apps.json / snapshots are not checked against upstreams.conf; the
+    -- image build fails on this line (waf/docker/Dockerfile), so it should never appear at runtime.
+    ngx.log(ngx.ERR, "waf: ngx.upstream unavailable: upstream names in the config are not checked")
   end
   if wid == 0 and not ed25519.available() then
     ngx.log(ngx.ERR, "waf: ed25519 verifier unavailable: signed config snapshots cannot be accepted")

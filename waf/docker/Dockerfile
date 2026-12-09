@@ -12,7 +12,8 @@ ARG OPENRESTY_IMAGE=openresty/openresty:1.27.1.2-alpine
 #     with the infra/gateway overlay. `-t` alone skips init_by_lua (lua-nginx-module does not run it
 #     when testing), so the start is what validates the ruleset, apps.json, keys.list, min_serial,
 #     WAF_MODE and every regex: a broken one makes the start exit 1. Upstream host names are not
-#     resolvable at build time, so this stage points them at 127.0.0.1.
+#     resolvable at build time, so this stage points them at 127.0.0.1. The overlay start also fails
+#     the build when ngx.upstream (which the adapter uses to refuse unknown upstream names) is missing.
 FROM ${OPENRESTY_IMAGE} AS test
 COPY waf /src/waf
 COPY waf/lua /etc/openresty/waf/lua
@@ -36,7 +37,9 @@ RUN /usr/local/openresty/luajit/bin/luajit /src/waf/tests/run.lua \
  && cp /etc/openresty/infra/waf.conf /etc/openresty/infra/realip.conf /etc/openresty/waf/conf/ \
  && sed -i 's/server shop:5000;/server 127.0.0.1:5000;/' /etc/openresty/infra/upstreams.conf \
  && openresty -t \
- && openresty -g "daemon on;" && sleep 1 && openresty -s stop \
+ && openresty -g "daemon on;" 2>/tmp/infra-start.log && sleep 1 && openresty -s stop && sleep 1 \
+ && cat /tmp/infra-start.log \
+ && if grep -q 'ngx.upstream unavailable' /tmp/infra-start.log; then echo "ngx.upstream missing" >&2; exit 1; fi \
  && touch /tmp/tests-passed
 
 # Stage 2: runtime.

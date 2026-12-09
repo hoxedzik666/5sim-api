@@ -117,7 +117,7 @@ def test_create_needs_owner_and_stepup(infra_app, engine, infra_signed_in, fake_
     r = b.post("/apps/new", {**FORM, "stepup_code": totp_code(secret, 0)})
     assert r.status_code == 302 and r.headers["Location"] == "/apps/1"
     (row,) = rows(engine)
-    assert row["status"] == "draft" and row["subnet_slot"] == 1 and row["hosts"] == ["blog.example.com", "www.blog.example.com"]
+    assert row["status"] == "draft" and row["subnet_slot"] == 2 and row["hosts"] == ["blog.example.com", "www.blog.example.com"]
     assert row["public_paths"] == ["/", "/static/", "/feed.xml"] and row["bundle"] is None
     (ev,) = audit_rows(engine, "infra.onboard")
     assert ev.action == "infra.onboard_created" and ev.after["app_id"] == "blog" and ev.after["status"] == "draft"
@@ -188,7 +188,7 @@ def test_full_flow_approve_download_apply(infra_app, engine, infra_signed_in, fa
     nets = fake_status.state["/v1/networks"]
     spec = onboarding.validate(FORM)[0]
     assert spec is not None
-    for n in onboarding.app_networks(spec, 1):
+    for n in onboarding.app_networks(spec, 2):
         nets.append({"name": f"platform_{n.name}", "internal": n.internal, "subnet": n.subnet, "members": sorted(n.members)})
     html = owner.get("/networks").get_data(as_text=True)
     assert "Zgodne z projektem" in html
@@ -210,7 +210,7 @@ def test_cancel_frees_id_and_slot(infra_app, engine, infra_signed_in):
     owner.post("/apps/1/cancel", {})
     assert rows(engine)[0]["status"] == "cancelled"
     assert owner.post("/apps/new", {**FORM, "stepup_code": totp_code(secret, 1)}).status_code == 302
-    assert [(r["status"], r["subnet_slot"]) for r in rows(engine)] == [("cancelled", 1), ("draft", 1)]
+    assert [(r["status"], r["subnet_slot"]) for r in rows(engine)] == [("cancelled", 2), ("draft", 2)]
     assert owner.post("/apps/1/approve", {"stepup_code": totp_code(secret, 1)}).status_code == 302
     assert rows(engine)[0]["status"] == "cancelled"
 
@@ -232,3 +232,29 @@ def test_live_unique_index_protects_against_races(engine, infra_clean):
     for params in ({"a": "one", "s": 2}, {"a": "two", "s": 1}):
         with pytest.raises(sa.exc.IntegrityError), engine.begin() as conn:
             conn.execute(sa.text(insert), params)
+
+
+def test_app_slots_never_overlap_platform_subnets():
+    """Every slot handed to an app is outside the subnets of infra/compose.yml and the monitoring overlay."""
+    import ipaddress
+    from pathlib import Path
+
+    import yaml
+
+    from panels.infra_admin import onboarding
+
+    infra = Path(__file__).resolve().parents[3] / "infra"
+    taken = []
+    for name in ("compose.yml", "compose.monitoring.yml"):
+        doc = yaml.safe_load((infra / name).read_text())
+        for net in (doc.get("networks") or {}).values():
+            for cfg in ((net or {}).get("ipam") or {}).get("config") or []:
+                taken.append(ipaddress.ip_network(cfg["subnet"]))
+    assert taken
+    for slot in range(onboarding.SLOT_MIN, onboarding.SLOT_MAX + 1):
+        if slot in onboarding.RESERVED_SLOTS:
+            continue
+        base = onboarding.slot_octet(slot)
+        for k in range(4):
+            net = ipaddress.ip_network(f"172.30.{base + k}.0/24")
+            assert not any(net.overlaps(t) for t in taken), (slot, str(net))

@@ -24,14 +24,16 @@ def design_rows() -> list[dict[str, Any]]:
 # ── drift ────────────────────────────────────────────────────────────────────────────────────────
 def test_design_mirrors_infra_readme():
     names = [n.name for n in design.NETWORKS]
-    assert names == ["edge", "app-hub-public", "admin-hub", "data-hub", "egress-hub", "waf-gw", "waf-control",
-                     "mgmt-ingress", "mgmt", "status", "socket"]
+    assert names == ["edge", "app-hub-public", "admin-hub", "data-hub", "data-hub-shop", "egress-hub", "waf-gw",
+                     "waf-control", "mgmt-ingress", "mgmt", "status", "socket"]
     internal = {n.name for n in design.NETWORKS if not n.internal}
     assert internal == {"edge", "egress-hub", "mgmt-ingress"}
     assert len({n.subnet for n in design.NETWORKS}) == len(design.NETWORKS)
     by = {n.name: n.members for n in design.NETWORKS}
     assert "waf-gateway" not in by["admin-hub"] | by["mgmt"] | by["waf-control"]  # threat model C2
     assert by["socket"] == {"infra-status", "socket-proxy"}
+    # Live test D3: the shop shares a data network with db and redis only, never with web or the workers.
+    assert "shop" not in by["data-hub"] and by["data-hub-shop"] == {"shop", "db", "redis"}
 
 
 def test_no_drift_for_the_design_itself():
@@ -66,7 +68,7 @@ def test_drift_kinds():
     assert not views["edge"].present and views["edge"].missing == ["cloudflared", "waf-gateway"]
     assert views["default"].expected is None and views["default"].drift
     assert views["bridge-without-prefix"].expected is None
-    clean = {"app-hub-public", "admin-hub", "data-hub", "egress-hub", "waf-control", "mgmt-ingress"}
+    clean = {"app-hub-public", "admin-hub", "data-hub", "data-hub-shop", "egress-hub", "waf-control", "mgmt-ingress"}
     assert {n for n, v in views.items() if not v.drift} == clean
 
 

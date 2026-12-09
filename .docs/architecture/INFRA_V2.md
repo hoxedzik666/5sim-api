@@ -76,9 +76,9 @@ The compose skeleton is `infra/compose.yml` (one file per plane as overlays wher
 |---|---|---|---|---|---|---|
 | cloudflared | edge | `cloudflare/cloudflared:<pinned>` | edge | none | token via env_file | `cloudflared tunnel ready` endpoint (metrics port, internal) |
 | waf-gateway | edge/WAF | `waf-gateway` (this repo, `waf/docker`) | edge, app-*-public, waf-gw | none | tmpfs only | `/waf-health` |
-| shop (hub public) | app | `operations-hub` (this repo), `HUB_ROLE=shop` | app-hub-public, data-hub | none | volumes in data tier | `/healthz` |
+| shop (hub public) | app | `operations-hub` (this repo), `HUB_ROLE=shop` | app-hub-public, data-hub-shop | none | volumes in data tier | `/healthz` |
 | web (hub admin UI), worker, worker-telegram, scheduler | app | `operations-hub` | web: admin-hub, data-hub, egress-hub (5SIM catalogue, test webhooks); workers: data-hub, egress-hub; scheduler: data-hub | none | volumes in data tier | `/healthz` / process |
-| db, redis (hub) | data | postgres:16-alpine, redis:7-alpine | data-hub | none | volumes | pg_isready, redis-cli ping |
+| db, redis (hub) | data | postgres:16-alpine, redis:7-alpine | data-hub, data-hub-shop | none | volumes | pg_isready, redis-cli ping |
 | waf-redis | WAF control | redis:7-alpine | waf-gw, waf-control | none | AOF volume (rebuildable) | ping |
 | waf-db | WAF control | postgres:16-alpine | waf-control | none | volume, backed up | pg_isready |
 | event-sink | WAF control | `waf-panel` image, `worker` command | waf-control | none | - | process check |
@@ -114,7 +114,8 @@ Fixed subnets, so real-IP trust can be pinned to one container address instead o
 | edge | 172.30.0.0/24 | no (cloudflared needs egress) | cloudflared, waf-gateway |
 | app-hub-public | 172.30.10.0/24 | yes | waf-gateway, shop |
 | admin-hub | 172.30.13.0/24 | yes | mgmt-gateway, web |
-| data-hub | 172.30.11.0/24 | yes | migrate, shop, web, worker, worker-telegram, scheduler, db, redis |
+| data-hub | 172.30.11.0/24 | yes | migrate, web, worker, worker-telegram, scheduler, db, redis |
+| data-hub-shop | 172.30.14.0/24 | yes | shop, db, redis (live test 2026-12-09: a shared data-hub let the shop reach web:5000 directly) |
 | egress-hub | 172.30.12.0/24 | no | web, worker, worker-telegram (outbound webhooks, Telegram, 5SIM) |
 | waf-gw | 172.30.8.0/24 | yes | waf-gateway, waf-redis (the public gateway never shares a network with waf-db, panels or infra-admin) |
 | waf-control | 172.30.2.0/24 | yes | waf-redis, waf-db, panels-migrate, event-sink, waf-publisher, waf-panel, infra-admin |

@@ -124,6 +124,7 @@ networks:
   app-hub-public: {driver_opts: {com.docker.network.bridge.name: v2t-hub-pub}}
   admin-hub:      {driver_opts: {com.docker.network.bridge.name: v2t-hub-adm}}
   data-hub:       {driver_opts: {com.docker.network.bridge.name: v2t-hub-data}}
+  data-hub-shop:  {driver_opts: {com.docker.network.bridge.name: v2t-hub-shop}}
   egress-hub:     {driver_opts: {com.docker.network.bridge.name: v2t-hub-egr}}
   waf-control:    {driver_opts: {com.docker.network.bridge.name: v2t-waf-ctl}}
   waf-gw:         {driver_opts: {com.docker.network.bridge.name: v2t-waf-gw}}
