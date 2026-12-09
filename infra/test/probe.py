@@ -65,7 +65,7 @@ def _http(argv: list[str]) -> int:
 
 
 def _tcp(argv: list[str]) -> int:
-    pairs = list(zip(argv[0::2], argv[1::2]))
+    pairs = list(zip(argv[0::2], argv[1::2], strict=False))
     for host, port in pairs:
         try:
             infos = socket.getaddrinfo(host, int(port), socket.AF_INET, socket.SOCK_STREAM)

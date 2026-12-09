@@ -5,7 +5,8 @@ Host, optionally presenting a client certificate (mTLS, contract section 7). Nev
 
     mgmt_client.py tls --sni NAME [--host NAME] [--cert PEM --key PEM] [--path /x] [-H 'N: v']...
         -> one JSON line: {"handshake": "ok"|"failed", "error": ..., "status": int|null,
-                           "location": ..., "head": first 300 chars of the body}
+                           "location": ..., "head": first 300 chars of the body,
+                           "referrer_policy": ...}
     mgmt_client.py panel-publish --state FILE --email E --password-file F --cert PEM --key PEM
         -> signs in to waf.internal (enrolling TOTP on first use; the seed is kept in FILE, a 0600
            scratch file outside the repository), then presses "Publish" on /config, sending a fresh
@@ -86,7 +87,8 @@ def cmd_tls(a: argparse.Namespace) -> int:
     try:
         resp = _request(conn, "GET", a.path, a.host or a.sni, headers)
         data = resp.read()
-        out.update(status=resp.status, location=resp.getheader("Location"), head=data[:300].decode("utf-8", "replace"))
+        out.update(status=resp.status, location=resp.getheader("Location"), head=data[:300].decode("utf-8", "replace"),
+                   referrer_policy=resp.getheader("Referrer-Policy"))
     except (http.client.HTTPException, ssl.SSLError, OSError) as exc:
         out["error"] = f"{type(exc).__name__}: {exc}"[:200]
     print(json.dumps(out))

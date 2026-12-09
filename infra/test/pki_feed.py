@@ -24,7 +24,7 @@ def main(argv: list[str]) -> int:
         secret = fh.read().strip()
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvp(argv[0], argv)
+        os.execvp(argv[0], argv)  # noqa: S606 - fixed argv from run.sh, exec in the pty child
     buf = b""
     while True:
         try:

@@ -205,8 +205,10 @@ out = re.sub(r"^([ \t]*)allow 10\.66\.0\.0/24;$",
 open(sys.argv[2], "w").write(out)
 PY2
     chmod 0644 "$V2TEST_DIR/mgmt-nginx.conf"
-    [[ $(diff "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" | grep -c '^>') == 3 ]] \
-        || die "mgmt nginx.conf test copy: expected exactly 3 added allow lines"
+    local wg_allows; wg_allows=$(grep -c -E '^[[:space:]]*allow 10\.66\.0\.0/24;$' "$REPO/infra/mgmt/nginx.conf" || true)
+    [[ $wg_allows -ge 1 ]] || die "mgmt nginx.conf: no WireGuard allow line found"
+    [[ $(diff "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" | grep -c '^>') == "$wg_allows" ]] \
+        || die "mgmt nginx.conf test copy: expected exactly $wg_allows added allow lines (one per server)"
 
     # Host status files (contract 6), sample content.
     local now; now=$(date +%s)
@@ -532,6 +534,9 @@ t4_mgmt() {
 
     out=$(mc tls --sni hub-admin.internal --path /login "${C[@]}")
     ok "$([[ $(jf "$out" status) =~ ^(200|302)$ ]]; echo $?)" 4.8 "hub-admin.internal -> hub admin (web) login" "status=$(jf "$out" status) location=$(jf "$out" location) head=$(jf "$out" head | tr -d '\n' | head -c 80)"
+    # The hub runs Flask-WTF with WTF_CSRF_SSL_STRICT: without a same-origin Referer every HTTPS form POST
+    # fails with 400 "form expired". A gateway-wide no-referrer once broke all hub-admin forms.
+    ok "$([[ $(jf "$out" referrer_policy) == "same-origin" ]]; echo $?)" 4.8b "hub-admin.internal -> Referrer-Policy same-origin (hub CSRF needs the Referer)" "referrer_policy=$(jf "$out" referrer_policy)"
 
     out=$(mc tls --sni infra.internal --path /login "${C[@]}")
     ok "$([[ $(jf "$out" status) == 200 ]]; echo $?)" 4.9 "infra.internal -> infra-admin login" "status=$(jf "$out" status) head=$(jf "$out" head | tr -d '\n' | head -c 80)"
