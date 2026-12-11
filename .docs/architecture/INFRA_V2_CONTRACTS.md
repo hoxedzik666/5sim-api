@@ -91,13 +91,15 @@ the container command):
 | gateway | waf_redis_gateway_password | `+get ~waf:config:current` `+xadd ~waf:events ~waf:payloads` `+ping` |
 | publisher | waf_redis_publisher_password | `+set +get ~waf:config:current` `+ping` |
 | panel | waf_redis_panel_password | `+get ~waf:config:current` `+xinfo +xlen ~waf:events ~waf:payloads` `+ping` |
-| sink | waf_redis_sink_password | `+xgroup +xreadgroup +xack +xautoclaim +xinfo +xtrim +xlen ~waf:events ~waf:payloads` `+ping` |
+| sink | waf_redis_sink_password | `+xgroup +xreadgroup +xack +xautoclaim +xinfo +xpending +xtrim +xlen ~waf:events ~waf:payloads` `+ping` |
 
 Keys:
 
 - `waf:config:current` — string, JSON envelope (section 5). Only `publisher` writes it.
-- `waf:events` — stream, entries `XADD waf:events MAXLEN ~ 1000000 * e <event JSON, schema 2>`.
-- `waf:payloads` — stream, entries `XADD waf:payloads MAXLEN ~ 200000 * p <payload entry JSON>`; the
+- `waf:events` — stream, entries `XADD waf:events MAXLEN ~ 120000 * e <event JSON, schema 2>`. The
+  producer keeps the consumer's limits: at most 64 `matches` (highest score first, rule order kept) and
+  32 `skipped`; event-sink rejects a larger event whole.
+- `waf:payloads` — stream, entries `XADD waf:payloads MAXLEN ~ 50000 * p <payload entry JSON>`; the
   entry is the `waf.payload_cache` entry (`id, rule, category, target, app, stage, first, last,
   count[, excerpt_b64, display, ips]`). Pushed when an entry is created and at most once per minute
   per id afterwards (count/last updates).
@@ -155,6 +157,7 @@ Responses never contain Env, command lines, mounts, label values other than `pla
 | `GET /v1/networks` | `[{name, internal, subnet, members: [service]}]` for the project's networks |
 | `GET /v1/host` | contents of `HOST_STATUS_DIR/{wireguard,backups,certs}.json` (missing file -> `null`) |
 | `POST /v1/restart/<service>` | 202 `{service, restarted: true}`; 403 when `INFRA_ALLOW_RESTARTS != 1` or the service is not allowed; body `{actor, request_id}` is logged |
+| `GET /metrics` (D9) | Prometheus text format 0.0.4: per-container state, health, restarts, CPU, memory, pids vs limits, and host-file ages; label values limited to `[A-Za-z0-9._-]{1,64}`, at most 200 services and 100 host series. Own optional bearer token from `INFRA_STATUS_METRICS_TOKEN_FILE` (infra_status_metrics_token), valid only for `GET`/`HEAD /metrics`; the API token also works |
 
 Restart allow-list (code constant; env may only narrow it): `waf-gateway`, `shop`, `web`, `worker`,
 `worker-telegram`, `scheduler`, `waf-panel`, `event-sink`, `waf-publisher`. Never: `cloudflared`,

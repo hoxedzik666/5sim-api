@@ -613,7 +613,7 @@ tests:
   interval: 1m
   input_series:
   - series: redis_stream_group_lag{job="redis", db="waf", instance="waf-redis", exported_db="db0", stream="waf:events", group="sink"}
-    values: 600000x20
+    values: 80000x20
   alert_rule_test:
   - eval_time: 6m
     alertname: WafEventSinkLagCritical
@@ -628,7 +628,7 @@ tests:
         severity: critical
         owner: owner
       exp_annotations:
-        summary: event-sink lag 600000 - events will be trimmed unread
+        summary: event-sink lag 80000 - events will be trimmed unread
         runbook: Restart event-sink if stuck (allow-listed, D2); check waf-db disk and locks; consider the under_attack setting
 - name: WafEventSinkPending
   interval: 1m

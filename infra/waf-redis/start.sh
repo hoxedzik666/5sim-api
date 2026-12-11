@@ -60,8 +60,9 @@ rm -f "$ACL_FILE" "$CONF_FILE"
     echo "user publisher reset on #$publisher_hash resetchannels ~waf:config:current +set +get +ping"
     # panel: GET waf:config:current; XINFO/XLEN on the streams; PING. Read-only.
     echo "user panel reset on #$panel_hash resetchannels ~waf:config:current +get +ping (~waf:events ~waf:payloads +xinfo +xlen)"
-    # sink: consumer group work and retention trimming on the two streams; PING.
-    echo "user sink reset on #$sink_hash resetchannels ~waf:events ~waf:payloads +xgroup +xreadgroup +xack +xautoclaim +xinfo +xtrim +xlen +ping"
+    # sink: consumer group work and trimming on the two streams (XPENDING finds the oldest entry still
+    # needed, XTRIM MINID drops what is below it); PING.
+    echo "user sink reset on #$sink_hash resetchannels ~waf:events ~waf:payloads +xgroup +xreadgroup +xack +xautoclaim +xinfo +xpending +xtrim +xlen +ping"
     # metrics (redis_exporter v1.80, D9; command set taken from a live run with ACL denials checked):
     # INFO, PING, SELECT (the exporter selects db 0 before the stream checks), SLOWLOG LEN and LATENCY
     # LATEST/HISTOGRAM, plus XINFO STREAM/GROUPS/CONSUMERS on the two streams for length, group lag and pending.

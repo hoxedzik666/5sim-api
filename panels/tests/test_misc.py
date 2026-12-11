@@ -56,6 +56,7 @@ def test_production_cookie_flags(panel_config):
     app = create_app(panel_config.with_overrides(env="production"))
     assert app.config["SESSION_COOKIE_SECURE"] and app.config["SESSION_COOKIE_NAME"].startswith("__Host-")
     assert app.config["SESSION_COOKIE_HTTPONLY"]
+    assert app.config["SESSION_COOKIE_SAMESITE"] == "Strict"  # INFRA_V2 §3
 
 
 def test_proxy_fix_and_base_url_origin(app, panel_config, signed_in):

@@ -744,7 +744,7 @@
         "type": "prometheus",
         "uid": "${prometheus}"
       },
-      "description": "Is waf:events approaching MAXLEN ~1e6 (unread entries trimmed = evidence lost)?",
+      "description": "Is waf:events approaching MAXLEN ~120k (unread entries trimmed = evidence lost)? The sink trims what it stored.",
       "fieldConfig": {
         "defaults": {
           "unit": "short"

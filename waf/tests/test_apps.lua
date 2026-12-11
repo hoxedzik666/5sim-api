@@ -213,12 +213,33 @@ function T.path_denied_prefix(t)
     t.eq(apps.path_denied(hub, p), false, p)
   end
   t.eq(apps.path_denied(hub, nil), true, "unreadable path fails closed for the deny check")
-  -- dot segments are removed after the single %XX decode
+  -- dot segments are removed after %XX decoding (up to 3 rounds, like the detector) and ";params" stripping
   for _, p in ipairs({ "/x/../admin", "/static/%2e%2e/admin", "/./admin", "/static/..%2fadmin", "/a/b/../../admin/x",
-                       "/../../admin", "/static\\..\\admin" }) do
+                       "/../../admin", "/static\\..\\admin",
+                       "/static/%252e%252e/admin/x", "/static/%25252e%25252e/admin", "/static/..;/admin/x",
+                       "/static/..;x=1/admin", "/admin;foo=bar", "/;x/admin", "/static/%2e%2e;/admin" }) do
     t.eq(apps.path_denied(hub, p), true, p)
   end
   t.eq(apps.path_denied(hub, "/admin/../static"), false)
+  -- a deny entry ending in "/" still matches when the last segment was "..;", ".;", ";x" (review finding)
+  local sec = apps.compile(reg(app({ deny_paths = { "/secret/" }, never_deceive = { "/d/" } }))).by_id.hub
+  for _, p in ipairs({ "/secret/", "/secret/x/..;", "/secret/;x", "/secret/.;", "/secret/x/%2e%2e%3b", "/secret/x/.." }) do
+    t.eq(apps.path_denied(sec, p), true, "deny: " .. p)
+  end
+  -- "/secret/..;" is denied too: a backend without ";params" reads "..;" as a literal segment under /secret/
+  t.eq(apps.path_denied(sec, "/secret/..;"), true)
+  for _, p in ipairs({ "/secret", "/secretx", "/secret/../x" }) do
+    t.eq(apps.path_denied(sec, p), false, "not deny: " .. p)
+  end
+  t.eq(apps.never_deceive(sec, "/d/x/..;"), true)
+  t.eq(apps.never_deceive(sec, "/d/;x"), true)
+  -- M1: denied if ANY reading is under a deny prefix
+  for _, p in ipairs({ "/admin/%252e%252e/static/x", "/admin%252f..%252fstatic/x",
+                       "/api/v1/x/%252e%252e/%252e%252e/%252e%252e/static/x" }) do
+    t.eq(apps.path_denied(hub, p), true, "deny (any reading): " .. p)
+  end
+  local r = apps._norm_paths("/A/%252e%252e;x/b")
+  t.ok(#r >= 3, "several readings")
   t.eq(apps.never_deceive(hub, "/x/../d/tok/claim"), true)
   t.eq(apps.path_denied(nil, "/admin"), false)
   t.eq(apps.path_denied(apps.match(compiled(), "localhost"), "/admin"), false, "no deny_paths -> nothing denied")
@@ -235,12 +256,16 @@ function T.path_public_semantics(t)
   local a = apps.compile(reg(app({ public_paths = { "/", "/d/", "/static/", "/healthz", "/Contact" } }))).by_id.hub
   for _, p in ipairs({ "/", "", "//", "/.", "/?q=1", "/#x", "/d/tok", "/d/tok/claim", "/D/tok", "/static/css/app.css",
                        "/healthz", "/healthz?x=1", "/contact", "/CONTACT", "/static/x/../y.css",
-                       "/d/.." }) do  -- /d/.. resolves to "/" (root is public)
+                       "/d/..", "/static/a%2520b.css" }) do  -- /d/.. resolves to "/" (root is public)
     t.eq(apps.path_public(a, p), true, "public: " .. p)
   end
   for _, p in ipairs({ "/index.html", "/d", "/healthz/", "/healthzx", "/healthz/x", "/contact/", "/contacts",
                        "/static", "/staticx/a", "/login", "/admin", "/static/../login", "/static/%2e%2e/login",
-                       "/d/%2E%2E/admin", "/static\\..\\login", "/readyz" }) do
+                       "/d/%2E%2E/admin", "/static\\..\\login", "/readyz", "/static/%252e%252e/login",
+                       "/static/..;/login", "/contact;jsessionid=1",
+                       -- security review M1: a once-decoding backend reads these under a non-public prefix
+                       "/admin/%252e%252e/static/x", "/login/%252e%252e/static/x", "/login/..;/static/x",
+                       "/admin%252f..%252fstatic/x", "/api/v1/x/%252e%252e/%252e%252e/%252e%252e/static/x" }) do
     t.eq(apps.path_public(a, p), false, "not public: " .. p)
   end
   t.eq(apps.path_public(a, nil), false, "non-string path fails closed")

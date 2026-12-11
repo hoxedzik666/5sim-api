@@ -20,7 +20,7 @@ route:
       repeat_interval: 1h
     - matchers: ['severity="info"']
       receiver: telegram-review
-      repeat_interval: 7d
+      repeat_interval: 96h                # below --data.retention (120h), else repeats come early
 
 inhibit_rules:
   # Docker API down: container state is unknown, do not page for "down/unhealthy" guesses.

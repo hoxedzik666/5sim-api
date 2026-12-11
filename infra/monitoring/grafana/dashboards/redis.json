@@ -327,7 +327,7 @@
         "type": "prometheus",
         "uid": "${prometheus}"
       },
-      "description": "NOPERM = an ACL user tries a command it may not run; OOM = maxmemory reached",
+      "description": "NOPERM = an ACL user ran a command it may not run. Baseline: about 1 NOPERM per scrape from the exporter's SLOWLOG GET, denied on purpose so slow-log arguments never leave Redis. OOM = maxmemory reached (writes refused)",
       "fieldConfig": {
         "defaults": {
           "unit": "ops"
@@ -361,7 +361,7 @@
         "type": "prometheus",
         "uid": "${prometheus}"
       },
-      "description": "Stream sizes (MAXLEN ~1e6 / 2e5)",
+      "description": "Stream sizes (MAXLEN ~120k / 50k; the sink trims stored entries every 30 s)",
       "fieldConfig": {
         "defaults": {
           "unit": "short"

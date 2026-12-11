@@ -12,8 +12,9 @@ groups:
           summary: "event-sink is {{ $value | printf \"%.0f\" }} events behind on waf:events"
           runbook: "event-sink healthy? (heartbeat); waf-db slow/full? journal of platform-event-sink-1; threat model M7: a long lag + MAXLEN trimming loses evidence"
       - alert: WafEventSinkLagCritical
-        # MAXLEN ~ 1000000: beyond half of it unread events start to be trimmed under a flood.
-        expr: redis_stream_group_lag{db="waf", stream="waf:events", group="sink"} > 500000
+        # MAXLEN ~ 120000 (ngx_adapter.lua, sized for waf-redis maxmemory): beyond half of it unread events
+        # start to be trimmed under a flood.
+        expr: redis_stream_group_lag{db="waf", stream="waf:events", group="sink"} > 60000
         for: 5m
         labels: {severity: critical, owner: owner}
         annotations:

@@ -25,10 +25,13 @@
 name: platform
 
 x-logging: &logging
-  driver: json-file
+  # D9: containers log to the host journal (persistent and size-capped by journald.conf.d, see
+  # infra/monitoring/integration/journald-platform.conf); Grafana Alloy ships it to Loki
+  # (infra/compose.monitoring.yml). The tag is the container name -> Loki label `service`.
+  # `docker logs` keeps working with the journald driver.
+  driver: journald
   options:
-    max-size: "10m"
-    max-file: "5"
+    tag: "{{.Name}}"
 
 # Baseline for every service (docker-infrastructure.md section 2). Services override only what differs.
 x-hardening: &hardening
@@ -334,7 +337,12 @@ services:
     secrets: [hub_redis_password]
     # The password goes into a config file on tmpfs: not in argv (ps) and not in Env. Must equal
     # REDIS_PASSWORD in ../.env (two copies until the app supports *_FILE).
-    command: ["sh", "-c", "umask 077; printf 'requirepass %s\\n' \"$$(cat /run/secrets/hub_redis_password)\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes"]
+    # D9: when the monitoring overlay mounts hub_redis_metrics_password, an ACL user `metrics` (SHA-256
+    # hash only) for redis-exporter-hub: INFO/PING/SELECT/SLOWLOG LEN/LATENCY and TYPE/LLEN/MEMORY USAGE
+    # on rq:queue:* only - no key reads, no writes, no CONFIG/SCAN/KEYS (verified on redis 7.4 with
+    # redis_exporter v1.80). maxmemory 200mb + noeviction: a full Redis refuses new jobs instead of
+    # evicting queued ones, and RedisMemoryNearMax can work (owner decision: drop that printf if unwanted).
+    command: ["sh", "-c", "umask 077; { printf 'requirepass %s\\n' \"$$(cat /run/secrets/hub_redis_password)\"; if [ -e /run/secrets/hub_redis_metrics_password ]; then printf 'user metrics on #%s resetchannels +ping +info +select +slowlog|len +latency|latest +latency|histogram ~rq:queue:* +type +llen +memory|usage\\n' \"$$(tr -d '\\r\\n' < /run/secrets/hub_redis_metrics_password | sha256sum | cut -d ' ' -f 1)\"; fi; printf 'maxmemory 200mb\\nmaxmemory-policy noeviction\\n'; } > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes"]
     volumes:
       - redis_data:/data
     networks: [data-hub, data-hub-shop]

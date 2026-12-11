@@ -10,7 +10,8 @@ import os
 import sys
 
 MODE = os.environ.get("MODE", "good")
-VERSION = open("/srv/version").read().strip()
+with open("/srv/version") as _f:
+    VERSION = _f.read().strip()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

@@ -63,5 +63,14 @@ as such in its summary; the strict run is the verdict on the code as written.
 certificates from the host, panel sign-in and publish), `pki_feed.py` (pty passphrase feeder),
 `resp.py` (redis-cli inline commands with values read from files, never argv).
 
+`load.py` (bounded load client, stdlib only): runs in a throwaway container that joins the test
+client's network namespace (`--network container:v2test-test-client-1`, so CF-Connecting-IP is trusted
+and can vary per request) with its own CPU limit; caps 5000 requests and concurrency 50, private targets
+only. Full `docker run` line in its docstring. Example: `... python /load.py --path /contact
+--requests 2000 --concurrency 10 --ips 198.18.1.0/24`. Rate limits to expect: nginx 50 r/s + burst 100
+per client IP (honest 429), the Lua per-app `limits.rps` (monitor mode: logged, not enforced) and the
+shop's own 120 requests / 300 s per IP on shop pages (HTML 429). Numbers from this sandbox are relative,
+not VPS capacity.
+
 Not testable here: the Cloudflare tunnel and edge, WireGuard, a public domain with a public CA
 certificate, the VPS kernel/nftables rules (`infra/host/`), Docker with `userland-proxy: false`.

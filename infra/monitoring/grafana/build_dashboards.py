@@ -155,7 +155,8 @@ def gateway_waf() -> Board:
         q('redis_stream_group_messages_pending{db="waf", stream="waf:events"}', "pending {{group}}")], w=8, unit="short")
     ts(b, "Ingest delay", "How long after the request does an event land in waf-db (alert WafEventIngestDelay > 120 s)?",
        [q("waf_sink_ingest_delay_max_seconds", "max"), q("waf_sink_ingest_delay_avg_seconds", "avg")], w=8, unit="s")
-    ts(b, "Stream length", "Is waf:events approaching MAXLEN ~1e6 (unread entries trimmed = evidence lost)?",
+    ts(b, "Stream length",
+       "Is waf:events approaching MAXLEN ~120k (unread entries trimmed = evidence lost)? The sink trims what it stored.",
        [q('redis_stream_length{db="waf"}', "{{stream}}")], w=8, unit="short")
     stat(b, "Snapshot serial", "Which config snapshot serial was published last?", [q("waf_snapshot_serial", instant=True)])
     stat(b, "Snapshot expires in", "Time until the newest snapshot expires (re-signed every 24 h, valid 72 h)",
@@ -270,10 +271,13 @@ def redis() -> Board:
        [q("redis_memory_used_bytes", "{{db}}"), q("redis_memory_max_bytes > 0", "{{db}} max")], w=12, unit="bytes")
     ts(b, "Commands / s", "How busy is each instance?", [q("rate(redis_commands_processed_total[5m])", "{{db}}")], w=12, unit="ops")
     ts(b, "Keys", "How many keys (RQ jobs, waf keys)?", [q("sum by (db) (redis_db_keys)", "{{db}}")], w=12, unit="short")
-    ts(b, "Errors / s by type", "NOPERM = an ACL user tries a command it may not run; OOM = maxmemory reached",
+    ts(b, "Errors / s by type",
+       "NOPERM = an ACL user ran a command it may not run. Baseline: about 1 NOPERM per scrape from the exporter's "
+       "SLOWLOG GET, denied on purpose so slow-log arguments never leave Redis. OOM = maxmemory reached (writes refused)",
        [q("sum by (db, err) (rate(redis_errors_total[5m]))", "{{db}} {{err}}")], w=12, unit="ops")
-    ts(b, "waf:events / waf:payloads length", "Stream sizes (MAXLEN ~1e6 / 2e5)", [q('redis_stream_length{db="waf"}', "{{stream}}")],
-       w=12, unit="short")
+    ts(b, "waf:events / waf:payloads length",
+       "Stream sizes (MAXLEN ~120k / 50k; the sink trims stored entries every 30 s)",
+       [q('redis_stream_length{db="waf"}', "{{stream}}")], w=12, unit="short")
     ts(b, "RQ queues", "Hub job ids waiting in Redis", [q('redis_key_size{db="hub", key=~"rq:queue:.+"}', "{{key}}")], w=12, unit="short")
     return b
 

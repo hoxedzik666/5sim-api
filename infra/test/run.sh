@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2319 # `ok "$([[ cond ]]; echo $?)" ...` passes the condition result on purpose
 # v2test driver: runs infrastructure v2 (infra/compose.yml) locally with the stand-ins of
 # infra/test/compose.test.yml and proves its runtime behaviour. TEST ONLY - see infra/test/README.md.
 #
@@ -6,6 +7,8 @@
 #   infra/test/run.sh prepare    throwaway secrets, PKI, signing key, env files in $V2TEST_DIR
 #   infra/test/run.sh up         prepare (if needed) + start the stack, wait for health
 #   infra/test/run.sh test       run every check; prints PASS/FAIL with evidence, exit 1 on any FAIL
+#   infra/test/run.sh reset-config  publish the unmodified apps.json again (section 5 also does this
+#                                at its end, so `test` can run again on the same volumes)
 #   infra/test/run.sh down       stop the stack, remove ONLY v2test containers/networks/volumes
 #                                (images stay); `down --purge` also deletes $V2TEST_DIR
 #   infra/test/run.sh all        build + up + test + down
@@ -52,9 +55,26 @@ guard() {
 }
 
 WORKAROUNDS=${V2TEST_WORKAROUNDS:-0}
+# infra/compose.yml logs to journald (D9); this sandbox has no journald, so every service of the test
+# stack gets json-file logging from a generated overlay (one entry per service in the merged config).
+logging_overlay() {
+    local f="$V2TEST_DIR/logging.override.yml" s
+    [[ -s $f ]] && { printf '%s' "$f"; return; }
+    {
+        echo "services:"
+        docker compose -p "$PROJECT" --env-file "$V2TEST_DIR/compose.env" \
+            -f "$REPO/infra/compose.yml" -f "$REPO/infra/test/compose.test.yml" config --services \
+            | while read -r s; do
+                printf '  %s:\n    logging: !override {driver: json-file, options: {max-size: "5m", max-file: "2"}}\n' "$s"
+            done
+    } > "$f.tmp" && mv "$f.tmp" "$f"
+    printf '%s' "$f"
+}
+
 dc() {
     local -a extra=()
     [[ $WORKAROUNDS == 1 ]] && extra=(-f "$REPO/infra/test/compose.workarounds.yml")
+    if [[ -s $V2TEST_DIR/compose.env ]]; then extra+=(-f "$(logging_overlay)"); fi
     docker compose -p "$PROJECT" --env-file "$V2TEST_DIR/compose.env" \
         -f "$REPO/infra/compose.yml" -f "$REPO/infra/test/compose.test.yml" "${extra[@]}" "$@"
 }
@@ -187,8 +207,10 @@ out = re.sub(r"^([ \t]*)allow 10\.66\.0\.0/24;$",
 open(sys.argv[2], "w").write(out)
 PY2
     chmod 0644 "$V2TEST_DIR/mgmt-nginx.conf"
-    [[ $(diff "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" | grep -c '^>') == 3 ]] \
-        || die "mgmt nginx.conf test copy: expected exactly 3 added allow lines"
+    local wg_allows; wg_allows=$(grep -c -E '^[[:space:]]*allow 10\.66\.0\.0/24;$' "$REPO/infra/mgmt/nginx.conf" || true)
+    [[ $wg_allows -ge 1 ]] || die "mgmt nginx.conf: no WireGuard allow line found"
+    [[ $(diff "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" | grep -c '^>') == "$wg_allows" ]] \
+        || die "mgmt nginx.conf test copy: expected exactly $wg_allows added allow lines (one per server)"
 
     # Host status files (contract 6), sample content.
     local now; now=$(date +%s)
@@ -370,7 +392,7 @@ t2_public() {
     done
 
     # Attacks in monitor mode: proxied, event schema 2 in Redis and in waf-db.
-    local kind q
+    local kind
     declare -A ATT=(
         [sqli]="/contact?q=1%27%20UNION%20SELECT%20password%20FROM%20users--"
         [xss]="/contact?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E"
@@ -384,15 +406,34 @@ t2_public() {
         ok "$([[ $(jf "$out" status) =~ ^(200|404)$ && $seen -ge 1 ]]; echo $?)" "2.5.$kind" "$kind payload in monitor mode -> proxied to shop" "status=$(jf "$out" status) shop_log_hits=$seen cf_ray=$r"
     done
     sleep 6
-    local stream; stream=$(printf 'XINFO STREAM waf:events FULL COUNT 2000\n' | redis_as panel 2>&1)
+    # XINFO ... FULL lists entries oldest first, and the panel ACL has no XRANGE: size COUNT to the stream so
+    # the newest entries are included even on a stack that kept earlier events (run.sh up keeps volumes).
+    local xlen; xlen=$(printf 'XLEN waf:events\n' | redis_as panel 2>&1 | grep -E '^[0-9]+$' | tail -1)
+    # Capped at 20000: past that the stream is far beyond this run's entries (MAXLEN ~ 120000) and the 2.6
+    # fallback (stored row from the stream id) covers what XINFO no longer reaches.
+    local count=$(( ${xlen:-0} + 100 )); (( count > 20000 )) && count=20000
+    local stream; stream=$(printf 'XINFO STREAM waf:events FULL COUNT %d\n' "$count" | redis_as panel 2>&1)
     for kind in sqli xss traversal; do
         r=${ATT_RAY[$kind]}
         local line; line=$(grep -F "\"$r\"" <<< "$stream" | head -1)
-        ok "$([[ -n $line && $line == *'"schema":2'* ]]; echo $?)" "2.6.$kind" "schema 2 event in Redis waf:events (XINFO as user panel)" "$(python3 - "$line" <<'PY'
+        local via="" ev=""
+        if [[ -n $line && $line == *'"schema":2'* ]]; then
+            via=stream
+        elif [[ -z $line ]]; then
+            # The sink trims entries it has stored (every 30 s): then the waf-db row carries the Redis stream id
+            # of the XADD entry it was read from - the sink reads nothing but the stream.
+            wait_for 40 bash -c "[[ -n \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c \"select 1 from waf.events where cf_ray='$r'\") ]]"
+            ev=$(psql_waf "select schema || ' ' || stream_id from waf.events where cf_ray='$r'")
+            [[ $ev =~ ^2\ [0-9]+-[0-9]+$ ]] && via=trimmed
+        fi
+        ok "$([[ -n $via ]]; echo $?)" "2.6.$kind" "schema 2 event in Redis waf:events (XINFO as user panel; or stored from its stream id once trimmed)" "$(python3 - "$line" "$via" "$ev" <<'PY'
 import json,sys
-try:
-    e=json.loads(sys.argv[1]); print({k:e.get(k) for k in ("schema","app","action","would","mode","client_ip","country","cf_ray","rule_ids","path")})
-except Exception: print("no matching entry")
+if sys.argv[2] == "trimmed":
+    print("trimmed from the stream after the sink stored it: schema/stream_id =", sys.argv[3])
+else:
+    try:
+        e=json.loads(sys.argv[1]); print({k:e.get(k) for k in ("schema","app","action","would","mode","client_ip","country","cf_ray","rule_ids","path")})
+    except Exception: print("no matching entry", sys.argv[3])
 PY
 )"
         local row=""
@@ -426,7 +467,7 @@ for l in sys.stdin:
     ok "$([[ $(wc -l <<< "$pub") == 1 && $pub == "$(cname mgmt-gateway) 127.0.0.1:443->8443/tcp" ]]; echo $?)" 3.1 "only mgmt-gateway publishes a port, on 127.0.0.1:443" "${pub//$'\n'/; }; ss: $(ss -ltnH 'sport = :443' | awk '{print $4}' | tr '\n' ' ')"
 
     local -a T=()
-    local s net
+    local s
     for s in "shop app-hub-public 5000" "web admin-hub 5000" "db data-hub 5432" "redis data-hub 6379" \
              "waf-redis waf-gw 6379" "waf-db waf-control 5432" "waf-panel mgmt 8000" "infra-status status 8000" \
              "socket-proxy socket 2375" "mgmt-gateway mgmt 8443"; do
@@ -514,6 +555,9 @@ t4_mgmt() {
 
     out=$(mc tls --sni hub-admin.internal --path /login "${C[@]}")
     ok "$([[ $(jf "$out" status) =~ ^(200|302)$ ]]; echo $?)" 4.8 "hub-admin.internal -> hub admin (web) login" "status=$(jf "$out" status) location=$(jf "$out" location) head=$(jf "$out" head | tr -d '\n' | head -c 80)"
+    # The hub runs Flask-WTF with WTF_CSRF_SSL_STRICT: without a same-origin Referer every HTTPS form POST
+    # fails with 400 "form expired". A gateway-wide no-referrer once broke all hub-admin forms.
+    ok "$([[ $(jf "$out" referrer_policy) == "same-origin" ]]; echo $?)" 4.8b "hub-admin.internal -> Referrer-Policy same-origin (hub CSRF needs the Referer)" "referrer_policy=$(jf "$out" referrer_policy)"
 
     out=$(mc tls --sni infra.internal --path /login "${C[@]}")
     ok "$([[ $(jf "$out" status) == 200 ]]; echo $?)" 4.9 "infra.internal -> infra-admin login" "status=$(jf "$out" status) head=$(jf "$out" head | tr -d '\n' | head -c 80)"
@@ -565,13 +609,15 @@ PY
         echo "W2 (workaround): $(psql_waf 'GRANT SELECT (id) ON waf.audit_events TO waf_publisher')"
     fi
     local before; before=$(gw_get /healthz "$(ray)" "www.$PUBLIC_HOST")
+    # Wait for a serial above the one before each publish (a count would pass at once on a re-run).
+    local s0; s0=$(psql_waf "select coalesce(max(serial), 0) from waf.published_snapshots")
     import_cfg "$va"
     out=$(mc panel-publish --state "$V2TEST_DIR/run/totp-state.json" --email "$OWNER_EMAIL" --password-file "$pwf" \
         --cert "$V2TEST_DIR/clients/owner-laptop.crt" --key "$V2TEST_DIR/clients/owner-laptop.key" 2>&1 | tail -1)
     ok "$([[ $(jf "$out" login) == ok ]]; echo $?)" 5.2 "owner signs in through mgmt-gateway (password + TOTP enrolment) and requests a publish" "$out"
 
     local s1=""
-    wait_for 70 bash -c "[[ \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c 'select count(*) from waf.published_snapshots') -ge 1 ]]" \
+    wait_for 70 bash -c "[[ \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c 'select coalesce(max(serial), 0) from waf.published_snapshots') -gt ${s0:-0} ]]" \
         && s1=$(psql_waf "select max(serial) from waf.published_snapshots")
     local e1; e1=$(envelope_get); local rs1; rs1=$(envelope_serial <<< "$e1")
     printf '%s' "$e1" > "$V2TEST_DIR/run/env1.json"
@@ -585,11 +631,12 @@ PY
     ok "$([[ $(jf "$before" status) == 404 && $after == 200 ]]; echo $?)" 5.4 "gateway accepted the signed snapshot (www.$PUBLIC_HOST: 404 decoy before, 200 after)" "before=$(jf "$before" status) after=${after:-unchanged} rejected_lines=$(logs_of waf-gateway | grep -c config_rejected)"
 
     # Version B: deny /contact (tightening) -> second publish, behaviour change again.
+    s0=${s1:-$(psql_waf "select coalesce(max(serial), 0) from waf.published_snapshots")}
     import_cfg "$vb"
     out=$(mc panel-publish --state "$V2TEST_DIR/run/totp-state.json" --email "$OWNER_EMAIL" --password-file "$pwf" \
         --cert "$V2TEST_DIR/clients/owner-laptop.crt" --key "$V2TEST_DIR/clients/owner-laptop.key" 2>&1 | tail -1)
     local s2=""
-    wait_for 40 bash -c "[[ \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c 'select count(*) from waf.published_snapshots') -ge 2 ]]" \
+    wait_for 40 bash -c "[[ \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c 'select coalesce(max(serial), 0) from waf.published_snapshots') -gt ${s0:-0} ]]" \
         && s2=$(psql_waf "select max(serial) from waf.published_snapshots")
     local blocked=""
     for i in $(seq 15); do
@@ -601,7 +648,7 @@ PY
 
     # Attacker with Redis write access (the publisher's ACL user - the panel user cannot SET, see 6.x).
     docker stop "$(cname waf-publisher)" >/dev/null   # it would otherwise restore the key within 5 s
-    local kind ts env lines
+    local kind ts lines
     python3 - "$V2TEST_DIR/run" <<'PY'
 import base64, json, sys, os
 d = sys.argv[1]
@@ -630,6 +677,32 @@ PY
     local restored=""
     wait_for 40 bash -c "docker logs $(cname waf-publisher) 2>&1 | grep -q 'restore: serial'" && restored=$(logs_of waf-publisher | grep 'restore: serial' | tail -1)
     ok "$([[ -n $restored ]]; echo $?)" 5.7 "waf-publisher restores the signed key after tampering (new serial)" "${restored:-no restore within 40 s}"
+
+    # Leave the stack as section 2 expects it, so the suite can run again on the same volumes.
+    local base; base=$(publish_baseline)
+    ok "$([[ $base == restored* ]]; echo $?)" 5.8 "baseline apps.json published again (/contact 200, www host 404 decoy): suite re-runnable" "$base"
+}
+
+# Publish the unmodified apps.json through the panel and wait until the gateway serves it.
+publish_baseline() {
+    local pwf="$V2TEST_DIR/panel-owner-password" out i contact="" www=""
+    import_cfg "$V2TEST_DIR/apps.json" >/dev/null
+    out=$(mc panel-publish --state "$V2TEST_DIR/run/totp-state.json" --email "$OWNER_EMAIL" --password-file "$pwf" \
+        --cert "$V2TEST_DIR/clients/owner-laptop.crt" --key "$V2TEST_DIR/clients/owner-laptop.key" 2>&1 | tail -1)
+    for i in $(seq 30); do
+        contact=$(jf "$(gw_get /contact "$(ray)")" status); www=$(jf "$(gw_get /healthz "$(ray)" "www.$PUBLIC_HOST")" status)
+        [[ $contact == 200 && $www == 404 ]] && { echo "restored: /contact=$contact www=$www"; return 0; }
+        sleep 2
+    done
+    echo "not restored: /contact=$contact www=$www publish=$out"
+    return 1
+}
+
+cmd_reset_config() {
+    guard
+    [[ -f $V2TEST_DIR/compose.env ]] || die "not prepared/up"
+    [[ -f $V2TEST_DIR/run/totp-state.json ]] || die "no panel session state yet (run.sh test 5 enrols the owner first)"
+    publish_baseline
 }
 
 import_cfg() {
@@ -744,8 +817,9 @@ case ${1:-} in
     build) cmd_build ;;
     prepare) cmd_prepare ;;
     up) cmd_up ;;
+    reset-config) cmd_reset_config ;;
     test) shift; cmd_test "${1:-all}" ;;
     down) shift; cmd_down "${1:-}" ;;
     all) cmd_build && cmd_up && { cmd_test; rc=$?; cmd_down; exit $rc; } ;;
-    *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
