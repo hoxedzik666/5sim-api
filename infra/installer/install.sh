@@ -598,6 +598,16 @@ phase_platform() {
     local v prefix
     load_tags
     [[ $DRY_RUN == 1 ]] || preflight_old_stack
+    if [[ $DRY_RUN == 0 && ${ANS[MODE]} == tunnel ]]; then
+        for v in "${ANS[HUB_PG_VOLUME]}" "${ANS[HUB_BACKUPS_VOLUME]}"; do
+            if ! docker volume inspect "$v" >/dev/null 2>&1; then
+                case $v in
+                    5sim-api_postgres_data | 5sim-api_hub_backups) ;;
+                    *) inst_die "$IE_PRECOND" "custom production volume $v does not exist; create and validate it deliberately before installation to avoid starting with an empty data volume" ;;
+                esac
+            fi
+        done
+    fi
     if [[ $DRY_RUN == 1 ]]; then
         inst_plan "would write $PLATFORM_ENV_FILE (0600):"
         render_platform_env | sed 's/^/    /'

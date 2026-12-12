@@ -326,6 +326,18 @@ check "platform: owner's INFRA_ALLOW_RESTARTS kept" grep -qx 'INFRA_ALLOW_RESTAR
 check "platform: only allow-listed keys" bash -c "! grep -vE '^(#.*|(HUB_TAG|WAF_TAG|PANEL_TAG|POSTGRES_DB|POSTGRES_USER|WAF_KEY_ID|WAF_MODE|WG_ADDR|PUBLIC_HOST|JOURNAL_GID|HUB_PG_VOLUME|HUB_BACKUPS_VOLUME|INFRA_ALLOW_RESTARTS|INFRA_RESTART_ALLOW)=.*)$' '$P'"
 check "platform: lab external volumes created" bash -c "grep -q 'volume create --label platform.created-by=installer 5sim-api_lab_postgres_data' '$FAKE_DOCKER_LOG' && grep -q 'volume create --label platform.created-by=installer 5sim-api_lab_hub_backups' '$FAKE_DOCKER_LOG'"
 check "platform: deploy.conf installed (0600) from the example" test "$(mode_of "$R/etc/platform/deploy.conf")" = 600
+sed 's/^PUBLIC_HOST=.*/PUBLIC_HOST=shop.realdomain.pl/; s/^MODE=.*/MODE=tunnel/; s/^WG_ADDR=.*/WG_ADDR=10.66.0.1/' "$LAB" > "$SCRATCH/tunnel-custom-volumes.answers"
+printf 'HUB_PG_VOLUME=custom-prod-db\nHUB_BACKUPS_VOLUME=custom-prod-backups\n' >> "$SCRATCH/tunnel-custom-volumes.answers"
+R_CUSTOM=$(new_root)
+: > "$FAKE_DOCKER_LOG"
+out=$(drive "$R_CUSTOM" --answers "$SCRATCH/tunnel-custom-volumes.answers" -- phase_platform 2>&1); rc=$?
+check "platform: tunnel refuses missing custom volumes before writing platform config" bash -c "[[ $rc == 3 && \$1 == *'custom production volume'* && ! -e '$R_CUSTOM/etc/platform/platform.env' ]] && ! grep -q 'volume create' '$FAKE_DOCKER_LOG'" _ "$out"
+cp "$LAB" "$SCRATCH/tunnel-default-volumes.answers"
+sed -i 's/^PUBLIC_HOST=.*/PUBLIC_HOST=shop.realdomain.pl/; s/^MODE=lab/MODE=tunnel/; s/^WG_ADDR=.*/WG_ADDR=10.66.0.1/' "$SCRATCH/tunnel-default-volumes.answers"
+R_DEFAULT=$(new_root)
+: > "$FAKE_DOCKER_LOG"
+out=$(drive "$R_DEFAULT" --answers "$SCRATCH/tunnel-default-volumes.answers" -- phase_platform 2>&1); rc=$?
+check "platform: clean production install creates only the canonical default volumes" bash -c "[[ $rc == 0 && -e '$R_DEFAULT/etc/platform/platform.env' ]] && grep -q 'volume create --label platform.created-by=installer 5sim-api_postgres_data' '$FAKE_DOCKER_LOG' && grep -q 'volume create --label platform.created-by=installer 5sim-api_hub_backups' '$FAKE_DOCKER_LOG'"
 printf 'EVIL=1\n' >> "$P"
 drive "$R" --answers "$LAB" -- phase_platform >/dev/null 2>&1; rc=$?
 check "platform: unknown key in an existing platform.env refused" test "$rc" = 2

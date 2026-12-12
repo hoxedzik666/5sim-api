@@ -118,7 +118,8 @@ edytora. `$waf-new-rule` uruchamiaj tylko wtedy, gdy rzeczywiście zmieniasz reg
 
 ## Walidacja wykonana w tej sesji
 
-- `bash infra/installer/tests/run.sh`: 163 passed, 0 failed.
+- `bash infra/installer/tests/run.sh`: 165 passed, 0 failed (including D11, isolated lab volumes,
+  missing custom production volumes, and symlink guards).
 - `POSTGRES_HOST=localhost .venv/bin/python -m pytest -q tests/`: exit 0.
 - `luajit waf/tests/run.lua`: 281 passed, 0 failed, 0 skipped.
 - `.venv/bin/ruff check .`, `.venv/bin/mypy app` i ShellCheck na poziomie `warning`: exit 0.

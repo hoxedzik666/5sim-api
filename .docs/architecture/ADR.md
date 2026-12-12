@@ -416,7 +416,8 @@ place to compose a business landing page: the shop showed a fixed catalogue with
 - After the first admin, the hub panel requires an onboarding checklist (shop, site, infrastructure).
 - Site pages are typed JSON blocks validated against an allow-list and rendered server-side by the shop
   process. No owner-supplied HTML, CSS or JS: CSP stays `'self'`, stored XSS has no input. The editor uses
-  the vendored Bootstrap 5 + jQuery with AJAX and works without JavaScript (owner choice over React).
+  an isolated React root, bundled locally and styled with the vendored Bootstrap 5 design system. Existing
+  jQuery remains outside the React-owned DOM; the Jinja form is a no-JavaScript fallback.
 - New public paths `/shop` and `/p/<slug>` are added to the WAF `hub` app; builder and onboarding routes
   exist only in the panel role (management plane).
 
