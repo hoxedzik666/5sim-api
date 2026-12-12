@@ -8,7 +8,7 @@
   <div class="table-wrap"><table class="data">
     <thead><tr><th>{{ t("apps.app") }}</th><th>{{ t("apps.hosts") }}</th><th>{{ t("apps.mode") }}</th><th>{{ t("apps.profile") }}</th><th>{{ t("apps.limits") }}</th><th>{{ t("apps.upstream") }}</th><th></th></tr></thead>
     <tbody>{% for a in apps %}
-      <tr><td><strong>{{ a.id }}</strong>{% if a.llm %} <span class="chip">llm</span>{% endif %}</td>
+      <tr><td><strong>{{ a.id }}</strong>{% if a.plane == "management" %} <span class="chip">{{ t("apps.plane_management") }}</span>{% endif %}{% if a.llm %} <span class="chip">llm</span>{% endif %}</td>
         <td>{% for h in a.hosts %}<code>{{ h }}</code> {% endfor %}</td><td>{{ mode_badge(a.mode) }}</td>
         <td>{{ a.deception_profile or "—" }}</td>
         <td class="nowrap">{% for k, v in (a.limits or {}).items() %}<span class="chip">{{ k }} {{ v }}</span>{% else %}—{% endfor %}</td>

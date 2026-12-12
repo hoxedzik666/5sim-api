@@ -1,9 +1,18 @@
-{"schema": 1, "version": "2026.12.07-1",
+{"schema": 1, "version": "2026.12.12-1",
  "apps": [
   {"id": "hub", "hosts": ["shop.example.com"], "upstream": "hub_shop", "mode": "monitor",
    "public_paths": ["/", "/d/", "/static/", "/healthz", "/contact", "/pgp.asc", "/lang/"], "deny_paths": ["/admin", "/api/v1"],
    "never_deceive": ["/d/"],
    "deception_profile": "soft-200", "ratelimit_profile": "cheap-429", "llm": false, "fake_passwd": false,
    "limits": {"rps": 20, "burst": 40, "conn": 30, "body_kb": 64},
-   "allowlist": []}
+   "allowlist": []},
+  {"id": "hub-admin", "hosts": ["hub-admin.internal"], "upstream": "hub_admin", "plane": "management", "mode": "monitor",
+   "ratelimit_profile": "cheap-429", "llm": false, "fake_passwd": false,
+   "limits": {"rps": 50, "burst": 200, "conn": 30}},
+  {"id": "infra-admin", "hosts": ["infra.internal"], "upstream": "infra_admin", "plane": "management", "mode": "monitor",
+   "ratelimit_profile": "cheap-429", "llm": false, "fake_passwd": false,
+   "limits": {"rps": 50, "burst": 200, "conn": 30}},
+  {"id": "waf-panel", "hosts": ["waf.internal"], "upstream": "waf_panel", "plane": "management", "mode": "monitor",
+   "ratelimit_profile": "cheap-429", "llm": false, "fake_passwd": false,
+   "limits": {"rps": 50, "burst": 200, "conn": 30}}
  ]}

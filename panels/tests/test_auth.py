@@ -24,14 +24,16 @@ def test_healthz_needs_no_cert_and_has_headers(app):
     assert "default-src 'self'" in r.headers["Content-Security-Policy"]
 
 
-def test_client_cert_gate(app):
+def test_client_cert_gate(app, make_user):
+    make_user()  # initialise the panel so /login serves the form instead of the first-run wizard
     plain = app.test_client()
     assert plain.get("/login").status_code == 403
     assert plain.get("/login", headers={"X-Client-Verify": "FAILED:unable to verify"}).status_code == 403
     assert plain.get("/login", headers={"X-Client-Verify": "SUCCESS"}).status_code == 200
 
 
-def test_login_page_sets_strict_headers(app):
+def test_login_page_sets_strict_headers(app, make_user):
+    make_user()  # initialise the panel so /login is not redirected to the first-run wizard
     r = Browser(app).get("/login")
     assert r.status_code == 200
     assert r.headers["Cache-Control"] == "no-store"

@@ -235,3 +235,19 @@ def test_validation_floors_and_d8():
     d = base_doc()
     d["settings"]["surprise"] = 1
     assert validate_doc(d)
+
+
+# planes (ADR-018) ------------------------------------------------------------------------------------
+def test_plane_is_validated():
+    _, after = edit(lambda d: app(d).update(plane="management"))
+    assert validate_doc(after) == []
+    _, bad = edit(lambda d: app(d).update(plane="admin"))
+    assert any("plane must be public or management" in e for e in validate_doc(bad))
+
+
+def test_plane_change_is_weakening_both_ways():
+    # management -> public would put an admin UI on the public gateway; public -> management takes an app
+    # off it. Both stay owner + step-up decisions (deny by default).
+    before, after = edit(lambda d: app(d).update(plane="management"))
+    assert kinds(before, after) == {("apps.hub.plane", WEAKENING)}
+    assert kinds(after, before) == {("apps.hub.plane", WEAKENING)}

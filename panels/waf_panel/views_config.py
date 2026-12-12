@@ -96,6 +96,7 @@ def app_edit(app_id: str) -> Any:
         abort(404)
     if request.method == "GET":
         return render_template("waf/app_edit.html", app=app, is_new=is_new, modes=configdoc.MODES,
+                               planes=configdoc.PLANES,
                                profiles=configdoc.DECEPTION_PROFILES, rl_profiles=configdoc.RATELIMIT_PROFILES,
                                limits=configdoc.LIMITS)
     if not _has("operator"):
@@ -113,6 +114,11 @@ def app_edit(app_id: str) -> Any:
             d["apps"]["apps"].append(target)
         target["hosts"] = [h.lower() for h in _lines("hosts", 64)]
         target["upstream"] = request.form.get("upstream", "").strip()
+        plane = request.form.get("plane", "")
+        if plane and plane != "public":
+            target["plane"] = plane       # validated by configdoc; any change is classified weakening
+        else:
+            target.pop("plane", None)     # absent = public (ADR-018)
         mode = request.form.get("mode", "")
         if mode:
             target["mode"] = mode

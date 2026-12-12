@@ -25,12 +25,12 @@ from pathlib import Path
 from typing import Any
 
 import jinja2
-from flask import Blueprint, Flask, abort, g, render_template, request, session
+from flask import Blueprint, Flask, abort, g, redirect, render_template, request, session, url_for
 from flask_login import current_user, logout_user
 from flask_wtf.csrf import CSRFError, generate_csrf
 from werkzeug.exceptions import HTTPException
 
-from panels.common import admin_views, auth_views, security
+from panels.common import admin_views, auth_views, security, setup_views
 from panels.common.auth import has_role
 from panels.common.extensions import csrf, db, login_manager
 from panels.common.i18n import current_lang, t
@@ -139,8 +139,29 @@ def create_panel_app(spec: PanelSpec, config: PanelConfig | None = None) -> Flas
 
     app.register_blueprint(auth_views.bp)
     app.register_blueprint(admin_views.bp)
+    app.register_blueprint(setup_views.bp)
     for bp in spec.blueprints:
         app.register_blueprint(bp)
+
+    @app.before_request
+    def _first_run_redirect() -> Any:
+        # While the panel has no owner yet, send every request to the first-run wizard. Registered
+        # after the client-cert gate and CSRF hooks (register_security, csrf.init_app above), so they
+        # still run first; /setup, /healthz and static files are exempt. Inert once an owner exists.
+        path = request.path
+        static_prefix = (app.static_url_path or "/static") + "/"
+        if path in security.EXEMPT_PATHS or path.startswith(static_prefix):
+            return None
+        if path == "/setup" or path.startswith("/setup/"):
+            return None
+        try:
+            initialised = setup_views.users_exist()
+        except Exception:
+            db.session.rollback()
+            return None
+        if not initialised:
+            return redirect(url_for("setup.welcome"))
+        return None
 
     @app.get("/healthz")
     def healthz() -> Any:

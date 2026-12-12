@@ -16,6 +16,7 @@
   </div>
   <label>{{ t("apps.hosts") }} <span class="subtle">{{ t("common.one_per_line") }}</span><textarea class="input textarea" name="hosts" rows="3">{{ (app.hosts or []) | join("\n") }}</textarea></label>
   <label>{{ t("apps.upstream") }}<input class="input input-wide" name="upstream" value="{{ app.upstream or '' }}" maxlength="64"></label>
+  <label>{{ t("apps.plane") }} <span class="subtle">{{ t("apps.plane_help") }}</span><select class="input" name="plane">{% for p in planes %}<option value="{{ p }}"{% if (app.plane or "public") == p %} selected{% endif %}>{{ t("apps.plane_management") if p == "management" else t("apps.plane_public") }}</option>{% endfor %}</select></label>
   <label>{{ t("apps.profile") }}<select class="input" name="deception_profile"><option value="">—</option>{% for p in profiles %}<option value="{{ p }}"{% if app.deception_profile == p %} selected{% endif %}>{{ p }}</option>{% endfor %}</select></label>
   <label>{{ t("apps.rl_profile") }}<select class="input" name="ratelimit_profile"><option value="">—</option>{% for p in rl_profiles %}<option value="{{ p }}"{% if app.ratelimit_profile == p %} selected{% endif %}>{{ p }}</option>{% endfor %}</select></label>
   <label class="check"><input type="checkbox" name="llm" value="1"{% if app.llm %} checked{% endif %}> {{ t("apps.llm") }}</label>

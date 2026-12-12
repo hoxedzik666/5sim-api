@@ -56,7 +56,8 @@ def test_rbac_per_page(infra_app, engine, infra_signed_in, role):
             assert code == 403, (role, url, code)
 
 
-def test_anonymous_is_redirected_everywhere(infra_app):
+def test_anonymous_is_redirected_everywhere(infra_app, infra_user):
+    infra_user()  # initialise the panel so requests are not sent to the first-run wizard (/setup)
     b = Browser(infra_app)
     for url in PAGES:
         r = b.get(url)
@@ -64,7 +65,8 @@ def test_anonymous_is_redirected_everywhere(infra_app):
 
 
 def test_every_route_has_a_role_guard(infra_app):
-    public = {"static", "healthz", "auth.login", "auth.totp", "auth.logout", "auth.set_lang"}
+    public = {"static", "healthz", "auth.login", "auth.totp", "auth.logout", "auth.set_lang",
+              "setup.welcome", "setup.admin"}
     seen = set()
     for rule in infra_app.url_map.iter_rules():
         seen.add(rule.endpoint)
@@ -89,7 +91,8 @@ def test_mutations_are_owner_only(infra_app, engine, infra_signed_in, fake_statu
     assert fake_status.posts() == []
 
 
-def test_healthz_and_client_cert_gate(infra_app):
+def test_healthz_and_client_cert_gate(infra_app, infra_user):
+    infra_user()  # initialise the panel so /login serves the form instead of the first-run wizard
     c = infra_app.test_client()
     assert c.get("/healthz").get_json() == {"status": "ok"}
     assert c.get("/login").status_code == 403

@@ -15,8 +15,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+#: Default Compose project; the panel uses `PanelConfig.compose_project` (env COMPOSE_PROJECT, the
+#: same value infra-status filters by), so a stack started under another name (v2test) still matches.
 COMPOSE_PROJECT = "platform"
-NETWORK_PREFIX = f"{COMPOSE_PROJECT}_"
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,7 @@ NETWORKS: tuple[NetworkDesign, ...] = (
     _net("data-hub-shop", "172.30.14.0/24", True, ["shop", "db", "redis"]),
     _net("egress-hub", "172.30.12.0/24", False, ["web", "worker", "worker-telegram"]),
     _net("waf-gw", "172.30.8.0/24", True, ["waf-gateway", "waf-redis"]),
+    _net("waf-mgmt", "172.30.9.0/24", True, ["mgmt-gateway", "waf-redis"]),   # ADR-018
     _net("waf-control", "172.30.2.0/24", True,
          ["waf-redis", "waf-db", "panels-migrate", "event-sink", "waf-publisher", "waf-panel", "infra-admin"]),
     _net("mgmt-ingress", "172.30.7.0/24", False, ["mgmt-gateway"]),
@@ -64,11 +66,12 @@ RESTART_ALLOW = frozenset({
 PLANES = ("public", "application", "data", "waf-control", "management")
 
 
-def short_name(docker_name: str | None) -> str | None:
+def short_name(docker_name: str | None, project: str = COMPOSE_PROJECT) -> str | None:
     """`platform_edge` -> `edge` (Compose prefixes network names with the project name)."""
     if not docker_name:
         return docker_name
-    return docker_name[len(NETWORK_PREFIX):] if docker_name.startswith(NETWORK_PREFIX) else docker_name
+    prefix = f"{project}_"
+    return docker_name[len(prefix):] if docker_name.startswith(prefix) else docker_name
 
 
 @dataclass
@@ -91,7 +94,8 @@ class NetworkView:
                 or self.internal_mismatch or self.subnet_mismatch)
 
 
-def drift(actual: Iterable[dict[str, Any]], expected: Iterable[NetworkDesign] = NETWORKS) -> list[NetworkView]:
+def drift(actual: Iterable[dict[str, Any]], expected: Iterable[NetworkDesign] = NETWORKS,
+          project: str = COMPOSE_PROJECT) -> list[NetworkView]:
     """Compare infra-status `/v1/networks` rows (already normalised) with the design.
 
     Every designed network appears once (missing ones with present=False), followed by networks the
@@ -101,7 +105,7 @@ def drift(actual: Iterable[dict[str, Any]], expected: Iterable[NetworkDesign] = 
     seen: dict[str, NetworkView] = {}
     extra: list[NetworkView] = []
     for row in actual:
-        name = short_name(row.get("name")) or "?"
+        name = short_name(row.get("name"), project) or "?"
         members = sorted({m for m in row.get("members") or [] if isinstance(m, str)})
         view = NetworkView(name=name, subnet=row.get("subnet"), internal=row.get("internal"), members=members,
                            expected=design.get(name))

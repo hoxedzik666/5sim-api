@@ -83,3 +83,19 @@ python -m panels.waf_panel.cli create-owner --email owner@example.org
 python -m panels.waf_panel.cli import-config --apps waf/apps/apps.json --rules waf/rules/core.json
 # sign in (TOTP enrolment), Config page -> Publish (owner + authenticator code)
 ```
+
+### First owner from the browser (first-run wizard)
+
+While a panel's schema has no users, `create_panel_app` serves a shared first-run wizard at `/setup/`
+(every other route redirects there; the mTLS client-cert gate and security headers still apply). As an
+alternative to `create-owner`, open the panel and:
+
+```bash
+python -m panels.<panel>.cli setup-code    # prints a one-time code (hash only in Redis, 30 min, single use)
+# open /setup/ -> enter the code -> set the owner e-mail + password -> enrol the authenticator
+```
+
+The wizard creates exactly one owner (audited as `users.created`, actor `setup`), then hands off to the
+existing first-login TOTP enrolment. Once any user exists the wizard closes (it redirects to the login
+page). It needs a writable Redis for the one-time code; where a panel has none (e.g. the infra admin),
+use `create-owner`. `create-owner` / `reset-totp` remain the supported fallbacks.

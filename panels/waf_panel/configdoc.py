@@ -16,6 +16,8 @@ from typing import Any
 from panels.waf_panel import iputil
 
 MODES = ("monitor", "deceive", "enforce")
+#: waf.apps.PLANES (ADR-018): which gateway serves the app. Absent = public.
+PLANES = ("public", "management")
 MODE_RANK = {"monitor": 0, "deceive": 1, "enforce": 2}
 RATELIMIT_PROFILES = ("cheap-429", "soft-200")
 #: waf.deception.PROFILES minus `fake-passwd` (D8: not offered in the panel) and `default`.
@@ -25,7 +27,7 @@ DECEPTION_PROFILES = (
 )
 LIMITS = {"rps": 10000, "burst": 100000, "conn": 10000, "body_kb": 10240}
 APP_FIELDS = {
-    "id", "hosts", "upstream", "mode", "public_paths", "deny_paths", "never_deceive", "deception_profile",
+    "id", "hosts", "upstream", "plane", "mode", "public_paths", "deny_paths", "never_deceive", "deception_profile",
     "ratelimit_profile", "llm", "fake_passwd", "limits", "allowlist",
 }
 PATH_FIELDS = ("public_paths", "deny_paths", "never_deceive")
@@ -139,6 +141,8 @@ def validate_apps(reg: Any) -> list[str]:
                     hosts.add(host)
         if not isinstance(a.get("upstream"), str) or not _UPSTREAM.match(a["upstream"]):
             errs.append(f"{where}: upstream must be an nginx upstream name")
+        if "plane" in a and a["plane"] not in PLANES:
+            errs.append(f"{where}: plane must be public or management")
         if "mode" in a and a["mode"] not in MODES:
             errs.append(f"{where}: mode must be monitor, deceive or enforce")
         for name in PATH_FIELDS:

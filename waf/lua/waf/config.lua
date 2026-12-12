@@ -8,7 +8,9 @@
 --              image_rules = compiled ruleset used when the snapshot has "rules": null,
 --              verify = function(pub, msg, sig) -> true|false   (default waf.ed25519.verify),
 --              regex_check = function(pattern) -> true | nil, err (optional; the adapter passes an
---                            ngx.re compile check so a snapshot with a broken regex is rejected) }
+--                            ngx.re compile check so a snapshot with a broken regex is rejected),
+--              plane = "public" | "management" | nil (waf.apps.compile: the whole registry is
+--                      validated, only this plane's apps are kept; nil = every app) }
 --     Order (contract section 5): size -> envelope JSON -> envelope fields/version -> key lookup ->
 --     strict base64 of snapshot and signature -> Ed25519 verify over the decoded snapshot BYTES ->
 --     only then JSON-decode the snapshot -> fields -> key_id match -> serial (> last_serial,
@@ -19,9 +21,9 @@
 --   cfg = { source = "snapshot" | "image", serial, issued_at, expires_at, key_id,
 --           apps = compiled registry (waf.apps), ruleset = compiled ruleset (waf.rules),
 --           rules_from_image = bool, settings = normalized settings (below) }
---   from_image(registry, ruleset, settings?) -> cfg | nil, reason
+--   from_image(registry, ruleset, settings?, plane?) -> cfg | nil, reason
 --     bootstrap config from the image files (decoded apps.json, decoded or compiled ruleset, optional
---     settings table); serial = nil.
+--     settings table, optional plane as in parse); serial = nil.
 --   validate_settings(s) -> settings | nil, errs
 --     settings = { under_attack = bool (default false), tarpit = bool (default true),
 --                  ip_allow = { cidr strings }, ip_allow_compiled = waf.reputation compiled list,
@@ -66,7 +68,7 @@ M.REASONS = { "opts_invalid", "envelope_missing", "envelope_too_large", "envelop
               "envelope_version", "unknown_key", "snapshot_b64", "snapshot_too_large", "sig_b64",
               "verifier_unavailable", "bad_signature", "snapshot_json", "snapshot_fields", "key_id_mismatch",
               "serial_invalid", "serial_replayed", "serial_below_min", "times_invalid", "issued_in_future",
-              "expired", "validity_invalid", "apps_invalid", "rules_missing", "rules_invalid", "settings_invalid" }
+              "expired", "validity_invalid", "apps_invalid", "plane_empty", "rules_missing", "rules_invalid", "settings_invalid" }
 
 local function is_null(v) return v == nil or v == json.null end
 local function is_object(v) return type(v) == "table" and v ~= json.null and getmetatable(v) ~= json.array_mt end
@@ -308,8 +310,11 @@ function M.parse(envelope, opts)
   if expires <= issued or expires - issued > M.MAX_VALIDITY then return nil, "validity_invalid" end
 
   if not is_object(snap.apps) then return nil, "apps_invalid" end
-  local compiled_apps = apps.compile(snap.apps)
+  local compiled_apps = apps.compile(snap.apps, opts.plane)
   if not compiled_apps then return nil, "apps_invalid" end
+  -- ADR-018: a snapshot without a single management app would leave the management gateway with no
+  -- route for the panel that publishes the fix; the gateway keeps its current config instead.
+  if opts.plane == "management" and #compiled_apps.apps == 0 then return nil, "plane_empty" end
 
   local ruleset, from_image
   if is_null(snap.rules) then
@@ -329,8 +334,8 @@ function M.parse(envelope, opts)
            apps = compiled_apps, ruleset = ruleset, rules_from_image = from_image, settings = settings }
 end
 
-function M.from_image(registry, ruleset, settings)
-  local compiled_apps = apps.compile(registry)
+function M.from_image(registry, ruleset, settings, plane)
+  local compiled_apps = apps.compile(registry, plane)
   if not compiled_apps then return nil, "apps_invalid" end
   local rs = ruleset
   if not is_compiled_ruleset(rs) then

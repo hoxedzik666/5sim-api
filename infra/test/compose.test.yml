@@ -13,8 +13,9 @@
 #  - mgmt nginx.conf -> generated copy of infra/mgmt/nginx.conf whose only change is one extra
 #                     `allow` for the mgmt-ingress bridge gateway (172.30.7.1): with Docker's
 #                     userland proxy a loopback client arrives from that address, not from 10.66.0.x
-#  - gateway keys  -> $V2TEST_DIR/gw-keys (throwaway Ed25519 public key; never waf/keys/)
-#  - gateway apps  -> $V2TEST_DIR/apps.json (apps.example.json with PUBLIC_HOST)
+#  - gateway keys  -> $V2TEST_DIR/gw-keys (throwaway Ed25519 public key; never waf/keys/), both gateways
+#  - gateway apps  -> $V2TEST_DIR/apps.json (apps.example.json with PUBLIC_HOST), both gateways
+#  - mgmt WAF code -> none: mgmt-gateway runs the waf-gateway image as built (ADR-018)
 #  - bridge names  -> v2t-* (the daemon is shared; br-* names stay free for the real stack)
 # Relative paths resolve from infra/ (the first compose file's directory).
 
@@ -88,6 +89,10 @@ services:
   scheduler:
     env_file: !override ["${V2TEST_DIR:?}/hub.env"]
 
+  infra-admin:
+    environment:
+      COMPOSE_PROJECT: v2test          # network names are v2test_<net> (drift view on /networks)
+
   infra-status:
     environment:
       COMPOSE_PROJECT: v2test          # equals this overlay's `name:`
@@ -98,6 +103,8 @@ services:
     volumes:
       - ${V2TEST_DIR:?}/mgmt-nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
       - ${V2TEST_DIR:?}/tls:/etc/openresty/mgmt-tls:ro
+      - ${V2TEST_DIR:?}/gw-keys:/etc/openresty/waf/keys:ro
+      - ${V2TEST_DIR:?}/apps.json:/etc/openresty/waf/apps/apps.json:ro
 
 secrets:
   tunnel_token: {file: "${V2TEST_DIR:?}/secrets/tunnel_token"}
@@ -109,6 +116,7 @@ secrets:
   event_sink_db_password: {file: "${V2TEST_DIR:?}/secrets/event_sink_db_password"}
   infra_admin_db_password: {file: "${V2TEST_DIR:?}/secrets/infra_admin_db_password"}
   waf_redis_gateway_password: {file: "${V2TEST_DIR:?}/secrets/waf_redis_gateway_password"}
+  waf_redis_mgmtgw_password: {file: "${V2TEST_DIR:?}/secrets/waf_redis_mgmtgw_password"}
   waf_redis_publisher_password: {file: "${V2TEST_DIR:?}/secrets/waf_redis_publisher_password"}
   waf_redis_panel_password: {file: "${V2TEST_DIR:?}/secrets/waf_redis_panel_password"}
   waf_redis_sink_password: {file: "${V2TEST_DIR:?}/secrets/waf_redis_sink_password"}
@@ -128,6 +136,7 @@ networks:
   egress-hub:     {driver_opts: {com.docker.network.bridge.name: v2t-hub-egr}}
   waf-control:    {driver_opts: {com.docker.network.bridge.name: v2t-waf-ctl}}
   waf-gw:         {driver_opts: {com.docker.network.bridge.name: v2t-waf-gw}}
+  waf-mgmt:       {driver_opts: {com.docker.network.bridge.name: v2t-waf-mgmt}}
   mgmt:           {driver_opts: {com.docker.network.bridge.name: v2t-mgmt}}
   socket:         {driver_opts: {com.docker.network.bridge.name: v2t-socket}}
   status:         {driver_opts: {com.docker.network.bridge.name: v2t-status}}

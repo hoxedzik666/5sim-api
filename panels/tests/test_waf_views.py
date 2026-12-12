@@ -68,9 +68,10 @@ def test_rbac_per_page(app, engine, signed_in, role):
             assert code == 403, (role, url, code)
 
 
-def test_anonymous_is_redirected_everywhere(app):
+def test_anonymous_is_redirected_everywhere(app, make_user):
     from panels.tests.conftest import Browser
 
+    make_user()  # with an owner present the panel is initialised, so guards redirect to /login (not /setup)
     b = Browser(app)
     for url in PAGES:
         r = b.get(url)
@@ -78,7 +79,10 @@ def test_anonymous_is_redirected_everywhere(app):
 
 
 def test_every_route_has_a_role_guard(app):
-    public = {"static", "healthz", "auth.login", "auth.totp", "auth.logout", "auth.set_lang"}
+    # The setup wizard is deliberately pre-auth (first-run only, behind the empty-users gate, the
+    # one-time code and the mTLS client-cert gate), like auth.login.
+    public = {"static", "healthz", "auth.login", "auth.totp", "auth.logout", "auth.set_lang",
+              "setup.welcome", "setup.admin"}
     for rule in app.url_map.iter_rules():
         if rule.endpoint in public:
             continue
@@ -341,3 +345,33 @@ def test_users_page_create_requires_stepup(app, engine, signed_in):
     with engine.connect() as conn:
         row = conn.execute(sa.select(User.__table__).where(User.__table__.c.email == "new@example.test")).one()
         assert row.must_change_password and row.totp_secret_enc is None and row.password_hash.startswith("scrypt:")
+
+
+# ── planes (ADR-018) ─────────────────────────────────────────────────────────────────────────────
+APP_FORM = {"hosts": "shop.example.com", "upstream": "hub_shop", "mode": "deceive", "public_paths": "/d/",
+            "deny_paths": "/admin", "never_deceive": "/d/", "deception_profile": "soft-200", **LIMITS}
+
+
+def test_plane_change_from_the_app_form_needs_owner_and_stepup(app, engine, signed_in):
+    seed_config(engine)
+    b, _, _ = signed_in("operator")
+    b.post("/apps/hub", {**APP_FORM, "plane": "management"})
+    assert len(versions(engine)) == 1  # weakening: refused for an operator
+    b, _, secret = signed_in("owner")
+    b.post("/apps/hub", {**APP_FORM, "plane": "management", "stepup_code": totp_code(secret, 0)})
+    rows = versions(engine)
+    assert len(rows) == 2 and rows[-1].weakening is True
+    hub = rows[-1].apps["apps"][0]
+    assert hub["plane"] == "management" and hub["upstream"] == "hub_shop"
+    assert [c["path"] for c in rows[-1].changes] == ["apps.hub.plane"]
+    # "public" is the default: stored as an absent key, not as "plane": "public"
+    b.post("/apps/hub", {**APP_FORM, "plane": "public", "stepup_code": totp_code(secret, 1)})
+    rows = versions(engine)
+    assert len(rows) == 3 and "plane" not in rows[-1].apps["apps"][0]
+
+
+def test_app_form_rejects_an_unknown_plane(app, engine, signed_in):
+    seed_config(engine)
+    b, _, secret = signed_in("owner")
+    b.post("/apps/hub", {**APP_FORM, "plane": "admin", "stepup_code": totp_code(secret, 0)})
+    assert len(versions(engine)) == 1

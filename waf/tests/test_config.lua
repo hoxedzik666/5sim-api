@@ -330,4 +330,36 @@ function T.from_image_builds_bootstrap_config(t)
   t.eq(select(2, config.from_image(registry(), IMAGE_RULES, { nope = 1 })), "settings_invalid")
 end
 
+
+-- planes (ADR-018) ------------------------------------------------------------------------------------
+local function two_plane_registry()
+  local r = registry()
+  r.apps[2] = { id = "waf-panel", hosts = { "waf.internal" }, upstream = "waf_panel", plane = "management" }
+  return r
+end
+
+function T.snapshot_apps_are_filtered_by_plane(t)
+  local pub = assert(parse_snap({ apps = two_plane_registry() }, { plane = "public" }))
+  t.eq(#pub.apps.apps, 1); t.eq(pub.apps.by_id.hub.upstream, "hub_shop"); t.eq(pub.apps.by_id["waf-panel"], nil)
+  local mg = assert(parse_snap({ apps = two_plane_registry() }, { plane = "management" }))
+  t.eq(#mg.apps.apps, 1); t.eq(mg.apps.by_id["waf-panel"].plane, "management"); t.eq(mg.apps.by_id.hub, nil)
+  local all = assert(parse_snap({ apps = two_plane_registry() }))
+  t.eq(#all.apps.apps, 2)
+  local bad = two_plane_registry(); bad.apps[2].plane = "admin"
+  rejects(t, "apps_invalid", parse_snap({ apps = bad }, { plane = "public" }))
+end
+
+function T.management_snapshot_without_management_apps_is_rejected(t)
+  local public_only = two_plane_registry(); table.remove(public_only.apps, 2)
+  rejects(t, "plane_empty", parse_snap({ apps = public_only }, { plane = "management" }))
+  -- the public plane may be empty-handed for management apps; only the management gateway refuses
+  assert(parse_snap({ apps = public_only }, { plane = "public" }))
+end
+
+function T.from_image_filters_by_plane(t)
+  local cfg = assert(config.from_image(two_plane_registry(), IMAGE_RULES, nil, "management"))
+  t.eq(#cfg.apps.apps, 1); t.eq(cfg.apps.apps[1].id, "waf-panel")
+  t.eq(select(2, config.from_image(two_plane_registry(), IMAGE_RULES, nil, "admin")), "apps_invalid")
+end
+
 return T

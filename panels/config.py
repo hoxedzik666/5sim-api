@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -21,6 +22,9 @@ log = logging.getLogger(__name__)
 
 #: Upper bound for a secret file: keys and passwords are short; anything bigger is a mistake.
 MAX_SECRET_BYTES = 16384
+
+#: Compose project names (same rule as infra-status `COMPOSE_PROJECT`).
+_PROJECT_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,62}\Z")
 
 #: Secret names understood by the panels (the `*_FILE` env var names without the suffix).
 SECRET_NAMES = (
@@ -113,6 +117,9 @@ class PanelConfig:
     infra_status_url: str = ""
     heartbeat_file: str = "/tmp/heartbeat"  # noqa: S108 - tmpfs in the container (contract section 1)  # nosec B108
     payload_cache_role: str = "owner"
+    #: Compose project (top-level `name:`) the infra admin compares networks for; infra-status has
+    #: the same variable. Docker prefixes network names with it.
+    compose_project: str = "platform"
     #: Extra Flask settings (tests only); never read from the environment.
     flask_overrides: Mapping[str, Any] = field(default_factory=dict, repr=False)
 
@@ -178,6 +185,9 @@ def load_config(
     payload_role = (env.get("PAYLOAD_CACHE_ROLE") or "owner").strip()
     if payload_role not in {"owner", "operator"}:
         raise ConfigError("PAYLOAD_CACHE_ROLE must be owner or operator")
+    project = (env.get("COMPOSE_PROJECT") or "platform").strip()
+    if not _PROJECT_RE.match(project):
+        raise ConfigError("COMPOSE_PROJECT is not a valid Compose project name")
     key_id = (env.get("WAF_KEY_ID") or "").strip() or None
     if key_id is not None and not _valid_key_id(key_id):
         raise ConfigError("WAF_KEY_ID must match [A-Za-z0-9_-]{1,32}")
@@ -204,10 +214,9 @@ def load_config(
         infra_status_url=(env.get("INFRA_STATUS_URL") or "").strip().rstrip("/"),
         heartbeat_file=(env.get("HEARTBEAT_FILE") or "/tmp/heartbeat").strip(),  # noqa: S108 - tmpfs default  # nosec B108
         payload_cache_role=payload_role,
+        compose_project=project,
     )
 
 
 def _valid_key_id(value: str) -> bool:
-    import re
-
     return re.fullmatch(r"[A-Za-z0-9_-]{1,32}", value) is not None

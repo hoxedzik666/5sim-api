@@ -310,4 +310,70 @@ function T.example_registry_covers_the_hub_public_routes(t)
     t.eq(apps.path_public(hub, p) and not apps.path_denied(hub, p), false, "must not be proxied: " .. p)
   end
 end
+
+-- planes (ADR-018) ------------------------------------------------------------------------------------
+local function mgmt_app(over)
+  local a = { id = "waf-panel", hosts = { "waf.internal" }, upstream = "waf_panel", plane = "management",
+              mode = "monitor" }
+  for k, v in pairs(over or {}) do
+    if v == NIL then a[k] = nil else a[k] = v end
+  end
+  return a
+end
+
+function T.plane_field_is_validated(t)
+  local ok, errs = apps.validate(reg(app(), mgmt_app(), app({ id = "pub", hosts = { "p.example.com" }, plane = "public" })))
+  t.eq(ok, true, table.concat(errs or {}, " | "))
+  rejects(t, reg(app({ plane = "admin" })), "plane must be public or management")
+  rejects(t, reg(app({ plane = true })), "plane must be public or management")
+  rejects(t, reg(app({ plane = "Management" })), "plane must be public or management")
+end
+
+function T.hosts_are_unique_across_planes(t)
+  rejects(t, reg(app(), mgmt_app({ hosts = { "shop.example.com" } })), "duplicate host shop.example.com")
+  rejects(t, reg(app(), mgmt_app({ id = "hub" })), "duplicate id hub")
+end
+
+function T.compile_keeps_only_the_requested_plane(t)
+  local r = reg(app(), mgmt_app(), mgmt_app({ id = "infra-admin", hosts = { "infra.internal" }, upstream = "infra_admin" }))
+  local pub = assert(apps.compile(r, "public"))
+  t.eq(#pub.apps, 1); t.eq(pub.apps[1].id, "hub"); t.eq(pub.apps[1].plane, "public"); t.eq(pub.plane, "public")
+  t.eq(apps.match(pub, "shop.example.com").id, "hub")
+  t.eq(apps.match(pub, "waf.internal"), nil, "a management host must never match on the public plane")
+  t.eq(pub.by_id["waf-panel"], nil)
+  local mg = assert(apps.compile(r, "management"))
+  t.eq(#mg.apps, 2); t.eq(apps.match(mg, "waf.internal").id, "waf-panel")
+  t.eq(apps.match(mg, "INFRA.internal:443").id, "infra-admin")
+  t.eq(apps.match(mg, "shop.example.com"), nil, "a public host must never match on the management plane")
+  t.eq(mg.by_id["waf-panel"].plane, "management")
+  local all = assert(apps.compile(r))
+  t.eq(#all.apps, 3, "no plane = every app (offline tools)")
+end
+
+function T.compile_with_an_empty_plane_and_a_bad_plane(t)
+  local only_public = assert(apps.compile(reg(app()), "management"))
+  t.eq(#only_public.apps, 0); t.eq(apps.match(only_public, "shop.example.com"), nil)
+  local c, errs = apps.compile(reg(app()), "admin")
+  t.eq(c, nil); t.ok(has_err(errs, "plane must be public or management"))
+  -- the whole registry is still validated when compiling one plane
+  local c2, errs2 = apps.compile(reg(app(), mgmt_app({ plane = "nope" })), "public")
+  t.eq(c2, nil); t.ok(has_err(errs2, "plane must be public or management"))
+end
+
+
+function T.example_registry_keeps_internal_hosts_off_the_public_plane(t)
+  local f = assert(io.open(t.root .. "/apps/apps.example.json", "rb"))
+  local text = f:read("*a"); f:close()
+  local r = assert(json.decode(text))
+  local pub = assert(apps.compile(r, "public"))
+  local mg = assert(apps.compile(r, "management"))
+  for _, h in ipairs({ "hub-admin.internal", "infra.internal", "waf.internal" }) do
+    t.eq(apps.match(pub, h), nil, "public plane must not serve " .. h)
+    t.ok(apps.match(mg, h), "management plane must serve " .. h)
+    t.eq(apps.match(mg, h).mode, "monitor", h .. " starts in monitor (owner decision for anything else)")
+  end
+  t.eq(apps.match(pub, "shop.example.com").id, "hub")
+  t.eq(apps.match(mg, "shop.example.com"), nil)
+end
+
 return T

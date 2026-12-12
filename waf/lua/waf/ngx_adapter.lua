@@ -20,6 +20,20 @@
 --     the error log (rate-limited), event (schema 2) to the bounded queue for waf:events; the
 --     `waf_event ` error-log line when Redis is not configured, down, or the queue is full.
 --
+-- Planes (ADR-018): init({ plane = "public" | "management" }), default public. Each gateway compiles
+-- only its plane's apps from the shared registry/snapshot. The management gateway (mgmt-gateway, mTLS,
+-- WireGuard peers only) differs in four ways: the client is the TCP peer (no Cloudflare in front, so
+-- no CF-Connecting-IP and no CF-* headers are read); upstream names are not checked or used (its server
+-- blocks proxy to fixed, lazily resolved targets); payload excerpts are never recorded (admin forms carry
+-- passwords, PGP keys and sessions; events still carry rule ids and categories, never values); and the
+-- inspected app is chosen from the host nginx routed to (`set $waf_mgmt_host <server_name>` per server),
+-- never the client-controlled Host header, so a peer cannot pick an unregistered host to skip inspection.
+-- The management plane can never lock the owner out of the panel that repairs it: a snapshot without
+-- any management app is rejected (plane_empty, the previous config stays), and a server block whose
+-- $waf_mgmt_host is not a plane=management app passes through uninspected (fail open, `waf:
+-- mgmt_host_unregistered`) instead of the public plane's decoy. Its server blocks, the client-certificate
+-- check and the address allow-list decide which hosts exist there; the WAF only observes them.
+--
 -- Per-request state lives in ngx.ctx.waf; module-level state is the compiled config (swapped
 -- atomically by the timers), counters for rate-limited logging and timer bookkeeping.
 -- Never logged: request values (headers, query, body), snapshot contents, the Redis password.
@@ -47,6 +61,7 @@ local M = {
   applied_raw = nil,     -- envelope string the current config came from
   gen = nil,             -- waf_config generation this worker has seen
   mode = "monitor",
+  plane = "public",      -- "public" (waf-gateway) or "management" (mgmt-gateway), ADR-018
   keys = {}, min_serial = 0,
   inspect_body = false, max_body = 16384,
   redis = nil,           -- { host, port, user, password } or nil (events: error-log line only)
@@ -159,7 +174,9 @@ end
 
 local function stores()
   return { ratelimit = ngx.shared.waf_ratelimit, behavior = ngx.shared.waf_behavior,
-           reputation = ngx.shared.waf_reputation, payloads = ngx.shared.waf_payloads,
+           reputation = ngx.shared.waf_reputation,
+           -- management plane: no payload excerpts (admin forms), see the header
+           payloads = M.plane ~= "management" and ngx.shared.waf_payloads or nil,
            canaries = ngx.shared.waf_canaries }
 end
 
@@ -172,10 +189,15 @@ function M.init(opts)
     error("waf: invalid WAF_MODE " .. tostring(mode) .. " (monitor, deceive, challenge or enforce)")
   end
   M.mode = mode
+  local plane = opts.plane or "public"
+  if not require("waf.apps").PLANES[plane] then
+    error("waf: invalid plane " .. tostring(plane) .. " (public or management)")
+  end
+  M.plane = plane
 
   local ruleset = decode_file(opts.rules or "/etc/openresty/waf/rules/core.json", "ruleset")
   local registry = decode_file(opts.apps or "/etc/openresty/waf/apps/apps.json", "apps registry")
-  local cfg, reason = config.from_image(registry, ruleset)
+  local cfg, reason = config.from_image(registry, ruleset, nil, M.plane)
   if not cfg then
     local detail = ""
     if reason == "apps_invalid" then
@@ -216,6 +238,10 @@ function M.init(opts)
   end
   local nkeys = 0
   for _ in pairs(keys) do nkeys = nkeys + 1 end
+  if M.plane == "management" and #compiled.apps.apps == 0 then
+    ngx.log(ngx.ERR, "waf: the image registry has no plane=management app: management hosts pass uninspected",
+      " until a snapshot with one is published (ADR-018)")
+  end
 
   M.inspect_body = opts.inspect_body == true
   M.max_body = tonumber(opts.max_body) or 16384
@@ -239,7 +265,7 @@ function M.init(opts)
     ngx.log(ngx.ERR, "waf: ed25519 verifier unavailable (", tostring(ed_err),
       "): signed config snapshots cannot be accepted, the image config stays in use")
   end
-  ngx.log(ngx.NOTICE, "waf: image config loaded: mode=", M.mode, " apps=", tostring(compiled.apps_version),
+  ngx.log(ngx.NOTICE, "waf: image config loaded: plane=", M.plane, " mode=", M.mode, " apps=", tostring(compiled.apps_version),
     " ruleset=", tostring(compiled.ruleset_version), " keys=", nkeys, " min_serial=", M.min_serial,
     " redis=", M.redis and "on" or "off", " ed25519=", ed_ok and "on" or "off")
 end
@@ -253,7 +279,7 @@ end
 
 local function parse_snapshot(raw, last_serial)
   local cfg, reason = config.parse(raw, { keys = M.keys, now = ngx.time(), last_serial = last_serial,
-    min_serial = M.min_serial, image_rules = M.image_ruleset, regex_check = regex_check })
+    min_serial = M.min_serial, image_rules = M.image_ruleset, regex_check = regex_check, plane = M.plane })
   if not cfg then return nil, reason end
   local compiled, cerr = pipeline.compile(cfg)
   if not compiled then return nil, "compile_failed", cerr end
@@ -402,7 +428,10 @@ end
 function M.init_worker()
   local wid = ngx.worker.id()
   local ok_up, upstream = pcall(require, "ngx.upstream")
-  if ok_up and type(upstream) == "table" and upstream.get_upstreams then
+  if M.plane == "management" then
+    -- Upstream names are labels on this plane: the server blocks own the targets (ADR-018).
+    M.upstreams = nil
+  elseif ok_up and type(upstream) == "table" and upstream.get_upstreams then
     local set = {}
     for _, name in ipairs(upstream.get_upstreams()) do set[name] = true end
     M.upstreams = set
@@ -434,7 +463,8 @@ function M.init_worker()
 end
 
 -- access --------------------------------------------------------------------------------------------
-local function request_table(headers, untrusted)
+-- skip_cf: CF-* headers are not read (untrusted peer, or the management plane with no Cloudflare).
+local function request_table(headers, skip_cf, host)
   local body
   if M.inspect_body and pipeline.wants_body(M.compiled) then
     local len = util.content_length(headers["content-length"])
@@ -444,11 +474,11 @@ local function request_table(headers, untrusted)
     end
   end
   local cf = {}
-  if not untrusted then
+  if not skip_cf then
     cf.country, cf.ray = headers["cf-ipcountry"], headers["cf-ray"]
   end
   return { method = ngx.req.get_method(), uri = ngx.var.request_uri, args = ngx.req.get_uri_args(100),
-           headers = headers, client_ip = ngx.var.remote_addr, host = ngx.var.host, body = body, cf = cf }
+           headers = headers, client_ip = ngx.var.remote_addr, host = host, body = body, cf = cf }
 end
 
 local function write_response(resp)
@@ -482,8 +512,24 @@ function M.access()
   end
   local var = ngx.var
   local headers = ngx.req.get_headers(100)
-  local untrusted = util.ip_untrusted(var.remote_addr, var.realip_remote_addr, headers["cf-connecting-ip"])
-  local request = request_table(headers, untrusted)
+  -- Management plane: the client is the TCP peer (a WireGuard address); nothing sits in front of it.
+  local direct = M.plane == "management"
+  -- The inspected host identity. Public plane: the client Host (the gateway serves by Host; unknown
+  -- Host -> decoy). Management plane: the server block nginx actually routed to, read from the
+  -- per-server `set $waf_mgmt_host <server_name>`, NEVER the client-controlled Host header -- otherwise
+  -- an mTLS peer could send an unregistered Host, skip inspection (fail open) and still be proxied to
+  -- the fixed upstream. No silent fallback to the client Host on this plane.
+  local host_id
+  if direct then host_id = var.waf_mgmt_host else host_id = var.host end
+  if direct and (not host_id or host_id == "" or not require("waf.apps").match(compiled.apps, host_id)) then
+    -- nginx already decided the host exists (it routed here); this only triggers on a management
+    -- server block that did not set $waf_mgmt_host to a plane=management app, i.e. a config gap.
+    log_err("waf: mgmt_host_unregistered (fail open; set $waf_mgmt_host to a plane=management app host)")
+    return
+  end
+  local untrusted = (not direct) and util.ip_untrusted(var.remote_addr, var.realip_remote_addr,
+                                                       headers["cf-connecting-ip"])
+  local request = request_table(headers, untrusted or direct, host_id)
   local st = stores()
   local tarpit = ngx.shared.waf_tarpit
   local pre_ck = (not untrusted) and util.client_key(request.client_ip) or nil

@@ -330,3 +330,70 @@ service to probe. Host WireGuard avoids giving a container `NET_ADMIN`.
 **Rejected.** Cloudflare Access for the panels (puts the management plane behind the same provider
 as the public plane — kept as an option); a WireGuard container with `network_mode: host` (forbidden
 by the Docker standard).
+
+## ADR-018: The Lua WAF on the management plane (2026-12-12)
+
+**Status:** Accepted by the owner (2026-12-12, chosen over a test-only hack); implemented and run in the
+local `v2test` stack; not deployed.
+
+**Context.** Until now `mgmt-gateway` was plain nginx: the admin UIs (`waf.internal`,
+`infra.internal`, `hub-admin.internal`) were protected by WireGuard, the address allow list, mTLS and
+the panel logins, but no WAF saw their traffic. INFRA_V2 already drew the management gateway as
+"OpenResty, WAF in monitor". Two constraints shaped the design: `waf-gateway` must never reach the
+admin networks (threat model C2), and both gateways read one signed config (`waf:config:current`)
+whose apps the adapter checks against the nginx upstreams of the gateway reading it.
+
+**Decision.**
+- Registry field `plane` per app: `public` (default, absent) or `management`. `waf.apps.compile(reg,
+  plane)` validates the whole registry (ids and hosts unique across planes) and keeps only that
+  plane's apps; `waf.config.parse` / `from_image` pass the plane through. One snapshot serves both
+  gateways; a management host is never matched by the public gateway (unknown host there: decoy, never
+  proxied).
+- `mgmt-gateway` runs the same image and Lua engine with `init({ plane = "management", mode =
+  "monitor" })` in the `access`/`log` phases of the three admin servers, after mTLS and the allow list.
+  On this plane the adapter (a) treats the TCP peer as the client (no Cloudflare in front, `CF-*`
+  headers ignored), (b) does not check or use upstream names: each server block keeps its fixed,
+  lazily resolved target (OpenResty 1.27.1 has no `resolve` in upstream blocks, and a missing panel
+  must not stop the gateway), (c) never records payload excerpts (admin forms carry passwords, PGP
+  private keys and sessions; `key_asc` is not in the credential-name list). Events stay schema 2.
+- Redis: new ACL user `mgmtgw` (`GET` the config, `XADD waf:events`, `PING`; no `waf:payloads`) with its
+  own secret `waf_redis_mgmtgw_password`, reached over a new internal network `waf-mgmt`
+  (172.30.9.0/24, mgmt-gateway and waf-redis only), so the two gateways never share a network.
+- The three management apps start in `monitor` with `limits` but no `body_kb` (hub imports up to
+  10 MB; nginx' `client_max_body_size` bounds the body). The WAF panel shows `plane` and lets the owner
+  set it; any `plane` change is classified weakening (owner + step-up), in both directions.
+- `grafana.internal` stays uninspected: its server block does not call the WAF.
+- No self-lockout (security review, 2026-12-12): the management plane must never hide the panel that
+  publishes a fix. `waf.config.parse` rejects a snapshot that has no management app for the management
+  gateway (`config_rejected plane_empty`, the current config stays), and on this plane a host that is
+  not in the registry passes **uninspected** (`waf: mgmt_host_unregistered`, fail open) instead of the
+  public plane's unknown-host decoy. nginx (server_name, client certificate, address allow-list) is what
+  decides which hosts exist there. An image registry without management apps starts with an error-log
+  line and inspects nothing on this plane until a snapshot with them is published.
+
+**Consequences.** Attacks that reach an admin UI through a stolen device certificate become visible
+in the WAF panel (app ids `waf-panel`, `infra-admin`, `hub-admin`) without blocking the owner. The
+management gateway now depends on the WAF code path (fail-open as on the public plane: evaluation
+errors proxy, Redis down sends events to the error log) and gets 192 MB instead of 128 MB.
+`mgmt-gateway` -> `waf-redis` is a new allowed path. A compromised mgmt-gateway could write fake events
+(as the public gateway can) but cannot read streams or write the config.
+
+**Rejected.** Adding the admin apps to `waf-gateway` (would put the public gateway on the admin
+networks and around mTLS); a separate config key per gateway (two publishers, two signatures to keep in
+step); skipping apps whose upstream is unknown (silently drops a typo'd public app instead of rejecting
+the snapshot).
+
+**Migration.** The production `infra/gateway/apps.json` (not in git) predates `plane`: add the three
+management apps from `waf/apps/apps.example.json` to it, import it into the WAF panel and publish once
+both gateways run this version. Until then the management hosts pass uninspected (above), not blocked.
+
+**Tests and rollback.** Lua: `test_apps`/`test_config` plane cases, `plane_empty`, and the
+example-registry check (254/0); a throwaway OpenResty with `plane = "management"` and a public-only
+registry proxied all three admin hosts (fail open), and with the full registry inspected them; panels:
+plane validation, classification and form; `infra/test/run.sh` checks 3.4,
+3.8, 6.6 and section 9 (SQLi through mTLS inspected per app and still proxied, stored event with no
+payload ids, no management payload rows, management Host refused by the public gateway, no snapshot
+rejected by mgmt-gateway). Rollback: restore the previous `infra/mgmt/nginx.conf` (plain servers)
+and remove `waf-mgmt`/`mgmtgw`; apps with `plane` are ignored by a gateway that predates the field
+only after removing them (older gateways reject the unknown field, so publish such a registry only
+after both gateways run this version).

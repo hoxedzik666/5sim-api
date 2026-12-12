@@ -6,6 +6,27 @@ Binding: [`.docs/architecture/INFRA_V2_CONTRACTS.md`](../.docs/architecture/INFR
 changes, secret creation and anything that affects availability are owner steps
 (`ai-engineering/canonical/policies/agent-security-policy.md`).
 
+## Try it locally in one command (development only)
+
+`infra/install-local.sh up` brings the whole stack up **connected exactly like the test deployment**
+and prints how to reach it: the shop through the WAF at `http://shop.localhost:8088/` (no setup), and
+the three management panels at `https://waf.internal/`, `https://infra.internal/` and
+`https://hub-admin.internal/` over the mTLS management gateway (host names, the private CA and the
+client certificate it points you at). It wraps the test driver below (Compose project `v2test`,
+throwaway material in a scratch directory **outside** the repository, localhost only) — it is **not**
+a production installer. The real VPS path is the owner runbook further down plus `infra/deploy/*`.
+
+```bash
+infra/install-local.sh up                 # build if needed + start + seed the hub + print access
+infra/install-local.sh up --create-owners # also create the panel owners head-less (demo; else use the /setup wizard)
+infra/install-local.sh up --hosts         # also add the local host names to /etc/hosts (sudo, idempotent)
+infra/install-local.sh status             # running services + access summary
+infra/install-local.sh down [--purge]     # stop the v2test stack (only it); --purge also deletes the scratch dir
+```
+
+First-run owner creation uses each panel's `/setup` wizard (one-time code from the panel CLI); the
+installer prints the codes. `--create-owners` is the head-less shortcut for a demo.
+
 ## Files
 
 | File | What it is | Installed where (owner) |
@@ -13,7 +34,7 @@ changes, secret creation and anything that affects availability are owner steps
 | `compose.yml` | Full target topology: cloudflared, waf-gateway, hub (migrate, shop, web, worker, worker-telegram, scheduler, db, redis), waf-redis, waf-db, panels-migrate, event-sink, waf-publisher, waf-panel, infra-admin, infra-status, socket-proxy, mgmt-gateway. Fixed subnets, hardening anchors, one file secret per service per credential | Compose project `platform` |
 | `waf-redis/start.sh` | waf-redis entry point: ACL file on tmpfs from the per-user secrets (SHA-256 hashes, `default` off, contract 4), then `redis-server` | mounted read-only |
 | `waf-db/initdb/10-roles.sh` | Creates LOGIN roles `waf_panel`, `waf_publisher`, `event_sink`, `infra_admin` from their secret files (server-side `pg_read_file`, `format('%I','%L')`, logging off) - nothing else (contract 3) | mounted read-only at `/docker-entrypoint-initdb.d` |
-| `mgmt/nginx.conf` | Management gateway (D3, contract 7): TLS 1.2/1.3, **mTLS** (`ssl_verify_client on`, client CA, CRL, depth 1), `waf.internal` / `infra.internal` / `hub-admin.internal`, unknown host 444, overwritten `X-Client-Verify` / `X-Client-Cert-CN` / `X-Forwarded-*` / `X-Request-Id`, `allow 10.66.0.0/24`, limits, query-free access log, loopback health on 8080 | over the image's `nginx.conf` in mgmt-gateway |
+| `mgmt/nginx.conf` | Management gateway (D3, contract 7): TLS 1.2/1.3, **mTLS** (`ssl_verify_client on`, client CA, CRL, depth 1), `waf.internal` / `infra.internal` / `hub-admin.internal`, unknown host 444, overwritten `X-Client-Verify` / `X-Client-Cert-CN` / `X-Forwarded-*` / `X-Request-Id`, `allow 10.66.0.0/24`, limits, query-free access log, loopback health on 8080; after mTLS the Lua WAF on the management plane (ADR-018, monitor, no payload excerpts) | over the image's `nginx.conf` in mgmt-gateway |
 | `pki/pki.sh`, `pki/README.md` | Owner-run offline PKI: name-constrained server CA, separate client CA, server certificate, per-device PKCS#12, revocation/CRL | run on the CA machine; output outside the repository |
 | `host/platform-status.sh` + `.service` + `.timer` | Writes `wireguard.json` / `backups.json` / `certs.json` (contract 6) every minute into `/var/lib/platform/status` (root:10001, 0750/0640) | `/usr/local/sbin/platform-status`, `/etc/systemd/system/` |
 | `host/platform-status.env.example`, `host/wg-peers.map.example` | Configuration and the WireGuard peer-name map for the status script | `/etc/platform/` (root 0600) |
@@ -30,6 +51,7 @@ changes, secret creation and anything that affects availability are owner steps
 | `backup/**` | D10 restic off-site backups, restore-verify, systemd units, drill (`.docs/operations/backup-and-restore.md`) | `/usr/local/lib/platform-backup` via `backup/install.sh` |
 | `deploy/**`, `host/bootstrap-debian13.sh`, `host/*platform*` | D11 deploy/rollback scripts, SSH gate, Debian 13 bootstrap and host hardening (`.docs/operations/deploy-and-rollback.md`) | `/usr/local/lib/platform-deploy`, `/etc/...` via the bootstrap |
 | `test/**` | Local runtime test of the whole stack (`test/README.md`, checks 1-8) | test only |
+| `install-local.sh` | One-command local bring-up of the connected stack (wraps `test/run.sh`, browse + seed + access summary + first-run codes). Development only; not a production installer | local only |
 | `../panels/Dockerfile` | `platform-panels` image: multi-stage, `python:3.13-slim-bookworm` (same as the hub), uid/gid 10001, code root-owned, `HOME=/tmp`, `HEALTHCHECK NONE` (Compose defines checks) | built from the repository root |
 
 ## Services, networks and reachability
@@ -43,7 +65,7 @@ changes, secret creation and anything that affects availability are owner steps
 | web | application | admin-hub, data-hub, egress-hub | none | `/healthz` |
 | worker, worker-telegram | application | data-hub, egress-hub | none | disabled (no listener) |
 | db, redis (hub) | data | data-hub, data-hub-shop | none | pg_isready, ping |
-| waf-redis | waf-control | waf-gw, waf-control | none | AUTH as `panel` + PING |
+| waf-redis | waf-control | waf-gw, waf-mgmt, waf-control | none | AUTH as `panel` + PING |
 | waf-db | waf-control | waf-control | none | pg_isready |
 | panels-migrate | waf-control | waf-control | none | one-shot |
 | event-sink, waf-publisher | waf-control | waf-control | none | `/tmp/heartbeat` < 120 s |
@@ -51,7 +73,7 @@ changes, secret creation and anything that affects availability are owner steps
 | infra-admin | management | mgmt, status, waf-control | none | `/healthz` |
 | infra-status | management | status, socket | none | `/healthz` |
 | socket-proxy | management | socket | none | `/_ping` |
-| mgmt-gateway | management | mgmt-ingress, mgmt, admin-hub | `10.66.0.1:443` | `/waf-health` (loopback 8080) |
+| mgmt-gateway | management | mgmt-ingress, mgmt, admin-hub, waf-mgmt | `10.66.0.1:443` | `/waf-health` (loopback 8080) |
 
 | Network | Subnet | internal | Members |
 |---|---|---|---|
@@ -62,6 +84,7 @@ changes, secret creation and anything that affects availability are owner steps
 | data-hub-shop | 172.30.14.0/24 | yes | shop, db, redis (the shop cannot reach web or the workers) |
 | egress-hub | 172.30.12.0/24 | no | web, worker, worker-telegram |
 | waf-gw | 172.30.8.0/24 | yes | waf-gateway, waf-redis |
+| waf-mgmt | 172.30.9.0/24 | yes | mgmt-gateway, waf-redis (ADR-018) |
 | waf-control | 172.30.2.0/24 | yes | waf-redis, waf-db, panels-migrate, event-sink, waf-publisher, waf-panel, infra-admin |
 | mgmt-ingress | 172.30.7.0/24 | no (egress dropped by nftables) | mgmt-gateway |
 | mgmt | 172.30.3.0/24 | yes | mgmt-gateway, waf-panel, infra-admin |
@@ -96,6 +119,7 @@ characters unless stated.
 | `event_sink_db_password` | waf-db (70), event-sink (10001) | role `event_sink`; >= 16 |
 | `infra_admin_db_password` | waf-db (70), infra-admin (10001) | role `infra_admin`; >= 16 |
 | `waf_redis_gateway_password` | waf-redis (999), waf-gateway (65534) | ACL user `gateway` |
+| `waf_redis_mgmtgw_password` | waf-redis (999), mgmt-gateway (65534) | ACL user `mgmtgw` (ADR-018) |
 | `waf_redis_publisher_password` | waf-redis (999), waf-publisher (10001) | ACL user `publisher` |
 | `waf_redis_panel_password` | waf-redis (999), waf-panel (10001) | ACL user `panel` (also used by the waf-redis healthcheck) |
 | `waf_redis_sink_password` | waf-redis (999), event-sink (10001) | ACL user `sink` |

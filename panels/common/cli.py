@@ -4,6 +4,8 @@
                                      the browser at first login (contract section 7)
     reset-totp --email <e-mail>      lost authenticator: clears the seed (re-enrolment at next login)
                                      and signs the account out everywhere
+    setup-code                       prints a one-time code for the browser first-run wizard (/setup),
+                                     valid 30 minutes, single use; only works while no user exists
 
 Nothing secret is ever printed: no password, TOTP seed, key or token. Each command writes an audit
 event with the actor `cli`.
@@ -79,6 +81,32 @@ def reset_totp(app: Flask, email: str) -> int:
     return 0
 
 
+def setup_code(app: Flask) -> int:
+    """Print a one-time code for the /setup wizard (hash only in Redis, 30 minutes, single use).
+
+    Only works while no user exists; the code is shown here once and never logged.
+    """
+    from panels.common import setup_views
+
+    with app.app_context():
+        try:
+            present = setup_views.users_exist()
+        except Exception as exc:
+            print(f"error: database unavailable or not migrated ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        if present:
+            print("error: setup is closed; a user already exists (use create-owner)", file=sys.stderr)
+            return 1
+        try:
+            code = setup_views.generate_code()
+        except Exception as exc:
+            print(f"error: Redis unavailable ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        print(f"setup code: {code}")
+        print(f"valid once for {setup_views.CODE_TTL_SEC // 60} minutes; open /setup/ in the browser and enter it")
+    return 0
+
+
 def main(make_app: Callable[[], Flask], prog: str, argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=prog)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -86,8 +114,11 @@ def main(make_app: Callable[[], Flask], prog: str, argv: list[str] | None = None
     p_owner.add_argument("--email", required=True)
     p_reset = sub.add_parser("reset-totp", help="clear a user's authenticator (lost phone)")
     p_reset.add_argument("--email", required=True)
+    sub.add_parser("setup-code", help="print a one-time code for the browser first-run wizard")
     args = parser.parse_args(argv)
     app = make_app()
     if args.cmd == "create-owner":
         return create_owner(app, args.email)
+    if args.cmd == "setup-code":
+        return setup_code(app)
     return reset_totp(app, args.email)

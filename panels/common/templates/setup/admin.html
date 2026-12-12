@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf %}
+{% block title %}{{ t("setup.admin.title") }}{% endblock %}
+{% block content %}
+<section class="auth-card panel">
+  <h1>{{ t("setup.admin.title") }}</h1>
+  <p class="muted">{{ t("setup.admin.intro") }}</p>
+  <form method="post" action="{{ url_for('setup.admin') }}" class="form-stack">
+    {{ csrf() }}
+    <label>{{ t("auth.email") }}<input class="input input-wide" type="email" name="email" value="{{ values.email }}" autocomplete="username" required maxlength="254"></label>
+    {% if errors.get("email") %}<p class="field-error">{{ t(errors["email"]) }}</p>{% endif %}
+    <label>{{ t("setup.password") }}<input class="input input-wide" type="password" name="password" autocomplete="new-password" required maxlength="256"></label>
+    {% if errors.get("password") %}<p class="field-error">{{ t(errors["password"]) }}</p>{% endif %}
+    <label>{{ t("setup.password_repeat") }}<input class="input input-wide" type="password" name="confirm_password" autocomplete="new-password" required maxlength="256"></label>
+    {% if errors.get("confirm_password") %}<p class="field-error">{{ t(errors["confirm_password"]) }}</p>{% endif %}
+    <button class="btn btn-primary" type="submit">{{ t("setup.admin.submit") }}</button>
+  </form>
+</section>
+{% endblock %}

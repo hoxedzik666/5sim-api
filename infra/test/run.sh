@@ -12,6 +12,10 @@
 #   infra/test/run.sh down       stop the stack, remove ONLY v2test containers/networks/volumes
 #                                (images stay); `down --purge` also deletes $V2TEST_DIR
 #   infra/test/run.sh all        build + up + test + down
+#   infra/test/run.sh fix-perms  o+r on the tracked files the containers read (see check_readable)
+#   infra/test/run.sh seed       fake test products, stock and shop texts in the v2test hub (seed_hub.py)
+#   infra/test/run.sh refresh    after a repository change on a running stack: regenerate apps.json and
+#                                the mgmt nginx.conf copy, add missing secrets (PKI and keys are kept)
 #
 # Environment:
 #   V2TEST_DIR          scratch directory OUTSIDE any git work tree (default ${TMPDIR:-/tmp}/v2test-infra)
@@ -24,6 +28,14 @@
 #   V2TEST_HUB_VARIANT  `sandbox` = build the hub from a generated copy of the root Dockerfile without
 #                       the apt layer (postgresql-client-16) when apt mirrors are unreachable;
 #                       default `real` builds the root Dockerfile unchanged
+#   V2TEST_BROWSE       1 = also apply infra/test/compose.browse.yml: waf-gateway published on
+#                       127.0.0.1:${V2TEST_BROWSE_PORT:-8088} so a local browser reaches the shop THROUGH the
+#                       WAF (check 3.1 then expects that port too). Default 0.
+#
+# Runs as a normal user (no root needed): files that only root can handle in the scratch directory
+# (the signing key written by a container, server.key for uid 65534) are handled in a throwaway
+# container. The repository must be world-readable (containers run as other uids and the images COPY
+# the files with their modes): a checkout made under umask 007/077 is refused with the fix to run.
 #
 # Safety: compose project name is fixed to "v2test"; nothing outside it is created or removed. The
 # real ../.env, infra/secrets/, infra/mgmt/tls/ and waf/keys/ are never read or written.
@@ -40,6 +52,12 @@ OWNER_EMAIL=owner@example.com
 export V2TEST_DIR
 
 die() { echo "run.sh: $*" >&2; exit 2; }
+WORKAROUNDS=${V2TEST_WORKAROUNDS:-0}
+BROWSE=${V2TEST_BROWSE:-0}
+BROWSE_PORT=${V2TEST_BROWSE_PORT:-8088}
+export V2TEST_BROWSE_PORT=$BROWSE_PORT          # read by compose.browse.yml
+# Root-only file operations in the scratch directory, as root in a throwaway container (no network).
+as_root() { docker run --rm --network none --user 0:0 -v "$V2TEST_DIR:/v" --entrypoint sh "waf-gateway:$TAG" -c "$1"; }
 log() { printf '\n== %s\n' "$*"; }
 
 in_git_tree() {
@@ -53,8 +71,55 @@ guard() {
     command -v docker >/dev/null || die "docker not found"
     docker info >/dev/null 2>&1 || die "docker daemon not reachable"
 }
+# Containers read the mounted config as other uids, and the images COPY files with their modes: a file
+# or directory the "other" class cannot read breaks them at runtime (seen with a umask 007 checkout:
+# "Permission denied" from waf-db, socket-proxy, panels). Tracked files only; nothing is changed here.
+# Paths the containers read as other uids: bind mounts of infra/compose.yml + compose.test.yml and the
+# trees the waf-gateway / platform-panels images COPY with their modes (the hub image uses --chown).
+READABLE_PATHS=(panels waf infra/gateway infra/mgmt/nginx.conf infra/socket-proxy infra/waf-db infra/waf-redis
+                infra/monitoring infra/test/probe.py infra/test/mgmt_client.py)
+# Directories inside READABLE_PATHS need o+rx (an init script directory is listed); the directories
+# above them only o+x (traversal).
+# Derived from tracked files, so an untracked directory added later under these paths is never opened up.
+_dirs_inside() {
+    local f d
+    git ls-files -- "${READABLE_PATHS[@]}" | while IFS= read -r f; do
+        d=$(dirname "$f")
+        while [[ $d != . ]]; do
+            echo "$d"
+            case " ${READABLE_PATHS[*]} " in *" $d "*) break ;; esac
+            d=$(dirname "$d")
+        done
+    done | sort -u | while IFS= read -r d; do
+        for f in "${READABLE_PATHS[@]}"; do [[ $d == "$f" || $d == "$f"/* ]] && { echo "$d"; break; }; done
+    done
+}
+_dirs_above() {
+    local p d
+    for p in "${READABLE_PATHS[@]}"; do d=$(dirname "$p"); while [[ $d != . ]]; do echo "$d"; d=$(dirname "$d"); done; done | sort -u
+}
+check_readable() {
+    local bad
+    bad=$(cd "$REPO" && {
+        git ls-files -z -- "${READABLE_PATHS[@]}" | xargs -0 -r sh -c 'find "$@" -maxdepth 0 ! -perm -o=r' sh
+        _dirs_inside | xargs -r sh -c 'find "$@" -maxdepth 0 ! -perm -o=rx' sh
+        _dirs_above | xargs -r sh -c 'find "$@" -maxdepth 0 ! -perm -o=x' sh
+    } | head -5)
+    if [[ -n $bad ]]; then
+        die "files the containers read are not world-readable (umask 007/077 checkout?), e.g.: $(echo $bad). Fix (tracked files and their directories only): infra/test/run.sh fix-perms"
+    fi
+}
+# o+r on the tracked files of READABLE_PATHS, o+rx on the directories inside them, o+x on the directories
+# above them; nothing else (in particular not infra/mgmt/tls, infra/secrets or untracked files). Git
+# does not track these bits, so the work tree stays clean.
+cmd_fix_perms() {
+    cd "$REPO" || die "no repository"
+    git ls-files -z -- "${READABLE_PATHS[@]}" | xargs -0 -r chmod o+r
+    _dirs_inside | xargs -r chmod o+rx
+    _dirs_above | xargs -r chmod o+x
+    check_readable && echo "fix-perms: done"
+}
 
-WORKAROUNDS=${V2TEST_WORKAROUNDS:-0}
 # infra/compose.yml logs to journald (D9); this sandbox has no journald, so every service of the test
 # stack gets json-file logging from a generated overlay (one entry per service in the merged config).
 logging_overlay() {
@@ -74,6 +139,7 @@ logging_overlay() {
 dc() {
     local -a extra=()
     [[ $WORKAROUNDS == 1 ]] && extra=(-f "$REPO/infra/test/compose.workarounds.yml")
+    [[ $BROWSE == 1 ]] && extra+=(-f "$REPO/infra/test/compose.browse.yml")
     if [[ -s $V2TEST_DIR/compose.env ]]; then extra+=(-f "$(logging_overlay)"); fi
     docker compose -p "$PROJECT" --env-file "$V2TEST_DIR/compose.env" \
         -f "$REPO/infra/compose.yml" -f "$REPO/infra/test/compose.test.yml" "${extra[@]}" "$@"
@@ -84,6 +150,7 @@ rand_hex() { python3 -c "import secrets,sys; print(secrets.token_hex(int(sys.arg
 # ═══════════════════════════════════════════════════════════════════════════════════ build
 cmd_build() {
     guard
+    check_readable
     local pybase=python:3.13-slim-bookworm
     if [[ -n ${V2TEST_CA_BUNDLE:-} ]]; then
         log "derived build base v2test-pybase (sandbox CA for pip) - TEST ONLY, never push"
@@ -125,6 +192,66 @@ write_secret() { # name value  (mode 0444: every container uid that mounts it mu
 }
 fernet() { python3 -c "import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode(), end='')"; }
 
+# Every secret file of compose.test.yml; ensure_secrets writes only the missing ones (refresh keeps the
+# existing values, so running containers and stored hashes stay valid).
+SECRET_NAMES=(hub_db_password hub_redis_password waf_db_password waf_panel_db_password
+              waf_publisher_db_password event_sink_db_password infra_admin_db_password
+              waf_redis_gateway_password waf_redis_mgmtgw_password waf_redis_publisher_password waf_redis_panel_password
+              waf_redis_sink_password waf_panel_secret_key infra_admin_secret_key infra_status_token)
+ensure_secrets() {
+    local n
+    for n in "${SECRET_NAMES[@]}"; do
+        [[ -s $V2TEST_DIR/secrets/$n ]] || write_secret "$n" "$(rand_hex 32)"
+    done
+    [[ -s $V2TEST_DIR/secrets/waf_panel_fernet_key ]] || write_secret waf_panel_fernet_key "$(fernet)"
+    [[ -s $V2TEST_DIR/secrets/infra_admin_fernet_key ]] || write_secret infra_admin_fernet_key "$(fernet)"
+    [[ -s $V2TEST_DIR/secrets/tunnel_token ]] || write_secret tunnel_token "v2test-unused"
+}
+
+gen_apps_json() {
+    # Test app registry: the example registry with PUBLIC_HOST. With V2TEST_BROWSE=1 the shop also
+    # answers as shop.localhost (browsers resolve *.localhost to 127.0.0.1 without /etc/hosts), so
+    # http://shop.localhost:$BROWSE_PORT/ opens it through the WAF.
+    python3 - "$REPO/waf/apps/apps.example.json" "$V2TEST_DIR/apps.json" "$PUBLIC_HOST" "$BROWSE" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+for app in doc["apps"]:
+    if app["id"] == "hub":
+        app["hosts"] = [sys.argv[3]] + (["shop.localhost"] if sys.argv[4] == "1" else [])
+json.dump(doc, open(sys.argv[2], "w"), indent=1)
+PY
+    chmod 0644 "$V2TEST_DIR/apps.json"
+}
+
+gen_mgmt_conf() {
+    # mgmt nginx.conf: the real file plus ONE allow line per server for the mgmt-ingress bridge
+    # gateway (userland proxy source address). Everything else byte-identical (checked below).
+    python3 - "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" <<'PY2'
+import re, sys
+src = open(sys.argv[1]).read()
+out = re.sub(r"^([ \t]*)allow 10\.66\.0\.0/24;$",
+             lambda m: m.group(0) + "\n" + m.group(1) + "allow 172.30.7.1;   # v2test only: loopback client via the userland proxy",
+             src, flags=re.M)
+open(sys.argv[2], "w").write(out)
+PY2
+    chmod 0644 "$V2TEST_DIR/mgmt-nginx.conf"
+    local wg_allows; wg_allows=$(grep -c -E '^[[:space:]]*allow 10\.66\.0\.0/24;$' "$REPO/infra/mgmt/nginx.conf" || true)
+    [[ $wg_allows -ge 1 ]] || die "mgmt nginx.conf: no WireGuard allow line found"
+    [[ $(diff "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" | grep -c '^>') == "$wg_allows" ]] \
+        || die "mgmt nginx.conf test copy: expected exactly $wg_allows added allow lines (one per server)"
+}
+
+# Regenerate what is derived from the repository (apps.json, the mgmt nginx.conf copy) and add missing
+# secrets, keeping the PKI, the signing key and every existing secret; then `up` recreates what changed.
+cmd_refresh() {
+    guard
+    [[ -f $V2TEST_DIR/.prepared ]] || die "not prepared (run.sh up)"
+    ensure_secrets
+    gen_apps_json
+    gen_mgmt_conf
+    echo "refreshed: secrets (missing only), apps.json, mgmt-nginx.conf - next: run.sh up"
+}
+
 cmd_prepare() {
     guard
     [[ -f $V2TEST_DIR/.prepared ]] && { echo "already prepared: $V2TEST_DIR"; return 0; }
@@ -138,26 +265,19 @@ cmd_prepare() {
     mkdir -p "$V2TEST_DIR"/{secrets,keys,gw-keys,clients,host-status,run}
     chmod 0755 "$V2TEST_DIR" "$V2TEST_DIR/secrets" "$V2TEST_DIR/gw-keys" "$V2TEST_DIR/host-status"
 
-    local n
-    for n in hub_db_password hub_redis_password waf_db_password waf_panel_db_password \
-             waf_publisher_db_password event_sink_db_password infra_admin_db_password \
-             waf_redis_gateway_password waf_redis_publisher_password waf_redis_panel_password \
-             waf_redis_sink_password waf_panel_secret_key infra_admin_secret_key infra_status_token; do
-        write_secret "$n" "$(rand_hex 32)"
-    done
-    write_secret waf_panel_fernet_key "$(fernet)"
-    write_secret infra_admin_fernet_key "$(fernet)"
-    write_secret tunnel_token "v2test-unused"
+    ensure_secrets
 
     # Ed25519 signing key (D4) from the panels' own tool; .pub goes ONLY to the scratch gw-keys dir.
-    docker run --rm --network none --user 0:0 -v "$V2TEST_DIR/keys:/out" "platform-panels:$TAG" \
+    # As the invoking user, so the key files stay readable here (as root they were root-owned 0600 and
+    # the copies below failed for a non-root caller).
+    docker run --rm --network none --user "$(id -u):$(id -g)" -v "$V2TEST_DIR/keys:/out" "platform-panels:$TAG" \
         python -m panels.waf_panel.keys generate --out-dir /out --key-id "$KEY_ID" >/dev/null || die "key generation failed"
-    cp "$V2TEST_DIR/keys/$KEY_ID.pem" "$V2TEST_DIR/secrets/waf_config_signing_key"
-    chmod 0444 "$V2TEST_DIR/secrets/waf_config_signing_key"
-    cp "$V2TEST_DIR/keys/$KEY_ID.pub" "$V2TEST_DIR/gw-keys/$KEY_ID.pub"
+    cp "$V2TEST_DIR/keys/$KEY_ID.pem" "$V2TEST_DIR/secrets/waf_config_signing_key" || die "copy of the signing key failed"
+    chmod 0444 "$V2TEST_DIR/secrets/waf_config_signing_key" || die "chmod of the signing key failed"
+    cp "$V2TEST_DIR/keys/$KEY_ID.pub" "$V2TEST_DIR/gw-keys/$KEY_ID.pub" || die "copy of the public key failed"
     echo "$KEY_ID" > "$V2TEST_DIR/gw-keys/keys.list"
     echo 0 > "$V2TEST_DIR/gw-keys/min_serial"
-    chmod 0644 "$V2TEST_DIR/gw-keys/"*
+    chmod 0644 "$V2TEST_DIR/gw-keys/"* || die "chmod gw-keys failed"
 
     # Hub app env (stand-in for ../.env): passwords equal the db/redis secret files.
     cat > "$V2TEST_DIR/hub.env" <<EOF
@@ -185,32 +305,9 @@ WG_ADDR=127.0.0.1
 INFRA_ALLOW_RESTARTS=1
 EOF
 
-    # Test app registry: the example registry with PUBLIC_HOST.
-    python3 - "$REPO/waf/apps/apps.example.json" "$V2TEST_DIR/apps.json" "$PUBLIC_HOST" <<'PY'
-import json, sys
-doc = json.load(open(sys.argv[1]))
-for app in doc["apps"]:
-    if app["id"] == "hub":
-        app["hosts"] = [sys.argv[3]]
-json.dump(doc, open(sys.argv[2], "w"), indent=1)
-PY
-    chmod 0644 "$V2TEST_DIR/apps.json"
+    gen_apps_json
 
-    # mgmt nginx.conf: the real file plus ONE allow line per server for the mgmt-ingress bridge
-    # gateway (userland proxy source address). Everything else byte-identical (checked below).
-    python3 - "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" <<'PY2'
-import re, sys
-src = open(sys.argv[1]).read()
-out = re.sub(r"^([ \t]*)allow 10\.66\.0\.0/24;$",
-             lambda m: m.group(0) + "\n" + m.group(1) + "allow 172.30.7.1;   # v2test only: loopback client via the userland proxy",
-             src, flags=re.M)
-open(sys.argv[2], "w").write(out)
-PY2
-    chmod 0644 "$V2TEST_DIR/mgmt-nginx.conf"
-    local wg_allows; wg_allows=$(grep -c -E '^[[:space:]]*allow 10\.66\.0\.0/24;$' "$REPO/infra/mgmt/nginx.conf" || true)
-    [[ $wg_allows -ge 1 ]] || die "mgmt nginx.conf: no WireGuard allow line found"
-    [[ $(diff "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" | grep -c '^>') == "$wg_allows" ]] \
-        || die "mgmt nginx.conf test copy: expected exactly $wg_allows added allow lines (one per server)"
+    gen_mgmt_conf
 
     # Host status files (contract 6), sample content.
     local now; now=$(date +%s)
@@ -238,7 +335,13 @@ prepare_pki() {
         $feed bash "$REPO/infra/pki/pki.sh" $step > "$V2TEST_DIR/run/pki-${step%% *}.log" 2>&1 \
             || { tail -20 "$V2TEST_DIR/run/pki-${step%% *}.log"; die "pki.sh $step failed"; }
     done
-    chown 65534:65534 "$V2TEST_DIR/tls/server.key" && chmod 0400 "$V2TEST_DIR/tls/server.key"
+    # server.key must belong to uid 65534 (nginx runs as nobody); only root can chown, so a non-root
+    # caller does it in a throwaway container.
+    if [[ $(id -u) == 0 ]]; then
+        chown 65534:65534 "$V2TEST_DIR/tls/server.key" && chmod 0400 "$V2TEST_DIR/tls/server.key"
+    else
+        as_root 'chown 65534:65534 /v/tls/server.key && chmod 0400 /v/tls/server.key'
+    fi || die "server.key ownership for uid 65534 failed"
     chmod 0755 "$V2TEST_DIR/tls"
     local c
     for c in owner-laptop lost-phone; do
@@ -283,6 +386,7 @@ wait_healthy() {
 
 cmd_up() {
     guard
+    check_readable
     [[ -f $V2TEST_DIR/.prepared ]] || cmd_prepare
     local i
     for i in "operations-hub:$TAG" "waf-gateway:$TAG" "platform-panels:$TAG"; do
@@ -464,7 +568,12 @@ for l in sys.stdin:
     n, _, ports = l.strip().partition(" ")
     m = [p.strip() for p in ports.split(",") if "->" in p]
     if m: print(n, " ".join(m))')
-    ok "$([[ $(wc -l <<< "$pub") == 1 && $pub == "$(cname mgmt-gateway) 127.0.0.1:443->8443/tcp" ]]; echo $?)" 3.1 "only mgmt-gateway publishes a port, on 127.0.0.1:443" "${pub//$'\n'/; }; ss: $(ss -ltnH 'sport = :443' | awk '{print $4}' | tr '\n' ' ')"
+    local want; want="$(cname mgmt-gateway) 127.0.0.1:443->8443/tcp"
+    if [[ $BROWSE == 1 ]]; then   # compose.browse.yml (test only): the public gateway for a local browser
+        want=$(printf '%s\n%s' "$want" "$(cname waf-gateway) 127.0.0.1:$BROWSE_PORT->8080/tcp" | sort)
+        pub=$(sort <<< "$pub")
+    fi
+    ok "$([[ $pub == "$want" ]]; echo $?)" 3.1 "only mgmt-gateway publishes a port, on 127.0.0.1:443$([[ $BROWSE == 1 ]] && echo " (+ waf-gateway on 127.0.0.1:$BROWSE_PORT, V2TEST_BROWSE=1)")" "${pub//$'\n'/; }; ss: $(ss -ltnH 'sport = :443' | awk '{print $4}' | tr '\n' ' ')"
 
     local -a T=()
     local s
@@ -487,7 +596,8 @@ for l in sys.stdin:
 
     out=""
     for s in "web admin-hub 5000" "waf-db waf-control 5432" "waf-panel mgmt 8000" "infra-admin mgmt 8000" \
-             "db data-hub 5432" "infra-status status 8000" "socket-proxy socket 2375"; do
+             "db data-hub 5432" "infra-status status 8000" "socket-proxy socket 2375" \
+             "mgmt-gateway waf-mgmt 8443" "mgmt-gateway mgmt 8443"; do
         set -- $s
         local tgt; for tgt in "$1" "$(ip_of "$1" "$2")"; do
             [[ -z $tgt ]] && continue
@@ -495,7 +605,20 @@ for l in sys.stdin:
         done
     done
     ctl=$(docker exec "$(cname waf-gateway)" sh -c 'nc -z -w 2 shop 5000 && echo "shop:5000 open"; nc -z -w 2 waf-redis 6379 && echo "waf-redis:6379 open"' 2>&1 | tr '\n' ' ')
-    ok "$([[ $out != *" open;"* && $ctl == *"shop:5000 open"* ]]; echo $?)" 3.4 "waf-gateway cannot reach web, waf-db, panels, db, infra-status, socket-proxy" "control: $ctl| $out"
+    ok "$([[ $out != *" open;"* && $ctl == *"shop:5000 open"* ]]; echo $?)" 3.4 "waf-gateway cannot reach web, waf-db, panels, db, infra-status, socket-proxy, mgmt-gateway" "control: $ctl| $out"
+
+    # ADR-018: mgmt-gateway joins waf-mgmt for waf-redis only.
+    out=""
+    for s in "waf-db waf-control 5432" "shop app-hub-public 5000" "db data-hub 5432" "waf-gateway waf-gw 8080" \
+             "socket-proxy socket 2375" "infra-status status 8000"; do
+        set -- $s
+        local tgt; for tgt in "$1" "$(ip_of "$1" "$2")"; do
+            [[ -z $tgt ]] && continue
+            if docker exec "$(cname mgmt-gateway)" nc -z -w 2 "$tgt" "$3" >/dev/null 2>&1; then out+="$tgt:$3 open; "; else out+="$tgt:$3 closed; "; fi
+        done
+    done
+    ctl=$(docker exec "$(cname mgmt-gateway)" sh -c 'nc -z -w 2 waf-redis 6379 && echo "waf-redis:6379 open"' 2>&1 | tr '\n' ' ')
+    ok "$([[ $out != *" open;"* && $ctl == *"waf-redis:6379 open"* ]]; echo $?)" 3.8 "mgmt-gateway reaches waf-redis (WAF events) but not waf-db, shop, db, waf-gateway, socket-proxy, infra-status" "control: $ctl| $out"
 
     # Real-IP trust: only 172.30.0.10 may name the client.
     local m; m=$(rand_hex 6)
@@ -572,7 +695,7 @@ t4_mgmt() {
     sleep 3
     local sip; sip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"${PROJECT}_mgmt-ingress\").IPAddress}}" v2test-mgmt-strict)
     out=$(docker run --rm --name v2test-mgmt-probe --network "${PROJECT}_mgmt-ingress" --read-only --cap-drop ALL \
-        --security-opt no-new-privileges:true --user 0:0 -e V2TEST_MGMT_ADDR="$sip" -e V2TEST_MGMT_PORT=8443 \
+        --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" -e V2TEST_MGMT_ADDR="$sip" -e V2TEST_MGMT_PORT=8443 \
         -v "$REPO/infra/test/mgmt_client.py:/m.py:ro" -v "$V2TEST_DIR/clients:/c:ro" -v "$V2TEST_DIR/tls:/t:ro" \
         python:3.13-slim-bookworm python /m.py tls --sni waf.internal --path /login --ca /t/server-ca.crt \
         --cert /c/owner-laptop.crt --key /c/owner-laptop.key 2>&1 | tail -1)
@@ -723,6 +846,10 @@ t6_acl() {
     ok "$([[ $(grep -o NOPERM <<< "$out" | wc -l) == 2 ]]; echo $?)" 6.4 "publisher user cannot touch the event streams" "$out"
     out=$(docker exec "$(cname waf-redis)" sh -c 'printf "PING\nGET waf:config:current\nAUTH default x\n" | redis-cli --no-auth-warning' 2>&1 | tr '\n' ' ')
     ok "$([[ $out == *NOAUTH* && $out != *PONG* ]]; echo $?)" 6.5 "default user refused (no unauthenticated access)" "$out"
+    # mgmtgw (mgmt-gateway, ADR-018): events yes; payload stream, config writes and stream reads no.
+    out=$(printf 'XADD waf:payloads * p x\nSET waf:config:current x\nGET waf:events\nKEYS *\n' | redis_as mgmtgw 2>&1 | tr '\n' ' ')
+    local pong; pong=$(printf 'PING\nGET waf:config:current\n' | redis_as mgmtgw 2>&1 | head -2 | tr '\n' ' ')
+    ok "$([[ $(grep -o NOPERM <<< "$out" | wc -l) == 4 && $pong == *PONG* && $pong != *NOPERM* ]]; echo $?)" 6.6 "mgmtgw user: PING and GET config allowed; XADD waf:payloads, SET config, GET stream, KEYS refused" "$out | ${pong:0:40}"
 }
 
 t7_status() {
@@ -790,6 +917,45 @@ t8_hardening() {
     ok "$([[ -z $bad ]]; echo $?)" 8.1 "every container: read-only rootfs, no-new-privileges, cap_drop ALL, no cap_add, mem/pids/cpu limits, non-root (socket-proxy root by design, D1), docker.sock only in socket-proxy" "${bad:+FAILED:$bad | }$rows"
 }
 
+t9_mgmt_waf() {
+    log "9. WAF on the management plane (mgmt-gateway, ADR-018, monitor)"
+    # 9.5 reads only what this section causes: check 5.6 feeds tampered envelopes on purpose, and
+    # the first config poll can race Docker DNS at start-up (retried by the next poll).
+    local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    local -a C; mapfile -t C < <(cert owner-laptop)
+    local q="q=1%27%20UNION%20SELECT%20password%20FROM%20users--" spec host app target m out line rid
+    for spec in "waf.internal waf-panel waf-panel" "infra.internal infra-admin infra-admin" "hub-admin.internal hub-admin web"; do
+        set -- $spec; host=$1 app=$2 target=$3
+        m=$(rand_hex 6)
+        out=$(mc tls --sni "$host" --path "/v2m-$m?$q" "${C[@]}")
+        sleep 1
+        line=$(logs_of mgmt-gateway | grep -F "/v2m-$m" | tail -1)
+        rid=$(python3 -c 'import json,sys
+try: print(json.loads(sys.argv[1])["request_id"])
+except Exception: print("")' "$line")
+        local seen; seen=$(logs_of "$target" | grep -cF "v2m-$m")
+        ok "$([[ -n $(jf "$out" status) && $line == *"\"app\":\"$app\""* && $seen -ge 1 ]]; echo $?)" "9.1.$app" "$host: SQLi through mTLS is inspected as app $app and, in monitor mode, still proxied to $target" "status=$(jf "$out" status) upstream_log_hits=$seen access_log=${line:0:260}"
+        local row=""
+        [[ -n $rid ]] && wait_for 40 bash -c "[[ -n \$(docker exec $(cname waf-db) psql -U waf -d waf -tAX -c \"select 1 from waf.events where request_id='$rid'\") ]]" \
+            && row=$(psql_waf "select schema, app, host, mode, action, array_to_string(rule_ids, ','), coalesce(array_length(payload_ids, 1), 0), host(client_ip) from waf.events where request_id='$rid'")
+        local sch ev_app ev_host ev_mode _act rules npay _ip
+        IFS='|' read -r sch ev_app ev_host ev_mode _act rules npay _ip <<< "$row"
+        ok "$([[ $sch == 2 && $ev_app == "$app" && $ev_host == "$host" && $ev_mode == monitor && -n $rules && $npay == 0 ]]; echo $?)" "9.2.$app" "event stored in waf-db: schema 2, app $app, mode monitor, rule ids, no payload ids" "${row:-no waf.events row for request_id=$rid after 40 s}"
+    done
+    local n; n=$(psql_waf "select count(*) from waf.payloads where app in ('waf-panel','infra-admin','hub-admin')")
+    ok "$([[ $n == 0 ]]; echo $?)" 9.3 "no payload excerpt stored for a management app (admin forms carry passwords and keys)" "waf.payloads rows for management apps: $n"
+
+    # The public gateway compiles only plane:public apps: a management Host is the unknown-host decoy there.
+    m=$(rand_hex 6)
+    out=$(gw_get "/v2m-$m?$q" "$(ray)" waf.internal)
+    line=$(logs_of waf-gateway | grep -F "/v2m-$m" | tail -1)
+    ok "$([[ $line != *'"app":"waf-panel"'* && $(logs_of waf-panel | grep -cF "v2m-$m") == 0 ]]; echo $?)" 9.4 "public gateway: Host waf.internal is not a known app there (decoy, never proxied)" "status=$(jf "$out" status) access_log=${line:0:220}"
+
+    sleep 2   # one config poll (1 s) after the requests above
+    local errs; errs=$(docker logs --since "$since" "$(cname mgmt-gateway)" 2>&1 | grep -E 'config_rejected|upstream_unknown|ip_untrusted|evaluation_error|redis_error' | tail -3 | cut -c1-200)
+    ok "$([[ -z $errs ]]; echo $?)" 9.5 "mgmt-gateway error log during section 9: no rejected snapshot (it reads the same signed config as waf-gateway), no ip_untrusted, no evaluation or Redis errors" "${errs:-none}"
+}
+
 cmd_test() {
     guard
     [[ -f $V2TEST_DIR/compose.env ]] || die "not prepared/up"
@@ -802,6 +968,7 @@ cmd_test() {
     case $only in all|5) t5_config ;; esac
     case $only in all|7) t7_status ;; esac
     case $only in all|8) t8_hardening ;; esac
+    case $only in all|9) t9_mgmt_waf ;; esac
     log "summary (mode: $([[ $WORKAROUNDS == 1 ]] && echo 'WORKAROUNDS W1+W2' || echo strict))"
     local r p=0 f=0
     for r in "${RESULTS[@]}"; do
@@ -818,8 +985,11 @@ case ${1:-} in
     prepare) cmd_prepare ;;
     up) cmd_up ;;
     reset-config) cmd_reset_config ;;
+    fix-perms) cmd_fix_perms ;;
+    refresh) cmd_refresh ;;
+    seed) guard; docker exec -i -e V2TEST_SEED=1 "$(cname web)" python - < "$REPO/infra/test/seed_hub.py" ;;
     test) shift; cmd_test "${1:-all}" ;;
     down) shift; cmd_down "${1:-}" ;;
     all) cmd_build && cmd_up && { cmd_test; rc=$?; cmd_down; exit $rc; } ;;
-    *) sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac

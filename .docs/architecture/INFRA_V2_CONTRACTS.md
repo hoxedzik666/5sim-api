@@ -47,6 +47,7 @@ Secrets are Compose file secrets (`infra/secrets/<name>`, created by the owner) 
 | Service | Env (non-secret) | `*_FILE` secrets |
 |---|---|---|
 | waf-gateway | `WAF_MODE`, `WAF_REDIS_HOST=waf-redis`, `WAF_REDIS_USER=gateway` | `WAF_REDIS_PASSWORD_FILE=/run/secrets/waf_redis_gateway_password` |
+| mgmt-gateway (ADR-018) | `WAF_REDIS_HOST=waf-redis`, `WAF_REDIS_USER=mgmtgw` (plane and mode are fixed in `infra/mgmt/nginx.conf`, not env) | `WAF_REDIS_PASSWORD_FILE=/run/secrets/waf_redis_mgmtgw_password` |
 | waf-panel | `DB_HOST=waf-db`, `DB_NAME=waf`, `DB_USER=waf_panel`, `REDIS_HOST=waf-redis`, `REDIS_USER=panel`, `TRUSTED_PROXIES=1`, `REQUIRE_CLIENT_CERT=1`, `PANEL_BASE_URL=https://waf.internal` | `DB_PASSWORD_FILE` (waf_panel_db_password), `REDIS_PASSWORD_FILE` (waf_redis_panel_password), `SECRET_KEY_FILE` (waf_panel_secret_key), `FERNET_KEY_FILE` (waf_panel_fernet_key) |
 | waf-publisher | `DB_HOST`, `DB_NAME=waf`, `DB_USER=waf_publisher`, `REDIS_HOST`, `REDIS_USER=publisher`, `WAF_KEY_ID` | `DB_PASSWORD_FILE` (waf_publisher_db_password), `REDIS_PASSWORD_FILE` (waf_redis_publisher_password), `SIGNING_KEY_FILE` (waf_config_signing_key, Ed25519 PKCS#8 PEM) |
 | event-sink | `DB_HOST`, `DB_NAME=waf`, `DB_USER=event_sink`, `REDIS_HOST`, `REDIS_USER=sink` | `DB_PASSWORD_FILE` (event_sink_db_password), `REDIS_PASSWORD_FILE` (waf_redis_sink_password) |
@@ -89,6 +90,7 @@ the container command):
 | User | Secret | Rights |
 |---|---|---|
 | gateway | waf_redis_gateway_password | `+get ~waf:config:current` `+xadd ~waf:events ~waf:payloads` `+ping` |
+| mgmtgw | waf_redis_mgmtgw_password | `+get ~waf:config:current` `+xadd ~waf:events` `+ping` (mgmt-gateway, ADR-018; no `waf:payloads`: that plane records no payload excerpts) |
 | publisher | waf_redis_publisher_password | `+set +get ~waf:config:current` `+ping` |
 | panel | waf_redis_panel_password | `+get ~waf:config:current` `+xinfo +xlen ~waf:events ~waf:payloads` `+ping` |
 | sink | waf_redis_sink_password | `+xgroup +xreadgroup +xack +xautoclaim +xinfo +xpending +xtrim +xlen ~waf:events ~waf:payloads` `+ping` |
@@ -122,7 +124,7 @@ gateway verifies the signature over the decoded bytes **before** parsing them. S
 | `issued_at` | integer (epoch s) | rejected if more than 300 s in the future |
 | `expires_at` | integer | `issued_at + 72 h`; rejected when past; the publisher re-signs every 24 h with a new serial |
 | `key_id` | string | must equal the envelope `key_id` and name a public key in the image |
-| `apps` | object | the `apps.json` registry (validated with `waf.apps.validate`) |
+| `apps` | object | the `apps.json` registry (validated with `waf.apps.validate`; the whole registry, both planes). An app's optional `plane` (`public` default, or `management`, ADR-018) says which gateway compiles it: waf-gateway keeps only public apps, mgmt-gateway only management apps; ids and hosts are unique across planes |
 | `rules` | object or null | a ruleset (`waf.rules`); `null` = keep the ruleset baked into the image |
 | `settings` | object | see below; unknown fields rejected |
 
@@ -179,6 +181,19 @@ minute, into `/var/lib/platform/status/`, mounted read-only at `/host-status`):
 
 - Hosts: `waf.internal` -> `waf-panel:8000`, `infra.internal` -> `infra-admin:8000`,
   `hub-admin.internal` -> `web:5000`. Unknown host -> 444.
+- WAF (ADR-018): the gateway runs the waf-gateway Lua engine with `init({ plane = "management" })` in
+  the `access` and `log` phases of those three servers, after mTLS and the address allow list (a request
+  refused there never reaches the WAF). It reads the same `apps.json` / signed snapshot as waf-gateway
+  and compiles only apps with `"plane": "management"` (registry field, section 5 `apps`; absent =
+  `public`). On this plane: the client is the TCP peer (`CF-*` headers are not read); the proxy target
+  is fixed per server block (lazy resolver; the app's `upstream` is a label and is not checked against
+  nginx upstreams); payload excerpts are never recorded. Events are schema 2 with the management app id
+  (`waf-panel`, `infra-admin`, `hub-admin`), sent as Redis user `mgmtgw` over the internal network
+  `waf-mgmt` (172.30.9.0/24, mgmt-gateway and waf-redis only). Apps start in `monitor`; any other mode
+  and any `plane` change is an owner + step-up change (classified weakening). `grafana.internal` is not
+  inspected. No self-lockout: a snapshot with no management app is rejected by this gateway
+  (`config_rejected plane_empty`), and a host missing from the registry passes uninspected
+  (`waf: mgmt_host_unregistered`) instead of getting the public plane's decoy.
 - TLS server certificate and client CA from `infra/mgmt/tls/` (owner-generated with `infra/pki/`):
   `ssl_verify_client on`, `ssl_client_certificate client-ca.crt`, `ssl_verify_depth 1`. A request
   without a valid client certificate is closed before any upstream sees it.

@@ -1,0 +1,17 @@
+# v2test browse overlay - LOCAL TEST ONLY, never for production. Applied by infra/test/run.sh when
+# V2TEST_BROWSE=1 (after compose.test.yml).
+#
+# Publishes the public WAF gateway on 127.0.0.1:${V2TEST_BROWSE_PORT:-8088} so a browser on this machine
+# reaches the shop THROUGH the WAF (monitor mode, events in the WAF panel). Open
+#   http://shop.example.com:8088/      with "127.0.0.1 shop.example.com" in /etc/hosts
+# (the gateway routes by Host: any other name gets the unknown-host decoy).
+#
+# Real-IP note: Docker's userland proxy presents the browser as the edge bridge gateway (172.30.0.1),
+# not as the trusted tunnel address 172.30.0.10, so the gateway treats these requests as `ip_untrusted`:
+# events are still written, but without per-client scoring, reputation or per-client rate limits. In
+# production only cloudflared reaches the gateway and nothing is published (check 3.1 without this file).
+
+services:
+  waf-gateway:
+    ports:
+      - "127.0.0.1:${V2TEST_BROWSE_PORT:-8088}:8080"

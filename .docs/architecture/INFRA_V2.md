@@ -88,7 +88,7 @@ The compose skeleton is `infra/compose.yml` (one file per plane as overlays wher
 | socket-proxy | management | `tecnativa/docker-socket-proxy:<pinned>` | socket (internal, only infra-status) | none | docker.sock read-only mount | TCP check |
 | waf-publisher | WAF control | `platform-panels`, `python -m panels.waf_panel.publisher` | waf-control | none | - | heartbeat file |
 | panels-migrate | WAF control | `platform-panels`, `python -m panels.migrate` (one-shot) | waf-control | none | - | completion |
-| mgmt-gateway | management | OpenResty, plain nginx config for now (`infra/mgmt/nginx.conf`) | mgmt-ingress, mgmt, admin-* | `10.66.0.1:443` | tmpfs | TCP/HTTP check |
+| mgmt-gateway | management | waf-gateway image with `infra/mgmt/nginx.conf`: mTLS, then the Lua WAF on the management plane (ADR-018, monitor) | mgmt-ingress, mgmt, admin-*, waf-mgmt | `10.66.0.1:443` | tmpfs | TCP/HTTP check |
 
 Docker access (threat model C1). `socket-proxy` alone is not enough: its `CONTAINERS` flag also
 opens `GET /containers/{id}/json` (the `Env` of every container — every `env_file` secret),
@@ -118,6 +118,7 @@ Fixed subnets, so real-IP trust can be pinned to one container address instead o
 | data-hub-shop | 172.30.14.0/24 | yes | shop, db, redis (live test 2026-12-09: a shared data-hub let the shop reach web:5000 directly) |
 | egress-hub | 172.30.12.0/24 | no | web, worker, worker-telegram (outbound webhooks, Telegram, 5SIM) |
 | waf-gw | 172.30.8.0/24 | yes | waf-gateway, waf-redis (the public gateway never shares a network with waf-db, panels or infra-admin) |
+| waf-mgmt | 172.30.9.0/24 | yes | mgmt-gateway, waf-redis (ADR-018: WAF events of the management plane; separate from waf-gw so the two gateways never share a network) |
 | waf-control | 172.30.2.0/24 | yes | waf-redis, waf-db, panels-migrate, event-sink, waf-publisher, waf-panel, infra-admin |
 | mgmt-ingress | 172.30.7.0/24 | no (egress dropped by nftables) | mgmt-gateway only — Docker cannot publish a port from a container on internal networks only |
 | mgmt | 172.30.3.0/24 | yes | mgmt-gateway, waf-panel, infra-admin |
@@ -158,7 +159,9 @@ the rest.
   is never shown a fake success (threat model H4).
 - Admin UIs: `mgmt-gateway` maps `hub-admin.internal` -> `web:5000`, `waf.internal` -> `waf-panel`,
   `infra.internal` -> `infra-admin` (names from the WireGuard clients' hosts file or a resolver on
-  `wg0`). TLS from a private CA whose root carries `nameConstraints=critical,permitted;DNS:.internal`
+  `wg0`). After mTLS the same Lua WAF inspects these three in monitor mode (ADR-018): registry entries
+  with `"plane": "management"`, which the public gateway never compiles, so a management host sent to
+  the public gateway is an unknown host there (decoy, never proxied). TLS from a private CA whose root carries `nameConstraints=critical,permitted;DNS:.internal`
   and whose key is kept offline, so a leaked CA can never intercept the owner's other traffic
   (threat model H5); `ssl_reject_handshake on` on the default server, no port 80. Panel cookies are
   `__Host-` prefixed, one per panel, `SameSite=Strict`, with an exact `Origin` check.
@@ -203,11 +206,14 @@ init_worker timer (every 1-5 s, one worker)
 
 ### 6.1 Per-app configuration (`waf.apps`)
 
-New pure module: `validate(registry) -> ok, errs`, `compile(registry) -> compiled`, `match(compiled,
-host) -> app | nil`. Validation: unique ids `^[a-z][a-z0-9-]{1,30}$`, hosts lowercase without port
-or wildcard (a single leading `*.` allowed), mode in `monitor|deceive|enforce`, limits positive and
-bounded (rps <= 10000, conn <= 10000, body_kb <= 10240), paths start with `/`, profile must exist.
-The global `WAF_MODE` stays the default for apps without `mode`.
+New pure module: `validate(registry) -> ok, errs`, `compile(registry, plane?) -> compiled`,
+`match(compiled, host) -> app | nil`. Validation: unique ids `^[a-z][a-z0-9-]{1,30}$`, hosts lowercase
+without port or wildcard (a single leading `*.` allowed), mode in `monitor|deceive|enforce`, `plane` in
+`public|management` (absent = public), limits positive and bounded (rps <= 10000, conn <= 10000,
+body_kb <= 10240), paths start with `/`, profile must exist. The global `WAF_MODE` stays the default
+for apps without `mode`. Planes (ADR-018): the whole registry is validated (ids and hosts unique across
+planes), then each gateway keeps only its own plane's apps (`waf-gateway` public, `mgmt-gateway`
+management).
 
 ### 6.2 Rule engine
 

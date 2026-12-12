@@ -367,6 +367,7 @@ services:
     # `default` user off, then execs redis-server. Nothing secret in argv or in the container Env.
     secrets:
       - waf_redis_gateway_password
+      - waf_redis_mgmtgw_password         # mgmt-gateway's WAF (ADR-018): `gateway` minus waf:payloads
       - waf_redis_publisher_password
       - waf_redis_panel_password
       - waf_redis_sink_password
@@ -374,8 +375,10 @@ services:
     volumes:
       - ./waf-redis/start.sh:/usr/local/etc/waf-redis/start.sh:ro
       - waf_redis_data:/data              # rebuildable (config snapshot is re-published, streams drain)
-    networks: [waf-gw, waf-control]       # bridge between the gateway and the control plane; the ACL
-    #                                          users (not the network) decide which keys each client touches
+    networks: [waf-gw, waf-mgmt, waf-control]  # bridge between the two gateways and the control plane;
+    #                                          the ACL users (not the network) decide which keys each client
+    #                                          touches. waf-gw and waf-mgmt are separate so the public and
+    #                                          the management gateway never share a network (ADR-018)
     healthcheck:
       # Authenticates as the least-privileged user (`panel`) and sends PING. The password goes from the
       # secret file through a pipe into redis-cli's stdin (AUTH line): not in argv, not in Env.
@@ -538,6 +541,7 @@ services:
       DB_USER: infra_admin
       DB_PASSWORD_FILE: /run/secrets/infra_admin_db_password
       INFRA_STATUS_URL: http://infra-status:8000   # never the Docker API (threat model C1)
+      COMPOSE_PROJECT: platform           # network name prefix for the drift view; = infra-status' value
       INFRA_STATUS_TOKEN_FILE: /run/secrets/infra_status_token
       SECRET_KEY_FILE: /run/secrets/infra_admin_secret_key
       FERNET_KEY_FILE: /run/secrets/infra_admin_fernet_key
@@ -631,16 +635,27 @@ services:
       platform.plane: management
 
   mgmt-gateway:
-    # Same image as waf-gateway with the management config (plain nginx, no Lua WAF yet; see
-    # mgmt/nginx.conf). D3: TLS server certificate from the private, name-constrained (.internal)
-    # CA plus a REQUIRED client certificate (mTLS, separate client CA) - infra/pki/.
+    # Same image as waf-gateway with the management config (mgmt/nginx.conf): the Lua WAF on the
+    # management plane (ADR-018, monitor) behind mTLS. D3: TLS server certificate from the private,
+    # name-constrained (.internal) CA plus a REQUIRED client certificate (mTLS, separate client CA) -
+    # infra/pki/.
     <<: *hardening
     image: waf-gateway:${WAF_TAG:?set WAF_TAG}
     pull_policy: never
+    environment:
+      # waf-redis ACL user `mgmtgw` (contract section 4): GET the signed config, XADD waf:events, PING;
+      # unlike `gateway` no waf:payloads (this plane records no payload excerpts). Its own password.
+      # Without Redis: events to the error log.
+      WAF_REDIS_HOST: waf-redis
+      WAF_REDIS_USER: mgmtgw
+      WAF_REDIS_PASSWORD_FILE: /run/secrets/waf_redis_mgmtgw_password
+    secrets: [waf_redis_mgmtgw_password]   # must be readable by uid 65534 (nobody)
     volumes:
       - ./mgmt/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
       # server.crt, server.key (uid 65534 readable), client-ca.crt, client-ca.crl - not in git.
       - ./mgmt/tls:/etc/openresty/mgmt-tls:ro
+      # The same app registry as waf-gateway; this gateway compiles only its plane:"management" apps.
+      - ./gateway/apps.json:/etc/openresty/waf/apps/apps.json:ro
     # Published ONLY on the WireGuard address; no port 80. Docker cannot publish a port from a
     # container attached to internal networks only, so mgmt-ingress (non-internal, this service
     # alone) carries the publish. Host nftables drops forwarded traffic to 10.66.0.1 unless it
@@ -648,7 +663,7 @@ services:
     # "userland-proxy": false so the peer's 10.66.0.x address reaches nginx' allow lists.
     ports:
       - "${WG_ADDR:-10.66.0.1}:443:8443"
-    networks: [mgmt-ingress, mgmt, admin-hub]
+    networks: [mgmt-ingress, mgmt, admin-hub, waf-mgmt]   # waf-mgmt: only waf-redis (WAF events, config)
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/waf-health"]
       interval: 15s
@@ -659,7 +674,7 @@ services:
       resources:
         limits:
           cpus: "0.5"
-          memory: 128m
+          memory: 192m                 # + Lua WAF (13 MB of shared dicts, ruleset, one worker)
           pids: 128
     labels:
       platform.plane: management
@@ -690,6 +705,8 @@ secrets:
   # waf-redis: one ACL user per client (contract 4)
   waf_redis_gateway_password:
     file: ./secrets/waf_redis_gateway_password
+  waf_redis_mgmtgw_password:
+    file: ./secrets/waf_redis_mgmtgw_password
   waf_redis_publisher_password:
     file: ./secrets/waf_redis_publisher_password
   waf_redis_panel_password:
@@ -770,6 +787,13 @@ networks:
     ipam:
       config:
         - subnet: 172.30.8.0/24
+  waf-mgmt:
+    internal: true                       # mgmt-gateway <-> waf-redis only (ADR-018); never waf-gateway
+    driver_opts:
+      com.docker.network.bridge.name: br-waf-mgmt
+    ipam:
+      config:
+        - subnet: 172.30.9.0/24
   mgmt:
     internal: true                       # mgmt-gateway, waf-panel, infra-admin
     driver_opts:

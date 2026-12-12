@@ -2,7 +2,12 @@
 -- by Host. Pure Lua 5.1 / LuaJIT.
 --
 --   validate(registry)          -> ok, errs        errs is an array of strings (empty when ok)
---   compile(registry)           -> compiled | nil, errs
+--   compile(registry, plane?)   -> compiled | nil, errs
+--                                                  validates the WHOLE registry (ids and hosts stay unique
+--                                                  across planes), then keeps only the apps of `plane`
+--                                                  ("public" or "management"; nil = every app). A gateway
+--                                                  compiles its own plane, so a management host is never
+--                                                  matched (= never proxied) by the public gateway (ADR-018)
 --   match(compiled, host)       -> app | nil       case-insensitive, strips ":port" and one trailing dot;
 --                                                  exact hosts first, then one leading "*." label;
 --                                                  nil/non-string/oversized host -> nil (caller serves
@@ -20,6 +25,9 @@
 --   hosts              non-empty array; lowercase hostnames without port; only a single leading "*."
 --                      (covering exactly one label, and not a bare "*.tld"); unique across apps
 --   upstream           nginx upstream name [A-Za-z_][A-Za-z0-9_.-]{0,63}
+--   plane              public | management | absent (= public). Management apps are served only by the
+--                      management gateway (mgmt-gateway, behind mTLS), which proxies to the target fixed
+--                      in its own server block; their `upstream` is a label there, not an nginx upstream
 --   mode               monitor | deceive | enforce | absent (global WAF_MODE applies)
 --   public_paths, deny_paths, never_deceive   arrays of paths starting with "/"
 --                      public_paths, when non-empty, is an allow-list enforced by waf.pipeline: any
@@ -46,11 +54,13 @@ local find, sub, lower, match, gsub, char = string.find, string.sub, string.lowe
 
 M.SCHEMA = 1
 M.MODES = { monitor = true, deceive = true, enforce = true }
+M.PLANES = { public = true, management = true }
+M.DEFAULT_PLANE = "public"
 M.RATELIMIT_PROFILES = { ["cheap-429"] = true, ["soft-200"] = true }
 M.LIMITS = { rps = 10000, burst = 100000, conn = 10000, body_kb = 10240 }
-M.FIELDS = { id = true, hosts = true, upstream = true, mode = true, public_paths = true, deny_paths = true,
-             never_deceive = true, deception_profile = true, ratelimit_profile = true, llm = true,
-             fake_passwd = true, limits = true, allowlist = true }
+M.FIELDS = { id = true, hosts = true, upstream = true, plane = true, mode = true, public_paths = true,
+             deny_paths = true, never_deceive = true, deception_profile = true, ratelimit_profile = true,
+             llm = true, fake_passwd = true, limits = true, allowlist = true }
 M.MAX_APPS = 256
 M.MAX_HOSTS = 64
 M.MAX_PATHS = 100
@@ -175,6 +185,9 @@ local function check_app(errs, a, i, seen_ids, seen_hosts)
   if type(a.upstream) ~= "string" or #a.upstream > 64 or not match(a.upstream, "^[%a_][%w_%.%-]*$") then
     add(errs, w .. ": upstream must be an nginx upstream name ([A-Za-z_][A-Za-z0-9_.-]*)")
   end
+  if a.plane ~= nil and (type(a.plane) ~= "string" or not M.PLANES[a.plane]) then
+    add(errs, w .. ": plane must be public or management")
+  end
   if a.mode ~= nil and not M.MODES[a.mode] then add(errs, w .. ": mode must be monitor, deceive or enforce") end
   check_paths(errs, w, "public_paths", a.public_paths)
   check_paths(errs, w, "deny_paths", a.deny_paths)
@@ -216,24 +229,36 @@ local function lower_list(list)
   return out
 end
 
-function M.compile(reg)
+function M.compile(reg, plane)
+  if plane ~= nil and not M.PLANES[plane] then return nil, { "plane must be public or management" } end
   local ok, errs = M.validate(reg)
   if not ok then return nil, errs end
-  local out = { schema = reg.schema, version = reg.version, apps = {}, by_id = {}, exact = {}, wildcard = {} }
+  local out = { schema = reg.schema, version = reg.version, plane = plane, apps = {}, by_id = {}, exact = {},
+                wildcard = {} }
   for _, a in ipairs(reg.apps) do
-    local c = {}
-    for k, v in pairs(a) do c[k] = v end
-    c.deny_lc = lower_list(a.deny_paths)
-    c.public_lc = lower_list(a.public_paths)
-    c.never_deceive_lc = lower_list(a.never_deceive)
-    c.allowlist_compiled = reputation.compile_allowlist(a.allowlist or {})
-    out.apps[#out.apps + 1] = c
+    if plane == nil or (a.plane or M.DEFAULT_PLANE) == plane then
+      out.apps[#out.apps + 1] = M.compile_app(a)
+    end
+  end
+  for _, c in ipairs(out.apps) do
     out.by_id[c.id] = c
-    for _, h in ipairs(a.hosts) do
+    for _, h in ipairs(c.hosts) do
       if sub(h, 1, 2) == "*." then out.wildcard[sub(h, 3)] = c else out.exact[h] = c end
     end
   end
   return out
+end
+
+-- One validated app -> its compiled copy (lowercased path lists, compiled allowlist).
+function M.compile_app(a)
+  local c = {}
+  for k, v in pairs(a) do c[k] = v end
+  c.plane = a.plane or M.DEFAULT_PLANE
+  c.deny_lc = lower_list(a.deny_paths)
+  c.public_lc = lower_list(a.public_paths)
+  c.never_deceive_lc = lower_list(a.never_deceive)
+  c.allowlist_compiled = reputation.compile_allowlist(a.allowlist or {})
+  return c
 end
 
 function M.match(compiled, host)

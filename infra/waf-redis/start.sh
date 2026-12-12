@@ -41,6 +41,7 @@ secret_hash() {
 
 # Assignments (not inline substitutions) so a failing secret_hash stops the script under `set -e`.
 gateway_hash=$(secret_hash waf_redis_gateway_password)
+mgmtgw_hash=$(secret_hash waf_redis_mgmtgw_password)
 publisher_hash=$(secret_hash waf_redis_publisher_password)
 panel_hash=$(secret_hash waf_redis_panel_password)
 sink_hash=$(secret_hash waf_redis_sink_password)
@@ -56,6 +57,9 @@ rm -f "$ACL_FILE" "$CONF_FILE"
     echo "user default reset off"
     # gateway: GET waf:config:current; XADD waf:events / waf:payloads; PING.
     echo "user gateway reset on #$gateway_hash resetchannels ~waf:config:current +get +ping (~waf:events ~waf:payloads +xadd)"
+    # mgmtgw (mgmt-gateway, management plane, ADR-018): GET waf:config:current; XADD waf:events; PING.
+    # No waf:payloads: that plane never records payload excerpts.
+    echo "user mgmtgw reset on #$mgmtgw_hash resetchannels ~waf:config:current +get +ping (~waf:events +xadd)"
     # publisher: SET/GET waf:config:current; PING. The only writer of the config key.
     echo "user publisher reset on #$publisher_hash resetchannels ~waf:config:current +set +get +ping"
     # panel: GET waf:config:current; XINFO/XLEN on the streams; PING. Read-only.

@@ -67,7 +67,9 @@ docker compose logs waf | grep waf_event                  # or: aie docker logs 
 
 `WAF_MODE` is `monitor` (default), `deceive` (decoys instead of blocks, INFRA_V2 6.3), `challenge`
 (block becomes HTTP 429 + Retry-After - a placeholder until a challenge provider is chosen in an ADR)
-or `enforce` (403 for block); an app's `mode` in `apps.json` overrides it. Only `validated` rules
+or `enforce` (403 for block); an app's `mode` in `apps.json` overrides it. An app's `plane`
+(`public` default, or `management`) says which gateway serves it: this public gateway compiles only
+public apps, `mgmt-gateway` (`infra/mgmt/nginx.conf`, behind mTLS) only management apps (ADR-018). Only `validated` rules
 change the route or action in any mode. Switching away from monitor is an owner decision
 (`operational-readiness` skill).
 

@@ -115,7 +115,8 @@ def networks() -> Any:
     rows = status.networks(result.data) if result.ok else None
     if result.ok and rows is None:
         result = Fetch(error="invalid_response")
-    views = design.drift(rows, expected_networks()) if rows is not None else []
+    project = runtime.config().compose_project
+    views = design.drift(rows, expected_networks(), project) if rows is not None else []
     return _page("infra/networks.html", result, views=views, drift_count=sum(1 for v in views if v.drift))
 
 

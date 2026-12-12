@@ -8,7 +8,11 @@ production file, and nothing creates or removes Docker resources outside the `v2
 export V2TEST_DIR=/some/scratch/dir      # OUTSIDE any git work tree (refused otherwise)
 infra/test/run.sh build                  # waf-gateway, platform-panels, operations-hub (:v2test)
 infra/test/run.sh up                     # prepare (throwaway material) + start + wait for health
-infra/test/run.sh test [1..8]            # all checks or one section; exit 1 on any FAIL
+infra/test/run.sh test [1..9]            # all checks or one section; exit 1 on any FAIL
+infra/test/run.sh seed                   # fake test products, stock and shop texts in the v2test hub
+infra/test/run.sh refresh                # after a repo change on a running stack: apps.json, mgmt conf copy,
+                                         # missing secrets (PKI and keys kept); then `up` again
+infra/test/run.sh fix-perms              # o+r on the tracked files containers read (umask 007/077 checkout)
 infra/test/run.sh down [--purge]         # only v2test containers/networks/volumes; images stay;
                                          # --purge also deletes $V2TEST_DIR
 ```
@@ -56,6 +60,34 @@ as such in its summary; the strict run is the verdict on the code as written.
 6. waf-redis ACLs per user, `default` refused
 7. infra-status from infra-admin: token required, no Env/Cmd/Mounts, restart allow-list
 8. runtime hardening from `docker inspect` and `id -u`
+9. WAF on the management plane (ADR-018): an SQLi through mTLS to each of `waf.internal`, `infra.internal`,
+   `hub-admin.internal` is inspected as its management app and, in monitor mode, still proxied; the event is in
+   `waf.events` (schema 2, mode monitor, rule ids, no payload ids); no `waf.payloads` row for a management app; the
+   public gateway treats `Host: waf.internal` as unknown (never proxied); mgmt-gateway rejected no snapshot.
+   Also 3.4 (waf-gateway cannot reach mgmt-gateway), 3.8 (mgmt-gateway reaches only waf-redis of the WAF
+   services) and 6.6 (`mgmtgw` ACL)
+
+## Browsing the stack and test data (local only)
+
+- `V2TEST_BROWSE=1 infra/test/run.sh up` also publishes the public WAF gateway on `127.0.0.1:8088`
+  (`compose.browse.yml`; `V2TEST_BROWSE_PORT` to change it) and adds `shop.localhost` to the shop's
+  hosts in the test registry: `http://shop.localhost:8088/` is the shop **through the WAF** with no
+  `/etc/hosts` entry (browsers resolve `*.localhost` to 127.0.0.1). Plain `http`, port 8088: the stack
+  has no public TLS listener; `https://shop.example.com/` does not exist locally. Docker's userland proxy
+  presents the browser as 172.30.0.1, not the trusted tunnel address, so these requests are
+  `ip_untrusted` (events yes, no per-client scoring). Run `test` with the same variable (check 3.1).
+- The panels: `127.0.0.1 waf.internal infra.internal hub-admin.internal` in `/etc/hosts`, the device
+  certificate `$V2TEST_DIR/clients/owner-laptop.{crt,key}` imported as a PKCS#12 into the browser and
+  `$V2TEST_DIR/tls/server-ca.crt` trusted for `.internal` (name-constrained); owners via the panels' CLI
+  `create-owner`, the hub via `flask setup code` in `v2test-web-1`.
+- `infra/test/run.sh seed` (`seed_hub.py`) adds fake products (`(TEST)` in the name), encrypted stock
+  with placeholder PGP blocks and shop texts, through the hub's own services; idempotent; refuses any
+  database other than the v2test `hub` and only runs with `V2TEST_SEED=1`, which `seed` sets.
+- Infra admin `/networks` compares `v2test_*` networks (infra-admin gets `COMPOSE_PROJECT=v2test`).
+  `edge` shows drift by design here: `test-client` stands in for `cloudflared`.
+- The script runs as a normal user. It refuses a repository whose tracked files the containers cannot
+  read (`fix-perms` fixes exactly those) and does root-only steps in the scratch directory (server.key
+  for uid 65534) in a throwaway container.
 
 ## Helpers
 
