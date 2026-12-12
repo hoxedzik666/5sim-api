@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XMR-SHOPS: sell digital goods, hand them over once</title>
+<meta name="description" content="A small self-hosted shop: prices in Monero, one-time delivery links, and automatic actions after each hand-over.">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0c10">
+<link rel="canonical" href="index.html">
+<link rel="alternate" hreflang="en" href="../en/index.html">
+<link rel="alternate" hreflang="pl" href="../pl/index.html">
+<link rel="alternate" hreflang="x-default" href="../index.html">
+<meta property="og:type" content="website">
+<meta property="og:title" content="XMR-SHOPS: sell digital goods, hand them over once">
+<meta property="og:description" content="A small self-hosted shop: prices in Monero, one-time delivery links, and automatic actions after each hand-over.">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="pl_PL">
+<link rel="icon" href="../img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../css/landing.css">
+<script src="../js/landing.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-head">
+ <div class="wrap bar">
+  <a class="wordmark" href="#hero" aria-label="XMR-SHOPS"><span class="x">XMR</span>-SHOPS</a>
+  <nav aria-label="Main"><ul class="nav"><li><a href="#whom">For whom</a></li><li><a href="#flow">Flow</a></li><li><a href="#accounts">Telegram accounts</a></li><li><a href="#link">One-time link</a></li><li><a href="#actions">Actions</a></li><li><a href="#security">Security</a></li><li><a href="#roadmap">Roadmap</a></li><li><a href="#start">Get started</a></li></ul></nav>
+  <nav aria-label="Language"><ul class="lang"><li><a href="../en/index.html" hreflang="en" lang="en" aria-current="page">EN</a></li><li><a href="../pl/index.html" hreflang="pl" lang="pl">PL</a></li></ul></nav>
+ </div>
+</header>
+<main id="main">
+
+<section id="hero" class="hero" aria-labelledby="h-hero">
+ <div class="wrap">
+  <h1 id="h-hero" class="hero-h">Sell digital goods. Hand them over once.</h1>
+  <div class="split">
+   <div class="stack">
+    <p class="sub">A small self-hosted shop: prices in Monero, one-time delivery links, and automatic actions after each hand-over.</p>
+    <div class="actions">
+     <span class="placeholder cta">Install (link coming soon)<small>placeholder, not a link</small></span>
+     <a class="btn" href="#legend">See what works today</a>
+    </div>
+   </div>
+   <div class="strip" id="strip" data-state="active" role="group" aria-label="One-time link, live demo"
+        data-t-active="The link is active. Nothing has been handed over yet." data-t-delivered="Claimed and delivered. The link is now spent." data-t-used="409: this link has already been used. Nothing is handed over twice.">
+    <div class="strip-head"><code class="chip" translate="no">/d/•••••••</code></div>
+    <p class="strip-cap">Press Claim to see how one link behaves. This is a demo with a placeholder token.</p>
+    <ol class="stops" aria-label="One-time link, live demo"><li data-stop="active" class="is-current"><span class="dot" aria-hidden="true"></span>active<span class="now">current</span></li><li data-stop="claimed"><span class="dot" aria-hidden="true"></span>claimed<span class="now">current</span></li><li data-stop="delivered"><span class="dot" aria-hidden="true"></span>delivered<span class="now">current</span></li></ol>
+    <p class="strip-status" id="strip-status" aria-live="polite">The link is active. Nothing has been handed over yet.</p>
+    <div class="strip-actions">
+     <button type="button" class="btn" id="strip-claim" hidden>Claim</button>
+     <button type="button" class="btn btn-ghost" id="strip-reset" hidden>Start over</button>
+    </div>
+   </div>
+  </div>
+  <div class="hero-shot"><figure class="shot "><img src="../img/overview.webp" width="1160" height="580" alt="Seller panel overview: platform status, seven-day statistics and a day-by-day chart of links."><figcaption>Seller panel overview. Panel shown in Polish.</figcaption></figure></div>
+ </div>
+</section>
+
+<section id="whom" aria-labelledby="h-whom">
+ <div class="wrap">
+  <h2 id="h-whom">Built for sellers who settle in crypto</h2>
+  <ul class="cards"><li class="card"><h3>Digital goods</h3><p>Secret bundles, action-only products and Telegram accounts.</p><span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span></li><li class="card"><h3>Sell through Telegram</h3><p>After a delivery, a message goes out from your own bot.</p><span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span></li><li class="card"><h3>Prices in XMR</h3><p>Shown using the public CoinGecko XMR/USD rate.</p><span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span></li><li class="card"><h3>Privacy</h3><p>Install with no personal data; buyers just open a link.</p><span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span></li><li class="card is-plan"><h3>XMR payments and XMRBazaar escrow</h3><p>Automatic payment processing and escrow are still being researched and designed.</p><span class="pill pill-plan"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5"/></svg>Planned</span></li></ul>
+ </div>
+</section>
+
+<section id="flow" aria-labelledby="h-flow">
+ <div class="wrap">
+  <h2 id="h-flow">From stock to buyer, step by step</h2>
+  <ol class="flow"><li><span class="step">Intake</span></li><li><span class="step">Stock</span></li><li><span class="step">Link</span></li><li><span class="step">Claim</span></li><li><span class="step">Actions</span></li></ol>
+  <p class="flow-line">A link never delivers twice.</p>
+ </div>
+</section>
+
+<section id="accounts" aria-labelledby="h-acc">
+ <div class="wrap">
+  <h2 id="h-acc">Three ways to stock Telegram accounts</h2>
+  <div class="split wide-r">
+   <div class="stack">
+    <p>Import an existing session, let the 5SIM generator buy a number and sign in for you, or log in by hand with the code Telegram sends. Progress is logged step by step.</p>
+    <ul class="methods"><li>Import a session</li><li>5SIM generator</li><li>Log in by hand</li></ul>
+    <div class="note"><p>Sessions are stored encrypted only. Keep a copy of the encryption key off the server: losing it means losing the stock.</p></div>
+    <span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span>
+   </div>
+   <div class="stack">
+    <figure class="shot "><img src="../img/telegram-accounts.webp" width="1200" height="456" alt="Add Telegram account screen with three methods: import a session, 5SIM generator and manual login." loading="lazy" decoding="async"><figcaption>Three ways to add an account. Panel shown in Polish.</figcaption></figure>
+    <div class="hero-shot"><figure class="shot "><img src="../img/run-log.webp" width="1200" height="202" alt="Run log of a manual login: job queued, code requested, waiting for code, signing in, account added." loading="lazy" decoding="async"><figcaption>Step-by-step run log. Panel shown in Polish.</figcaption></figure></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section id="link" aria-labelledby="h-link">
+ <div class="wrap">
+  <h2 id="h-link">One link per sale</h2>
+  <div class="split wide-r">
+   <div class="stack">
+    <p>Set an expiry (default 72 h) and a view limit (default 3). The raw token is shown once; only its hash is kept. Opening a preview in a messenger consumes nothing. The buyer presses Receive, sees masked data with Show and Copy, and gets step-by-step login instructions.</p>
+    <p>If nothing is left, the link is not created (409 out_of_stock).</p>
+    <span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span>
+   </div>
+   <div><figure class="shot narrow"><img src="../img/buyer-page.webp" width="960" height="1006" alt="Buyer page with masked phone number and two-step password, Show and Copy buttons, and login steps." loading="lazy" decoding="async"><figcaption>The buyer's page. Shown in Polish.</figcaption></figure></div>
+  </div>
+  <div class="hero-shot mid"><figure class="shot "><img src="../img/create-link.webp" width="1200" height="323" alt="Create link form with a note field, an expiry and view limit section, and a Create link button." loading="lazy" decoding="async"><figcaption>Creating a link. Panel shown in Polish.</figcaption></figure></div>
+ </div>
+</section>
+
+<section id="actions" aria-labelledby="h-act">
+ <div class="wrap">
+  <h2 id="h-act">Things that happen after delivery</h2>
+  <div class="split wide-r">
+   <div class="stack"><p>A signed webhook (HMAC-SHA256) or a message from your own bot. Up to 5 retries with backoff; a failed action never undoes a delivery. Providers you can add: Telegram bot, REST API, 5SIM, CoinGecko.</p><span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span></div>
+   <div><figure class="shot "><img src="../img/integrations.webp" width="1200" height="619" alt="Integration settings listing four providers: Telegram bot, REST API, 5SIM and CoinGecko, each with an Add connection button." loading="lazy" decoding="async"><figcaption>Providers you can add. Panel shown in Polish.</figcaption></figure></div>
+  </div>
+ </div>
+</section>
+
+<section id="security" aria-labelledby="h-sec">
+ <div class="wrap">
+  <h2 id="h-sec">Safe by default</h2>
+  <ul class="ticks"><li>Rate limits on link pages; fails closed if Redis is down</li><li>Roles admin / operator / viewer, password plus mandatory TOTP (or Telegram bot)</li><li>Append-only audit log</li><li>Panel listens on 127.0.0.1: put it behind a VPN or allowlist</li></ul>
+  <span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span>
+  <h3 class="waf-h" id="waf">WAF in monitor mode</h3>
+  <p>WAF (OpenResty + Lua) starts in monitor mode: it scores and logs but blocks nothing. All rules are experimental. Leaving monitor mode is the owner's decision. Attackers get a decoy, never a counter-attack.</p>
+  <span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span>
+  <p class="mt">WAF panel: implemented in repo (no screenshot); challenge provider, admin API, metrics: Planned</p>
+  <div class="note warn" role="note"><p><svg class="warn-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2l6.5 11.5h-13zM8 6.5v3M8 11.6v.1"/></svg><strong>Today the shop port is published directly, so the WAF can be bypassed until infrastructure v2 is deployed.</strong></p></div>
+ </div>
+</section>
+
+<section id="draft" aria-labelledby="h-draft">
+ <div class="wrap">
+  <div class="draft">
+   <h2 id="h-draft">Infrastructure v2 and installer: draft</h2>
+   <p class="banner"><span class="pill pill-draft"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 13.5l.7-3L10.8 3l2.2 2.2-7.6 7.6z"/></svg>Draft – not deployed</span><span>PROPOSAL – not deployed. The installer has not been run on a real host.</span></p>
+   <p>Planned layers: Cloudflare, outbound-only tunnel, WAF gateway, one network per app, internal data network; management over WireGuard with mTLS; Prometheus, Grafana, Loki and off-site backups. A guided install for clean Debian 13 (13 resumable phases, <code>--dry-run</code>) is drafted.</p>
+  </div>
+ </div>
+</section>
+
+<section id="roadmap" aria-labelledby="h-road">
+ <div class="wrap">
+  <h2 id="h-road">Roadmap</h2>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Roadmap">
+   <table><caption>Features and their status</caption>
+    <thead><tr><th scope="col">Feature</th><th scope="col">Status</th></tr></thead>
+    <tbody><tr><th scope="row">Merchant Telegram bot (shop + payments in Telegram)</th><td><span class="pill pill-plan"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5"/></svg>Planned</span></td></tr><tr><th scope="row">Shop / Landing Builder (ADR-019, in progress)</th><td><span class="pill pill-draft"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 13.5l.7-3L10.8 3l2.2 2.2-7.6 7.6z"/></svg>Draft – not deployed</span></td></tr><tr><th scope="row">InPost “drops”</th><td><span class="pill pill-plan"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5"/></svg>Planned</span></td></tr><tr><th scope="row">More cryptocurrencies</th><td><span class="pill pill-plan"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5"/></svg>Planned</span></td></tr><tr><th scope="row">XMR payments + XMRBazaar (research and design)</th><td><span class="pill pill-plan"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5"/></svg>Planned</span></td></tr><tr><th scope="row">WAF challenge provider, admin API, metrics</th><td><span class="pill pill-plan"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5"/></svg>Planned</span></td></tr></tbody></table>
+  </div>
+ </div>
+</section>
+
+<section id="start" aria-labelledby="h-start">
+ <div class="wrap">
+  <h2 id="h-start">Get started in four steps</h2>
+  <p>Install, create the admin account, add a product, make a link.</p>
+  <ol class="start-steps"><li>Install</li><li>Create the admin account</li><li>Add a product</li><li>Make a link</li></ol>
+  <pre tabindex="0"><code>docker compose up -d</code></pre>
+  <span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span>
+  <p class="mt">The first-run wizard asks for a one-time code from the CLI; admin signs in with e-mail, password and TOTP or a Telegram bot.</p>
+  <h3>Services started</h3>
+  <ul class="services"><li>web</li><li>shop</li><li>worker</li><li>worker-telegram</li><li>scheduler</li><li>postgres 16</li><li>redis 7</li></ul>
+  <div class="actions"><span class="placeholder cta" role="note">[YOUR CONTACT / INSTALL LINK]<small>Placeholder: add the real contact or install link here.</small></span></div>
+ </div>
+</section>
+</main>
+
+<footer>
+ <div class="wrap">
+  <h2 id="legend" class="legend-h" tabindex="-1">Legend</h2>
+  <ul class="legend"><li><span class="pill pill-ok"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>Implemented</span><span>Works in the repository.</span></li><li><span class="pill pill-draft"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 13.5l.7-3L10.8 3l2.2 2.2-7.6 7.6z"/></svg>Draft – not deployed</span><span>Designed, not run.</span></li><li><span class="pill pill-plan"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5"/></svg>Planned</span><span>On the roadmap.</span></li></ul>
+  <p>This page describes the state of the repository, not a live service.</p>
+  <p class="mono" translate="no"><span class="xmr-big">XMR</span>-SHOPS</p>
+ </div>
+</footer>
+</body>
+</html>
