@@ -5,7 +5,9 @@
 --     cfg from waf.config.parse (signed snapshot) or waf.config.from_image (bootstrap files).
 --
 --   decide(request, compiled, ctx) -> decision                  (access phase)
---     request = { method, uri (with query), args = {name = value | {values}}, headers = {lowercase
+--     request = { method, uri (with query), args = {name = value | {values}},
+--                 args_overflow = raw query string when args holds only the first N (waf.inspectors),
+--                 headers = {lowercase
 --                 name = value | {values}}, client_ip, host, body (string or nil),
 --                 cf = { country = CF-IPCountry, ray = CF-Ray } }
 --     ctx = { now = epoch seconds (required), global_mode = WAF_MODE (monitor|deceive|challenge|enforce,
@@ -147,6 +149,7 @@ local function sanitize(r)
   return { method = type(r.method) == "string" and r.method or "",
            uri = type(r.uri) == "string" and r.uri or "/",
            args = type(r.args) == "table" and r.args or {},
+           args_overflow = type(r.args_overflow) == "string" and r.args_overflow or nil,
            headers = type(r.headers) == "table" and r.headers or {},
            client_ip = type(r.client_ip) == "string" and r.client_ip or nil,
            host = type(r.host) == "string" and r.host or nil,

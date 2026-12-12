@@ -34,8 +34,28 @@ M.WOULD = { allow = true, deceive = true, challenge = true }
 local function path_only(uri)
   uri = tostring(uri or "/")
   local p = uri:match("^[^?#]*") or "/"
-  -- Delivery Hub one-time links: the token is a credential (the app's access log masks it too).
-  p = p:gsub("^/d/[^/]+", "/d/[REDACTED]")
+  -- Werkzeug matches routes after the WSGI server has URL-decoded PATH_INFO. Inspect the raw path and
+  -- up to three percent-decoded readings (the WAF's maximum URL decode depth) so encoded separators or
+  -- an encoded `d` cannot put a Delivery Hub link token into the event. This is redaction-only: request
+  -- routing and inspection continue to use the original URI. Drop the suffix too once it is a delivery
+  -- route, so attacker-controlled suffixes cannot reintroduce the token in another representation.
+  local candidate = p
+  for _ = 0, 3 do
+    local suffix = candidate:match("^/d/[^/]+(.*)$")
+    if suffix ~= nil then
+      -- Keep only known fixed route suffixes; arbitrary path text could repeat the token.
+      if suffix == "/claim" or suffix == "/status" or suffix == "/start-handoff"
+          or suffix == "/session" or suffix == "/key.asc" then
+        p = "/d/[REDACTED]" .. suffix
+      else
+        p = "/d/[REDACTED]"
+      end
+      break
+    end
+    local decoded = candidate:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+    if decoded == candidate then break end
+    candidate = decoded
+  end
   if #p > 512 then p = p:sub(1, 512) end
   return p
 end

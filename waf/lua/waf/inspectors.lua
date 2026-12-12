@@ -7,9 +7,24 @@
 --
 -- Targets: method, uri, args (values), args_names, headers (values, except SENSITIVE), user_agent,
 -- header:<name>, body. Values are returned as arrays of strings, bounded by MAX_VALUES.
+--
+-- Inspection limits must not become a bypass (padding the request until the payload falls outside):
+--   args_overflow  optional request field: the raw query string, set by the adapter when nginx
+--                  returned only the first N arguments ("truncated"). The `args` target inspects it as
+--                  one extra value (after the parsed ones, even past MAX_VALUES), so an argument beyond
+--                  the parse limit is still seen; rules decode it with their urldecode transform.
+--   body           longer than BODY_WINDOW bytes: inspected as overlapping windows of BODY_WINDOW bytes
+--                  (BODY_OVERLAP shared between neighbours, so a needle up to BODY_OVERLAP bytes long,
+--                  as sent, is never split), at most MAX_BODY_WINDOWS; waf.normalize would otherwise cut
+--                  every value to MAX_LEN and nothing after the first 8 KB would be inspected.
+local normalize = require "waf.normalize"
+
 local M = {}
 
 M.MAX_VALUES = 200
+M.BODY_WINDOW = normalize.MAX_LEN
+M.BODY_OVERLAP = 512
+M.MAX_BODY_WINDOWS = 16          -- 16 x 7.5 KB of stride: ~120 KB, above the adapter's 64 KB max_body
 -- Inspected for attacks only through explicit header:<name> targets; never logged.
 M.SENSITIVE = { authorization = true, cookie = true, ["proxy-authorization"] = true }
 
@@ -37,12 +52,28 @@ function M.valid_target(name)
   return M.TARGETS[name] or (type(name) == "string" and name:match("^header:[%w%-]+$") ~= nil)
 end
 
+-- body_windows(s) -> array of overlapping slices covering s (just { s } when it fits in one window).
+function M.body_windows(s)
+  local win, step = M.BODY_WINDOW, M.BODY_WINDOW - M.BODY_OVERLAP
+  if #s <= win then return { s } end
+  local out, start = {}, 1
+  while start <= #s and #out < M.MAX_BODY_WINDOWS do
+    out[#out + 1] = s:sub(start, start + win - 1)
+    if start + win - 1 >= #s then break end
+    start = start + step
+  end
+  return out
+end
+
 local function collect(request, target, names)
   local out = {}
   if target == "method" then push(out, request.method)
   elseif target == "uri" then push(out, request.uri)
   elseif target == "args" then
     for _, k in ipairs(sorted_keys(request.args)) do push(out, request.args[k], names, tostring(k)) end
+    if type(request.args_overflow) == "string" and request.args_overflow ~= "" then
+      out[#out + 1] = request.args_overflow    -- past MAX_VALUES on purpose; no name (raw query string)
+    end
   elseif target == "args_names" then
     for _, k in ipairs(sorted_keys(request.args)) do push(out, k) end
   elseif target == "headers" then
@@ -51,7 +82,12 @@ local function collect(request, target, names)
       if not M.SENSITIVE[lk] then push(out, request.headers[k], names, lk) end
     end
   elseif target == "user_agent" then push(out, (request.headers or {})["user-agent"], names, "user-agent")
-  elseif target == "body" then push(out, request.body)
+  elseif target == "body" then
+    if type(request.body) == "string" then
+      for _, w in ipairs(M.body_windows(request.body)) do out[#out + 1] = w end
+    else
+      push(out, request.body)
+    end
   else
     local name = target:match("^header:([%w%-]+)$")
     if name then push(out, (request.headers or {})[name:lower()], names, name:lower()) end

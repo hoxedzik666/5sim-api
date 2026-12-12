@@ -38,8 +38,8 @@ Nothing points back to the adapter. Only `ngx_adapter.lua` may use `ngx.*`.
 | `detectors` | operators | contains, contains_any, equals, starts_with, pattern (Lua pattern via pcall), regex (ngx.re only - reported as skipped elsewhere) |
 | `scoring` | aggregation and the mode decision | `aggregate`, `recommend`, `action` |
 | `ratelimit` | per-client counters and behaviour bonus | store with `incr(key, value, init, init_ttl)` and `get(key)`; nil from the store = allow (fail-open) |
-| `event` | WAF event schema 1 | `build(request, decision, ctx)`; see `waf-event-schema.md` |
-| `ngx_adapter` | ngx glue: init, access, log | the only module with `ngx.*` |
+| `event` | WAF event schemas 1 and 2 | `build(request, decision, ctx)`; see `waf-event-schema.md` |
+| `ngx_adapter` | ngx glue: init, access, log | the only module with `ngx.*`; if `ngx.req.get_uri_args(100)` reports `truncated`, it also passes the raw query string as `args_overflow` for inspection |
 | `json` | dependency-free JSON for tools/tests | `decode` never throws |
 
 New modules follow `lua-modular-architecture`: one job, documented interface at the top of the file,
@@ -92,10 +92,13 @@ Mode changes away from `monitor` are owner decisions (`operational-readiness`).
 
 ### Inspection limits (known blind spots)
 
-Only the first 100 query arguments and 60 headers are read (`ngx_adapter.lua`), at most 200 values
-per target (`inspectors.lua`), and each value is truncated to 8 KB before transforms
-(`normalize.lua`). A payload past those limits is not inspected; the upstream must still validate its
-input. Raise the limits only with a benchmark (`waf-performance-review`).
+The adapter parses the first 100 query arguments and 60 headers (`ngx_adapter.lua`). If query parsing
+reports truncation, the `args` target also inspects the raw query string as one bounded extra value
+(`args_overflow`); its name and contents are never stored in payload excerpts. The inspector collects
+at most 200 ordinary values per target (`inspectors.lua`), plus that overflow value, and splits bodies
+into overlapping 8 KB windows up to the configured body limit. Other values are truncated to 8 KB
+before transforms (`normalize.lua`). Inputs beyond the adapter's request-size limits remain the
+upstream's responsibility. Raise limits only with a benchmark (`waf-performance-review`).
 
 ## 7. Performance budget
 

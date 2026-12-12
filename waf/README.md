@@ -95,8 +95,10 @@ change the route or action in any mode. Switching away from monitor is an owner 
   `ip_untrusted` (rules still run; no reputation or per-client rate limit).
 - The Compose network is still flat and the shop port is still published directly; until the shop is
   reachable only through the WAF, the WAF can be bypassed (see `docker-infrastructure.md`).
-- Inspection limits: 100 query args, 60 headers, 200 values per target, 8 KB per value
-  (`waf-architecture.md` section 6).
+- Inspection limits: first 100 parsed query args plus the raw query string if nginx reports truncation,
+  60 headers, 200 ordinary values per target, 8 KB per value, and overlapping body windows up to the
+  per-app body limit (`waf-architecture.md` section 6). Overflow query text is inspected but never
+  retained as a payload excerpt.
 - `aie` resolves external binaries (`docker`, `luajit`, `openresty`) through `PATH`; run it from a
   trusted shell environment.
 

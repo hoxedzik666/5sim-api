@@ -24,19 +24,29 @@ local M = {}
 
 M.load = rules.compile
 
--- cache: target -> { values, names } for this request (rules sharing a target collect it once)
+-- cache: target -> { values, names, memos } for this request. Rules sharing a target collect it once,
+-- and memos[i] keeps the transformed forms of values[i] per transform-chain prefix, so a value is
+-- url-decoded once per request instead of once per rule (waf.normalize.apply_memo).
 local function match_rule(rule, request, cache, skip_body)
+  local list = rule.transforms or {}
+  local keys = rule.chain_keys
+  if not keys then                       -- a compiled table not built by rules.compile
+    keys = normalize.chain_keys(list)
+    rule.chain_keys = keys
+  end
   for _, target in ipairs(rule.targets) do
     if not (skip_body and target == "body") then
       local c = cache[target]
       if not c then
         local values, names = inspectors.collect_named(request, target)
-        c = { values, names }
+        c = { values, names, {} }
         cache[target] = c
       end
-      local values, names = c[1], c[2]
+      local values, names, memos = c[1], c[2], c[3]
       for i = 1, #values do
-        local value = normalize.apply(values[i], rule.transforms)
+        local memo = memos[i]
+        if not memo then memo = {}; memos[i] = memo end
+        local value = normalize.apply_memo(memo, values[i], list, keys)
         local hit, skipped = detectors.match(rule, value)
         if skipped then return nil, true end
         if hit then return target, false, names[i], value end

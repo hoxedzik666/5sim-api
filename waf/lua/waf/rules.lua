@@ -141,6 +141,7 @@ function M.compile(rs)
       local c = {}
       for k, v in pairs(r) do c[k] = v end
       c.transforms = (r.transforms and #r.transforms > 0) and r.transforms or M.DEFAULT_TRANSFORMS
+      c.chain_keys = normalize.chain_keys(c.transforms)   -- per-request transform memo (waf.core)
       out.rules[#out.rules + 1] = c
     end
   end

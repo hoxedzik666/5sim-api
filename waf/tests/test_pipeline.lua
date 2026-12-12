@@ -429,13 +429,13 @@ end
 -- events ----------------------------------------------------------------------------------------------------
 function T.event_schema_2_fields_and_privacy(t)
   local st = stores()
-  local r = req("mon.example.com", "/d/SeCrEtToKeN/x?q=1%20union%20select%201&token=abc",
+  local r = req("mon.example.com", "/d/SeCrEtToKeN/claim?q=1%20union%20select%201&token=abc",
     { headers = { authorization = "Bearer FAKE-AAAAAAAAAAAAAAAAAAAA", cookie = "sid=s3cr3t", ["user-agent"] = "sqlmap" } })
   local d = pipeline.decide(r, compiled(), ctx(st))
   local e = pipeline.event(r, d, { ts = 1.5, request_id = "rid", array_mt = json.array_mt })
   t.eq(e.schema, 2); t.eq(e.app, "mon"); t.eq(e.mode, "monitor"); t.eq(e.action, "log")
   t.eq(e.would, "challenge", "/d/ is never_deceive: deceive mode would answer an honest 429")
-  t.eq(e.path, "/d/[REDACTED]/x"); t.eq(e.country, "PL"); t.eq(e.cf_ray, "8c1f2e3d4a5b6c7d-WAW")
+  t.eq(e.path, "/d/[REDACTED]/claim"); t.eq(e.country, "PL"); t.eq(e.cf_ray, "8c1f2e3d4a5b6c7d-WAW")
   t.eq(e.reputation.state, "clean"); t.ok(has(e.signals, "scanner")); t.eq(#e.payload_ids, 2, "sqli arg + scanner UA")
   t.eq(e.deception_profile, nil, "no profile without a decoy")
   local s = json.encode(e)
@@ -559,5 +559,22 @@ function T.benign_fixtures_are_never_decoyed_without_public_paths(t)
       t.eq(d.route, "proxy", mode .. " " .. tostring(case.name))
     end
   end
+end
+
+-- A payload past the adapter's parsed-argument limit arrives in args_overflow (raw query string):
+-- sanitize must keep the field, and enforce must act on it like on a parsed argument.
+function T.args_overflow_reaches_inspection_and_enforce(t)
+  local args, raw = {}, {}
+  for i = 1, 100 do args["a" .. i] = "1"; raw[#raw + 1] = "a" .. i .. "=1" end
+  raw[#raw + 1] = "q=1%20union%20select%202"
+  local r = req("enf.example.com", "/", { args = args })
+  t.eq(decide(r).action, "allow", "parsed arguments alone are clean")
+  r.args_overflow = table.concat(raw, "&")
+  local d = decide(r)
+  t.eq(d.action, "block"); t.eq(d.matches[1].id, "WAF-0101"); t.eq(d.matches[1].target, "args")
+  -- The raw query string has no argument name (it may hold a password=): never recorded.
+  t.eq(#d.payload_ids, 0, "args_overflow is not put into the payload cache")
+  r.args_overflow, r.args = nil, { q = "1 union select 2" }
+  t.ok(#decide(r).payload_ids > 0, "control: a named argument match is recorded")
 end
 return T

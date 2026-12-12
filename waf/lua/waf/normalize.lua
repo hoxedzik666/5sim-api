@@ -5,9 +5,30 @@ local M = {}
 
 M.MAX_LEN = 8192
 
+-- Lookup tables (built once) instead of a Lua callback per match: gsub with a table is several times
+-- faster, and every transform returns its input unchanged when there is nothing to do (fast path).
+local HEX = {}
+do
+  local digits = "0123456789abcdefABCDEF"
+  for i = 1, #digits do
+    for j = 1, #digits do
+      local h = digits:sub(i, i) .. digits:sub(j, j)
+      HEX[h] = string.char(tonumber(h, 16))
+    end
+  end
+end
+
+-- Full-width ASCII: EF BC 81..BF -> 0x21..0x5F, EF BD 80..9E -> 0x60..0x7E (see unicode_normalize).
+local FULLWIDTH = {}
+for b = 0x81, 0xBF do FULLWIDTH["\239\188" .. string.char(b)] = string.char(b - 0x60) end
+for b = 0x80, 0x9E do FULLWIDTH["\239\189" .. string.char(b)] = string.char(b - 0x20) end
+
+local ENTITIES = { lt = "<", gt = ">", quot = '"', apos = "'", amp = "&" }
+
 local function urldecode_once(s)
+  if not s:find("[%%+]") then return s end
   s = s:gsub("+", " ")
-  return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+  return (s:gsub("%%(%x%x)", HEX))
 end
 
 local transforms = {}
@@ -26,12 +47,20 @@ function transforms.urldecode_multi(s)
   return s
 end
 
-function transforms.remove_nulls(s) return (s:gsub("%z", "")) end
+function transforms.remove_nulls(s)
+  if not s:find("\0", 1, true) then return s end
+  return (s:gsub("%z", ""))
+end
 
-function transforms.compress_ws(s) return (s:gsub("%s+", " ")) end
+-- Fast path: no whitespace other than single spaces means the result would equal the input.
+function transforms.compress_ws(s)
+  if not s:find("[\t-\r]") and not s:find("  ", 1, true) then return s end
+  return (s:gsub("%s+", " "))
+end
 
 function transforms.html_entity_decode(s)
-  local named = { lt = "<", gt = ">", quot = '"', apos = "'", amp = "&" }
+  if not s:find("&", 1, true) then return s end
+  local named = ENTITIES
   s = s:gsub("&#[xX](%x+);?", function(h)
     local n = tonumber(h, 16); return (n and n < 256) and string.char(n) or ""
   end)
@@ -62,40 +91,67 @@ end
 -- Only the fullwidth block is changed; other multibyte sequences are passed through unchanged.
 -- EF BC [81-BF]: subtract 0x60 to get ASCII 0x21-0x5F.
 -- EF BD [80-9E]: subtract 0x20 to get ASCII 0x60-0x7E.
+-- A 3-byte EF BC/BD xx sequence outside the two ranges is not in FULLWIDTH and is kept as it is.
 function transforms.unicode_normalize(s)
-  local out, i, n = {}, 1, #s
-  while i <= n do
-    local b1 = s:byte(i)
-    if b1 == 0xEF and i + 2 <= n then
-      local b2, b3 = s:byte(i + 1), s:byte(i + 2)
-      if b2 == 0xBC and b3 >= 0x81 and b3 <= 0xBF then
-        out[#out + 1] = string.char(b3 - 0x60)
-        i = i + 3
-      elseif b2 == 0xBD and b3 >= 0x80 and b3 <= 0x9E then
-        out[#out + 1] = string.char(b3 - 0x20)
-        i = i + 3
-      else
-        out[#out + 1] = string.char(b1); i = i + 1
-      end
-    else
-      out[#out + 1] = string.char(b1); i = i + 1
-    end
-  end
-  return table.concat(out)
+  if not s:find("\239", 1, true) then return s end
+  return (s:gsub("\239[\188\189][\128-\191]", FULLWIDTH))
 end
 
 M.names = {}
 for name in pairs(transforms) do M.names[name] = true end
 
-function M.apply(value, list)
+local function bound(value)
   if type(value) ~= "string" then value = tostring(value) end
   if #value > M.MAX_LEN then value = value:sub(1, M.MAX_LEN) end
+  return value
+end
+
+function M.apply(value, list)
+  value = bound(value)
   for _, name in ipairs(list or {}) do
     local fn = transforms[name]
     if not fn then error("unknown transform: " .. tostring(name)) end
     value = fn(value)
   end
   return value
+end
+
+-- chain_keys(list) -> keys; keys[i] names the prefix list[1..i] ("urldecode_multi,lowercase").
+function M.chain_keys(list)
+  local keys, acc = {}, nil
+  for i, name in ipairs(list) do
+    acc = acc and (acc .. "," .. name) or name
+    keys[i] = acc
+  end
+  return keys
+end
+
+-- apply_memo(memo, value, list, keys) -> the same result as apply(value, list).
+-- memo is one table per inspected value for one request; it keeps every intermediate prefix result,
+-- so rules whose transform chains share a prefix (most start with urldecode_multi) do not repeat it.
+-- keys = M.chain_keys(list), precomputed by waf.rules.compile.
+function M.apply_memo(memo, value, list, keys)
+  local n = #list
+  local start, cur = 0, nil
+  for i = n, 1, -1 do
+    local v = memo[keys[i]]
+    if v ~= nil then
+      if i == n then return v end
+      start, cur = i, v
+      break
+    end
+  end
+  if cur == nil then
+    cur = memo[""]
+    if cur == nil then cur = bound(value); memo[""] = cur end
+  end
+  for i = start + 1, n do
+    local fn = transforms[list[i]]
+    if not fn then error("unknown transform: " .. tostring(list[i])) end
+    cur = fn(cur)
+    memo[keys[i]] = cur
+  end
+  return cur
 end
 
 return M

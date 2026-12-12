@@ -20,6 +20,28 @@ function T.delivery_link_token_is_masked(t)
   t.eq(e.path, "/d/[REDACTED]/claim")
   t.eq(event.build({ uri = "/download/x" }, d, {}).path, "/download/x")
 end
+function T.encoded_delivery_routes_never_put_the_token_in_events(t)
+  local d = { mode = "monitor", action = "allow", recommended = "allow", score = 0, score_total = 0,
+              ruleset_version = "v", matches = {}, skipped = {} }
+  -- These path forms are decoded by the WSGI server before Werkzeug matches /d/<token>.
+  local paths = {
+    "/%64/fixture-token-A",       -- encoded route name
+    "/d%2Ffixture-token-B",       -- encoded route separator
+    "/%64%2Ffixture-token-C",     -- both encoded in the route prefix
+  }
+  for _, path in ipairs(paths) do
+    local raw = path .. "/claim?keep=fixture-query-secret"
+    local e = event.build({ uri = raw }, d, { array_mt = json.array_mt })
+    local encoded = json.encode(e)
+    t.eq(e.path, "/d/[REDACTED]/claim", path)
+    t.ok(not encoded:find("fixture-token-", 1, true), "token omitted from event: " .. path)
+    t.ok(not encoded:find("fixture-query-secret", 1, true), "query omitted from event: " .. path)
+  end
+  local repeated = event.build({ uri = "/d%2Ffixture-token-D/fixture-token-D" }, d,
+                              { array_mt = json.array_mt })
+  t.eq(repeated.path, "/d/[REDACTED]", "unknown suffixes are discarded")
+  t.ok(not json.encode(repeated):find("fixture-token-D", 1, true), "repeated token omitted from event")
+end
 local function v2(over)
   local d = { app = "hub", mode = "monitor", action = "log", would = "deceive", recommended = "block", score = 20,
               score_total = 20, ruleset_version = "v", ratelimited = false, matches = {}, skipped = {},

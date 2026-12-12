@@ -68,6 +68,7 @@ local M = {
   upstreams = nil,       -- set of nginx upstream names (ngx.upstream), nil when the module is missing
 }
 
+M.MAX_ARGS = 100             -- parsed query arguments; past it the raw query string is inspected
 M.POLL_INTERVAL = 5
 M.FLUSH_INTERVAL = 1
 M.SYNC_INTERVAL = 1
@@ -478,7 +479,13 @@ local function request_table(headers, skip_cf, host)
     cf.country, cf.ray = headers["cf-ipcountry"], headers["cf-ray"]
     cf.threat_score = tonumber(headers["cf-threat-score"])
   end
-  return { method = ngx.req.get_method(), uri = ngx.var.request_uri, args = ngx.req.get_uri_args(100),
+  -- More than MAX_ARGS arguments: nginx returns the first MAX_ARGS and "truncated". The raw query string
+  -- (bounded by the request line, large_client_header_buffers) is then inspected as well, so a payload
+  -- placed after MAX_ARGS padding arguments is not skipped (waf.inspectors args_overflow).
+  local args, args_err = ngx.req.get_uri_args(M.MAX_ARGS)
+  local overflow = nil
+  if args_err == "truncated" then overflow = ngx.var.args end
+  return { method = ngx.req.get_method(), uri = ngx.var.request_uri, args = args, args_overflow = overflow,
            headers = headers, client_ip = ngx.var.remote_addr, host = host, body = body, cf = cf }
 end
 

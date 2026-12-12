@@ -91,4 +91,67 @@ function T.rule_apps_filter_and_skip_body(t)
   t.eq(#core.inspect(r, rs), 1, "no app (offline tools): every rule runs")
   t.eq(#core.inspect(r, rs, { app = "hub", skip_body = true }), 0)
 end
+
+-- Padding bypasses: the payload must be seen even when it lies past an inspection limit.
+local function body_args_rules()
+  return assert(core.load({ schema = 1, version = "p", thresholds = { challenge = 10, block = 20 }, rules = {
+    { id = "WAF-0006", version = 1, stage = "validated", category = "rce", description = "command substitution",
+      targets = { "args", "body" }, transforms = { "urldecode_multi", "lowercase" }, operator = "contains",
+      value = "$(id", score = 20 } } }))
+end
+function T.args_overflow_is_inspected(t)
+  local rs = body_args_rules()
+  local args = {}
+  for i = 1, 100 do args["a" .. i] = "1" end            -- what nginx returns: the first 100 only
+  local raw = {}
+  for i = 1, 100 do raw[#raw + 1] = "a" .. i .. "=1" end
+  raw[#raw + 1] = "cmd=x%24%28id%29"                     -- the 101st argument, dropped by the parser
+  local r = { uri = "/", args = args }
+  t.eq(#core.inspect(r, rs), 0, "without overflow the 101st argument is invisible")
+  r.args_overflow = table.concat(raw, "&")
+  local m = core.inspect(r, rs)
+  t.eq(#m, 1); t.eq(m[1].target, "args"); t.eq(m[1].name, nil, "raw query string has no argument name")
+end
+function T.args_overflow_counts_past_max_values(t)
+  local inspectors = require "waf.inspectors"
+  local args = {}
+  for i = 1, inspectors.MAX_VALUES + 5 do args["k" .. i] = "v" end
+  local values = inspectors.collect({ args = args, args_overflow = "q=$(id)" }, "args")
+  t.eq(#values, inspectors.MAX_VALUES + 1); t.eq(values[#values], "q=$(id)")
+end
+function T.long_body_is_inspected_in_windows(t)
+  local rs = body_args_rules()
+  local inspectors = require "waf.inspectors"
+  local pad = string.rep("a", 60000)
+  t.eq(#core.inspect({ uri = "/", body = pad .. "$(id)" }, rs), 1, "payload at the end of a 60 KB body")
+  -- A needle straddling a window boundary is fully inside the next (overlapping) window.
+  local step = inspectors.BODY_WINDOW - inspectors.BODY_OVERLAP
+  local edge = string.rep("b", step + inspectors.BODY_OVERLAP - 2) .. "$(id)"
+  t.eq(#core.inspect({ uri = "/", body = edge }, rs), 1, "needle across the first window boundary")
+  t.eq(#core.inspect({ uri = "/", body = pad }, rs), 0)
+end
+function T.body_windows_cover_and_are_bounded(t)
+  local inspectors = require "waf.inspectors"
+  t.eq(#inspectors.body_windows("short"), 1)
+  t.eq(#inspectors.body_windows(string.rep("x", inspectors.BODY_WINDOW)), 1)
+  local s = string.rep("x", 65536)
+  local w = inspectors.body_windows(s)
+  local step = inspectors.BODY_WINDOW - inspectors.BODY_OVERLAP
+  t.ok(#w <= inspectors.MAX_BODY_WINDOWS)
+  t.eq((#w - 1) * step + #w[#w], #s, "the windows reach the last byte of a 64 KB body")
+  for i = 1, #w do t.ok(#w[i] <= inspectors.BODY_WINDOW) end
+  t.eq(#inspectors.body_windows(string.rep("x", 10 * 1024 * 1024)), inspectors.MAX_BODY_WINDOWS, "capped")
+end
+function T.memo_does_not_leak_between_targets_or_rules(t)
+  -- Two rules, same value, different chains: each must see its own transform result.
+  local rs = assert(core.load({ schema = 1, version = "m", thresholds = { challenge = 10, block = 20 }, rules = {
+    { id = "WAF-0007", version = 1, stage = "experimental", category = "sqli", description = "decoded only rule",
+      targets = { "args" }, transforms = { "urldecode_multi" }, operator = "contains", value = "UNION", score = 1 },
+    { id = "WAF-0008", version = 1, stage = "experimental", category = "sqli", description = "lowercased rule",
+      targets = { "args" }, transforms = { "urldecode_multi", "lowercase" }, operator = "contains", value = "UNION", score = 1 },
+    { id = "WAF-0009", version = 1, stage = "experimental", category = "sqli", description = "raw value rule xx",
+      targets = { "args" }, transforms = { "lowercase" }, operator = "contains", value = "%55nion", score = 1 } } }))
+  local m = core.inspect({ uri = "/", args = { q = "%55NION" } }, rs)
+  t.eq(#m, 2); t.eq(m[1].id, "WAF-0007"); t.eq(m[2].id, "WAF-0009")
+end
 return T

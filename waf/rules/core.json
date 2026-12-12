@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2026.12.12-7",
+  "version": "2026.12.12-8",
   "thresholds": {
     "challenge": 10,
     "block": 20
@@ -1150,13 +1150,14 @@
     },
     {
       "id": "WAF-1306",
-      "version": 1,
+      "version": 2,
       "stage": "validated",
       "reviewed_by": "owner/2026.12.12",
       "category": "rce",
-      "description": "Shell command chaining with && and || operators, and OOB confirmation via nslookup/dig — derived from payloads.site/command-injection patterns",
+      "description": "Shell command chaining with && and || operators, and OOB confirmation via nslookup/dig — targets args AND raw uri to catch unencoded && that splits URL params",
       "targets": [
-        "args"
+        "args",
+        "uri"
       ],
       "transforms": [
         "urldecode_multi",
@@ -1191,7 +1192,11 @@
         "; dig ",
         "| dig ",
         "&& dig ",
-        "|| dig "
+        "|| dig ",
+        "|cat ",
+        "| cat ",
+        "|uname",
+        "| uname"
       ],
       "score": 20,
       "tags": [
@@ -1294,7 +1299,7 @@
     },
     {
       "id": "WAF-1308",
-      "version": 1,
+      "version": 2,
       "stage": "validated",
       "reviewed_by": "owner/2026.12.12",
       "category": "rce",
@@ -1338,7 +1343,13 @@
         ";system(",
         ";exec(",
         "|system(",
-        ";passthru("
+        ";passthru(",
+        ";cat ",
+        "$(id",
+        "$(whoami",
+        "$(cat ",
+        "$(/usr/bin/",
+        "$(/bin/"
       ],
       "score": 20,
       "tags": [

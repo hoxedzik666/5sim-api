@@ -63,7 +63,9 @@ Schema 2 adds (all keep the rules below: identifiers and fixed vocabularies only
 
 Header values, cookies, Authorization, query strings, request or response bodies, matched values or
 payload excerpts, tokens, session strings, argument or header names. `aie waf events` flags events
-with a `?` in `path`, unknown fields, or schema 2 values outside the vocabularies above.
+with a `?` in `path`, unknown fields, or schema 2 values outside the vocabularies above. Delivery Hub
+one-time-link paths are redacted after checking the raw path and up to three percent-decoded readings,
+so encoded route names or separators that Werkzeug resolves to `/d/<token>` cannot expose the token.
 
 ## Compatibility
 
