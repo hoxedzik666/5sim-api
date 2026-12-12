@@ -73,7 +73,10 @@ class Config:
     TRUSTED_PROXIES = _int("TRUSTED_PROXIES", 0)
 
     WTF_CSRF_TIME_LIMIT = None
-    WTF_CSRF_SSL_STRICT = True
+    # Default True (production). Can be disabled by env only for local HTTP testing behind a proxy
+    # that reports https (e.g. the v2test browse on http://shop.localhost:8088), where the browser's
+    # Referer is http:// and would never match the https host the app sees.
+    WTF_CSRF_SSL_STRICT = _bool("WTF_CSRF_SSL_STRICT", True)
 
     LOGIN_MAX_ATTEMPTS = 5  # per account
     LOGIN_IP_MAX_ATTEMPTS = _int("LOGIN_IP_MAX_ATTEMPTS", 30)  # per client IP (shared behind NAT/proxy)

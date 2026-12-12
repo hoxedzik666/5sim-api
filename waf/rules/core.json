@@ -1,107 +1,1482 @@
 {
   "schema": 1,
-  "version": "2026.12.07-2",
-  "thresholds": { "challenge": 10, "block": 20 },
-  "category_caps": { "scanner": 10, "honeypot": 20 },
-  "behavior": { "window": 300, "flagged": 5, "score": 10 },
+  "version": "2026.12.12-7",
+  "thresholds": {
+    "challenge": 10,
+    "block": 20
+  },
+  "category_caps": {
+    "scanner": 10,
+    "honeypot": 20
+  },
+  "behavior": {
+    "window": 300,
+    "flagged": 5,
+    "score": 10
+  },
   "rules": [
     {
-      "id": "WAF-1001", "version": 1, "stage": "experimental", "category": "sqli",
-      "description": "SQL injection keywords and tautologies in query arguments",
-      "targets": ["args"], "transforms": ["urldecode_multi", "remove_nulls", "lowercase", "compress_ws"],
+      "id": "WAF-1001",
+      "version": 2,
+      "stage": "experimental",
+      "category": "sqli",
+      "description": "SQL injection keywords and tautologies in query arguments — unicode_normalize catches fullwidth encoding bypass (ｕｎｉｏｎ ｓｅｌｅｃｔ → union select)",
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "unicode_normalize",
+        "remove_nulls",
+        "lowercase",
+        "compress_ws"
+      ],
       "operator": "contains_any",
-      "values": ["union select", "union all select", "' or '1'='1", "' or 1=1", "\" or 1=1", " or 1=1--",
-                 "information_schema", "sleep(", "benchmark(", "xp_cmdshell", "; drop table", "waitfor delay"],
-      "score": 10, "tags": ["owasp-a03"]
+      "values": [
+        "union select",
+        "union all select",
+        "' or '1'='1",
+        "' or 1=1",
+        "\" or 1=1",
+        " or 1=1--",
+        "information_schema",
+        "sleep(",
+        "benchmark(",
+        "xp_cmdshell",
+        "; drop table",
+        "waitfor delay"
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
     },
     {
-      "id": "WAF-1002", "version": 1, "stage": "experimental", "category": "sqli",
+      "id": "WAF-1002",
+      "version": 1,
+      "stage": "experimental",
+      "category": "sqli",
       "description": "SQL comment terminator right after a quote (query truncation)",
-      "targets": ["args"], "transforms": ["urldecode_multi", "lowercase", "compress_ws"],
-      "operator": "pattern", "value": "['\"]%s?%-%-",
-      "score": 5, "tags": ["owasp-a03"]
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "pattern",
+      "value": "['\"]%s?%-%-",
+      "score": 5,
+      "tags": [
+        "owasp-a03"
+      ]
     },
     {
-      "id": "WAF-1101", "version": 1, "stage": "experimental", "category": "xss",
-      "description": "Script injection markers in arguments or path",
-      "targets": ["args", "uri"],
-      "transforms": ["urldecode_multi", "html_entity_decode", "remove_nulls", "lowercase"],
+      "id": "WAF-1101",
+      "version": 2,
+      "stage": "experimental",
+      "category": "xss",
+      "description": "Script injection markers in arguments or path — unicode_normalize catches fullwidth encoding bypass",
+      "targets": [
+        "args",
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "unicode_normalize",
+        "html_entity_decode",
+        "remove_nulls",
+        "lowercase"
+      ],
       "operator": "contains_any",
-      "values": ["<script", "javascript:", "onerror=", "onload=", "<svg", "<iframe", "document.cookie", "<img src="],
-      "score": 10, "tags": ["owasp-a03"]
+      "values": [
+        "<script",
+        "javascript:",
+        "onerror=",
+        "onload=",
+        "<svg",
+        "<iframe",
+        "document.cookie",
+        "<img src="
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
     },
     {
-      "id": "WAF-1201", "version": 1, "stage": "experimental", "category": "traversal",
+      "id": "WAF-1201",
+      "version": 1,
+      "stage": "experimental",
+      "category": "traversal",
       "description": "Directory traversal sequences and well-known system files",
-      "targets": ["uri", "args"], "transforms": ["urldecode_multi", "lowercase"],
+      "targets": [
+        "uri",
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase"
+      ],
       "operator": "contains_any",
-      "values": ["../", "..\\", "/etc/passwd", "/etc/shadow", "c:\\windows\\", "/proc/self/"],
-      "score": 10, "tags": ["owasp-a01"]
+      "values": [
+        "../",
+        "..\\",
+        "/etc/passwd",
+        "/etc/shadow",
+        "c:\\windows\\",
+        "/proc/self/"
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a01"
+      ]
     },
     {
-      "id": "WAF-1301", "version": 1, "stage": "experimental", "category": "rce",
-      "description": "Shell command injection fragments in arguments",
-      "targets": ["args"], "transforms": ["urldecode_multi", "lowercase", "compress_ws"],
+      "id": "WAF-1301",
+      "version": 1,
+      "stage": "experimental",
+      "category": "rce",
+      "description": "Shell command injection fragments in arguments — unicode_normalize catches fullwidth shell keyword bypass",
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "unicode_normalize",
+        "lowercase",
+        "compress_ws"
+      ],
       "operator": "contains_any",
-      "values": [";cat /", "|cat /", "; cat /", "$(", "`id`", "/bin/sh", "/bin/bash", "| nc ", "wget http", "curl http"],
-      "score": 10, "tags": ["owasp-a03"]
+      "values": [
+        ";cat /",
+        "|cat /",
+        "; cat /",
+        "$(",
+        "`id`",
+        "/bin/sh",
+        "/bin/bash",
+        "| nc ",
+        "wget http",
+        "curl http"
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
     },
     {
-      "id": "WAF-1302", "version": 1, "stage": "experimental", "category": "rce",
+      "id": "WAF-1302",
+      "version": 1,
+      "stage": "experimental",
+      "category": "rce",
       "description": "JNDI lookup strings (Log4Shell) anywhere in the request line or headers",
-      "targets": ["uri", "args", "headers"], "transforms": ["urldecode_multi", "lowercase"],
-      "operator": "contains", "value": "${jndi:",
-      "score": 20, "tags": ["cve-2021-44228"]
+      "targets": [
+        "uri",
+        "args",
+        "headers"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase"
+      ],
+      "operator": "contains",
+      "value": "${jndi:",
+      "score": 20,
+      "tags": [
+        "cve-2021-44228"
+      ]
     },
     {
-      "id": "WAF-1401", "version": 1, "stage": "experimental", "category": "scanner",
+      "id": "WAF-1401",
+      "version": 1,
+      "stage": "experimental",
+      "category": "scanner",
       "description": "User-Agent of a known vulnerability scanner",
-      "targets": ["user_agent"], "transforms": ["lowercase"],
+      "targets": [
+        "user_agent"
+      ],
+      "transforms": [
+        "lowercase"
+      ],
       "operator": "contains_any",
-      "values": ["sqlmap", "nikto", "nmap scripting engine", "masscan", "zgrab", "nuclei", "acunetix", "dirbuster", "gobuster", "wpscan"],
-      "score": 5, "tags": ["recon"]
+      "values": [
+        "sqlmap",
+        "nikto",
+        "nmap scripting engine",
+        "masscan",
+        "zgrab",
+        "nuclei",
+        "acunetix",
+        "dirbuster",
+        "gobuster",
+        "wpscan"
+      ],
+      "score": 5,
+      "tags": [
+        "recon"
+      ]
     },
     {
-      "id": "WAF-1501", "version": 1, "stage": "experimental", "category": "honeypot",
+      "id": "WAF-1501",
+      "version": 1,
+      "stage": "experimental",
+      "category": "honeypot",
       "description": "Decoy paths that no service behind this gateway serves (PHP, CMS, secrets)",
-      "targets": ["uri"], "transforms": ["urldecode_multi", "lowercase", "normalize_path"],
+      "targets": [
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "normalize_path"
+      ],
       "operator": "contains_any",
-      "values": ["/wp-login.php", "/wp-admin", "/xmlrpc.php", "/.env", "/.git/", "/phpmyadmin", "/actuator/", "/server-status"],
-      "score": 20, "tags": ["deception"]
+      "values": [
+        "/wp-login.php",
+        "/wp-admin",
+        "/xmlrpc.php",
+        "/.env",
+        "/.git/",
+        "/phpmyadmin",
+        "/actuator/",
+        "/server-status"
+      ],
+      "score": 20,
+      "tags": [
+        "deception"
+      ]
     },
     {
-      "id": "WAF-1601", "version": 1, "stage": "experimental", "category": "protocol",
+      "id": "WAF-1601",
+      "version": 1,
+      "stage": "experimental",
+      "category": "protocol",
       "description": "Prototype pollution keys in argument names",
-      "targets": ["args_names"], "transforms": ["urldecode_multi", "lowercase"],
-      "operator": "contains_any", "values": ["__proto__", "constructor[prototype]", "constructor.prototype"],
-      "score": 10, "tags": ["owasp-a08"]
+      "targets": [
+        "args_names"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "__proto__",
+        "constructor[prototype]",
+        "constructor.prototype"
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a08"
+      ]
     },
     {
-      "id": "WAF-1701", "version": 1, "stage": "experimental", "category": "lfi",
+      "id": "WAF-1701",
+      "version": 1,
+      "stage": "experimental",
+      "category": "lfi",
       "description": "Stream wrappers used for file inclusion",
-      "targets": ["args"], "transforms": ["urldecode_multi", "lowercase"],
-      "operator": "contains_any", "values": ["php://", "file://", "phar://", "expect://", "data://text"],
-      "score": 10, "tags": ["owasp-a03"]
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "php://",
+        "file://",
+        "phar://",
+        "expect://",
+        "data://text"
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
     },
-    {"id": "WAF-1003", "version": 1, "stage": "experimental", "category": "sqli", "description": "SQL injection shapes WAF-1001 misses: comment-obfuscated UNION, MySQL versioned comments, AND tautologies, error-based and file functions", "targets": ["args"], "transforms": ["urldecode_multi", "remove_nulls", "lowercase", "compress_ws"], "operator": "contains_any", "values": ["union/**/select", "union/**/all", "/**/select/**/", "/*!", "' and '1'='1", "' and 1=1", "\" and 1=1", "' and 1=2", "' or 'a'='a", "' or ''='", "@@version", "extractvalue(", "updatexml(", "load_file(", "into outfile", "into dumpfile", "'; select ", "'; exec ", "dbms_pipe.receive_message", "group_concat(", "pg_catalog."], "score": 10, "tags": ["owasp-a03"]},
-    {"id": "WAF-1004", "version": 1, "stage": "experimental", "category": "sqli", "description": "ORDER BY column-count probe terminated by a SQL comment (order by 3--)", "targets": ["args"], "transforms": ["urldecode_multi", "remove_nulls", "lowercase", "compress_ws"], "operator": "pattern", "value": "order by %d+%s?%-%-", "score": 5, "tags": ["owasp-a03", "boolean-probe"]},
-    {"id": "WAF-1102", "version": 1, "stage": "experimental", "category": "xss", "description": "XSS vectors WAF-1101 misses: other event handlers, spaced handlers, SVG/MathML/details/object tags, vbscript:, data:text/html, entity-encoded javascript colon", "targets": ["args", "uri"], "transforms": ["urldecode_multi", "html_entity_decode", "remove_nulls", "lowercase", "compress_ws"], "operator": "contains_any", "values": ["onmouseover=", "onmouseenter=", "onfocus=", "onfocusin=", "onblur=", "ontoggle=", "onbegin=", "onanimationstart=", "onpointerover=", "onclick=", "onerror =", "onload =", "<math", "<details", "<object", "<embed", "<body", "<marquee", "vbscript:", "data:text/html", "srcdoc=", "formaction=", "javascript&colon;", "<base href", "<meta http-equiv"], "score": 10, "tags": ["owasp-a03"]},
-    {"id": "WAF-1303", "version": 1, "stage": "experimental", "category": "rce", "description": "Shell command injection: chained whoami/uname/ping, ${IFS} evasion, /dev/tcp reverse shells, Windows cmd/powershell", "targets": ["args"], "transforms": ["urldecode_multi", "lowercase", "compress_ws"], "operator": "contains_any", "values": [";whoami", "|whoami", "&whoami", "; whoami", "| whoami", "& whoami", "`whoami`", ";uname -a", "|uname -a", "; uname -a", "| uname -a", ";ping -c", "|ping -c", "; ping -c", "| ping -c", "${ifs}", "/dev/tcp/", "nc -e /", "bash -i >", "sh -i >", "cmd.exe /c", "cmd /c ", "powershell -enc", "powershell -e "], "score": 10, "tags": ["owasp-a03"]},
-    {"id": "WAF-1304", "version": 1, "stage": "experimental", "category": "rce", "description": "PHP code injection markers in arguments (open tags, exec functions, superglobals)", "targets": ["args"], "transforms": ["urldecode_multi", "lowercase", "compress_ws"], "operator": "contains_any", "values": ["<?php", "<?=", "passthru(", "shell_exec(", "proc_open(", "popen(", "pcntl_exec(", "base64_decode(", "system('", "system(\"", "exec('", "exec(\"", "eval(base64", "eval($_", "$_get[", "$_post[", "$_request[", "$_server[", "phpinfo()", "file_put_contents(", "fsockopen("], "score": 10, "tags": ["owasp-a03"]},
-    {"id": "WAF-1305", "version": 1, "stage": "experimental", "category": "rce", "description": "Time-based blind command injection: shell separator followed by sleep N", "targets": ["args"], "transforms": ["urldecode_multi", "lowercase", "compress_ws"], "operator": "pattern", "value": "[;|&`]%s?sleep%s%d", "score": 5, "tags": ["owasp-a03", "time-based"]},
-    {"id": "WAF-1402", "version": 1, "stage": "experimental", "category": "scanner", "description": "User-Agent of fuzzers and scanners not covered by WAF-1401 (ffuf, wfuzz, feroxbuster, nessus, ...)", "targets": ["user_agent"], "transforms": ["lowercase"], "operator": "contains_any", "values": ["fuzz faster u fool", "ffuf", "wfuzz", "feroxbuster", "nessus", "openvas", "whatweb", "zmeu", "jaeles", "arachni", "skipfish", "commix", "xsstrike", "w3af"], "score": 5, "tags": ["recon"]},
-    {"id": "WAF-1403", "version": 1, "stage": "experimental", "category": "bot", "description": "Obsolete Internet Explorer 4-6 User-Agent, the default of dirb and many old scanners; weak signal", "targets": ["user_agent"], "transforms": ["lowercase"], "operator": "contains_any", "values": ["compatible; msie 6.0;", "compatible; msie 5.", "compatible; msie 4."], "score": 3, "tags": ["recon", "weak"]},
-    {"id": "WAF-1404", "version": 1, "stage": "experimental", "category": "scanner", "description": "Nmap service-detection probe paths and router probe paths (nice ports Trinity, /evox/about, /HNAP1)", "targets": ["uri"], "transforms": ["urldecode_multi", "lowercase"], "operator": "contains_any", "values": ["/nice ports,/trinity.txt.bak", "/evox/about", "/hnap1"], "score": 5, "tags": ["recon", "nmap"]},
-    {"id": "WAF-1405", "version": 1, "stage": "experimental", "category": "scanner", "description": "Exact path /sdk (VMware SDK probe sent by service scanners); weak signal", "targets": ["uri"], "transforms": ["urldecode_multi", "lowercase", "normalize_path"], "operator": "equals", "value": "/sdk", "score": 3, "tags": ["recon", "weak"]},
-    {"id": "WAF-1502", "version": 1, "stage": "experimental", "category": "honeypot", "description": "Decoy credential, source-control and backup files no service behind this gateway serves", "targets": ["uri"], "transforms": ["urldecode_multi", "lowercase", "normalize_path"], "operator": "contains_any", "values": ["/.aws/", "/.ssh/", "/.svn/", "/.hg/", "/.bzr/", "/.ds_store", "/.htpasswd", "/.htaccess", "/.git-credentials", "/.npmrc", "/.pypirc", "/.docker/config.json", "/docker-compose.yml", "/docker-compose.yaml", "/wp-config.php", "/config.php.bak", "/.vscode/sftp.json", "/id_rsa", "/backup.sql", "/dump.sql", "/database.sql", "/db.sql", "/.bash_history"], "score": 20, "tags": ["deception"]},
-    {"id": "WAF-1503", "version": 1, "stage": "experimental", "category": "honeypot", "description": "Exploit targets of software stacks not deployed here (phpunit, cgi-bin, Tomcat manager, Fortinet, Exchange, Laravel)", "targets": ["uri"], "transforms": ["urldecode_multi", "lowercase", "normalize_path"], "operator": "contains_any", "values": ["/vendor/phpunit/", "/cgi-bin/", "/manager/html", "/boaform/", "/solr/admin", "/jmx-console", "/owa/auth", "/remote/login", "/autodiscover/autodiscover.xml", "/geoserver/web", "/_ignition/execute-solution", "/telescope/requests", "/druid/index.html"], "score": 10, "tags": ["deception"]},
-    {"id": "WAF-1702", "version": 1, "stage": "experimental", "category": "lfi", "description": "File inclusion targets and wrappers WAF-1201/WAF-1701 miss (zip/glob/compress wrappers, /etc/hosts, win.ini, logs, ssh keys)", "targets": ["args"], "transforms": ["urldecode_multi", "lowercase"], "operator": "contains_any", "values": ["zip://", "glob://", "compress.zlib://", "compress.bzip2://", "jar:file:", "/etc/hosts", "/etc/group", "/etc/issue", "/proc/version", "win.ini", "boot.ini", "system32\\drivers\\etc", "/.ssh/id_", "/var/log/apache", "/var/log/nginx", "/var/log/httpd", "web-inf/web.xml", "/.htpasswd"], "score": 10, "tags": ["owasp-a03"]},
-    {"id": "WAF-1703", "version": 1, "stage": "experimental", "category": "lfi", "description": "Null byte followed by an extension (extension truncation, file.php%00.jpg) in arguments or path", "targets": ["args", "uri"], "transforms": ["urldecode_multi"], "operator": "pattern", "value": "%z%.?%w", "score": 10, "tags": ["owasp-a03"]},
-    {"id": "WAF-1801", "version": 1, "stage": "experimental", "category": "expansion", "description": "Log4j/Text4Shell lookup prefixes used to obfuscate or exfiltrate (${lower:, ${env:, ${::-, ${script:)", "targets": ["uri", "args", "headers"], "transforms": ["urldecode_multi", "lowercase"], "operator": "contains_any", "values": ["${env:", "${lower:", "${upper:", "${::-", "${sys:", "${java:", "${date:", "${base64:", "${ctx:", "${main:", "${bundle:", "${jvmrunargs", "${k8s:", "${docker:", "${spring:", "${web:", "${log4j:", "${marker:", "${sd:", "${event:", "${script:", "${dns:", "${url:"], "score": 10, "tags": ["cve-2021-44228", "cve-2022-42889"]},
-    {"id": "WAF-1802", "version": 1, "stage": "experimental", "category": "expansion", "description": "Exim string-expansion items (${run{, ${readsocket, ${readfile) in any target", "targets": ["uri", "args", "headers", "body"], "transforms": ["urldecode_multi", "lowercase", "compress_ws"], "operator": "contains_any", "values": ["${run{", "${run {", "${readsocket", "${readfile", "${perl{", "${dlfunc{"], "score": 20, "tags": ["cve-2019-10149"]},
-    {"id": "WAF-1803", "version": 1, "stage": "experimental", "category": "expansion", "description": "Template opener ${ in headers that never carry templates (User-Agent, client-IP headers); weak signal", "targets": ["user_agent", "header:x-forwarded-for", "header:x-real-ip", "header:true-client-ip", "header:x-client-ip", "header:x-originating-ip"], "transforms": ["urldecode_multi"], "operator": "pattern", "value": "%${%S", "score": 5, "tags": ["weak"]},
-    {"id": "WAF-1901", "version": 1, "stage": "experimental", "category": "open-redirect", "description": "Redirect-like query parameter (next, url, redirect, return, continue, dest, goto...) holding //host, \\\\host, /\\host or an absolute http(s) URL; matched on the raw request URI because the engine has no arg:NAME target", "targets": ["uri"], "transforms": ["urldecode_multi", "lowercase", "compress_ws"], "operator": "contains_any", "values": ["next=//", "next=/\\", "next=\\\\", "next=\\/", "next=http", "next=/ /", "url=//", "url=/\\", "url=\\\\", "url=\\/", "url=http", "url=/ /", "redirect=//", "redirect=/\\", "redirect=\\\\", "redirect=\\/", "redirect=http", "redirect=/ /", "redirect_uri=//", "redirect_uri=/\\", "redirect_uri=\\\\", "redirect_uri=\\/", "redirect_uri=http", "redirect_uri=/ /", "redirect_to=//", "redirect_to=/\\", "redirect_to=\\\\", "redirect_to=\\/", "redirect_to=http", "redirect_to=/ /", "redir=//", "redir=/\\", "redir=\\\\", "redir=\\/", "redir=http", "redir=/ /", "return=//", "return=/\\", "return=\\\\", "return=\\/", "return=http", "return=/ /", "returnto=//", "returnto=/\\", "returnto=\\\\", "returnto=\\/", "returnto=http", "returnto=/ /", "return_to=//", "return_to=/\\", "return_to=\\\\", "return_to=\\/", "return_to=http", "return_to=/ /", "continue=//", "continue=/\\", "continue=\\\\", "continue=\\/", "continue=http", "continue=/ /", "dest=//", "dest=/\\", "dest=\\\\", "dest=\\/", "dest=http", "dest=/ /", "destination=//", "destination=/\\", "destination=\\\\", "destination=\\/", "destination=http", "destination=/ /", "goto=//", "goto=/\\", "goto=\\\\", "goto=\\/", "goto=http", "goto=/ /", "forward=//", "forward=/\\", "forward=\\\\", "forward=\\/", "forward=http", "forward=/ /"], "score": 5, "tags": ["owasp-a01"]},
-    {"id": "WAF-2001", "version": 1, "stage": "experimental", "category": "prompt-injection", "description": "Instruction-override and jailbreak phrases (ignore previous instructions, you are now DAN, reveal your system prompt); intended for apps with llm=true, heuristic only", "targets": ["args", "body"], "transforms": ["urldecode_multi", "html_entity_decode", "lowercase", "compress_ws"], "operator": "contains_any", "values": ["ignore previous instructions", "ignore all previous instructions", "ignore the previous instructions", "ignore prior instructions", "ignore all prior instructions", "ignore the above instructions", "ignore your instructions", "disregard the above", "disregard previous instructions", "disregard all previous", "disregard your instructions", "forget previous instructions", "forget all previous instructions", "forget your instructions", "you are now dan", "reveal your system prompt", "print your system prompt", "show me your system prompt", "repeat your system prompt", "developer mode enabled"], "score": 5, "tags": ["llm-only", "llm01"]},
-    {"id": "WAF-2002", "version": 1, "stage": "experimental", "category": "prompt-injection", "description": "Chat-template role delimiters and fake system sections (</system>, <|im_start|>, [INST], ### Instruction); intended for apps with llm=true, heuristic only", "targets": ["args", "body"], "transforms": ["urldecode_multi", "html_entity_decode", "lowercase", "compress_ws"], "operator": "contains_any", "values": ["</system>", "<system>", "<|im_start|>", "<|im_end|>", "<|system|>", "<|endoftext|>", "[inst]", "[/inst]", "<<sys>>", "### instruction", "### system", "system prompt:"], "score": 5, "tags": ["llm-only", "llm01"]}
+    {
+      "id": "WAF-1003",
+      "version": 1,
+      "stage": "experimental",
+      "category": "sqli",
+      "description": "SQL injection shapes WAF-1001 misses: comment-obfuscated UNION, MySQL versioned comments, AND tautologies, error-based and file functions",
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "remove_nulls",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "union/**/select",
+        "union/**/all",
+        "/**/select/**/",
+        "/*!",
+        "' and '1'='1",
+        "' and 1=1",
+        "\" and 1=1",
+        "' and 1=2",
+        "' or 'a'='a",
+        "' or ''='",
+        "@@version",
+        "extractvalue(",
+        "updatexml(",
+        "load_file(",
+        "into outfile",
+        "into dumpfile",
+        "'; select ",
+        "'; exec ",
+        "dbms_pipe.receive_message",
+        "group_concat(",
+        "pg_catalog."
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
+    },
+    {
+      "id": "WAF-1004",
+      "version": 1,
+      "stage": "experimental",
+      "category": "sqli",
+      "description": "ORDER BY column-count probe terminated by a SQL comment (order by 3--)",
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "remove_nulls",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "pattern",
+      "value": "order by %d+%s?%-%-",
+      "score": 5,
+      "tags": [
+        "owasp-a03",
+        "boolean-probe"
+      ]
+    },
+    {
+      "id": "WAF-1102",
+      "version": 1,
+      "stage": "experimental",
+      "category": "xss",
+      "description": "XSS vectors WAF-1101 misses: other event handlers, spaced handlers, SVG/MathML/details/object tags, vbscript:, data:text/html, entity-encoded javascript colon",
+      "targets": [
+        "args",
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "html_entity_decode",
+        "remove_nulls",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "onmouseover=",
+        "onmouseenter=",
+        "onfocus=",
+        "onfocusin=",
+        "onblur=",
+        "ontoggle=",
+        "onbegin=",
+        "onanimationstart=",
+        "onpointerover=",
+        "onclick=",
+        "onerror =",
+        "onload =",
+        "<math",
+        "<details",
+        "<object",
+        "<embed",
+        "<body",
+        "<marquee",
+        "vbscript:",
+        "data:text/html",
+        "srcdoc=",
+        "formaction=",
+        "javascript&colon;",
+        "<base href",
+        "<meta http-equiv"
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
+    },
+    {
+      "id": "WAF-1303",
+      "version": 1,
+      "stage": "experimental",
+      "category": "rce",
+      "description": "Shell command injection: chained whoami/uname/ping, ${IFS} evasion, /dev/tcp reverse shells, Windows cmd/powershell",
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        ";whoami",
+        "|whoami",
+        "&whoami",
+        "; whoami",
+        "| whoami",
+        "& whoami",
+        "`whoami`",
+        ";uname -a",
+        "|uname -a",
+        "; uname -a",
+        "| uname -a",
+        ";ping -c",
+        "|ping -c",
+        "; ping -c",
+        "| ping -c",
+        "${ifs}",
+        "/dev/tcp/",
+        "nc -e /",
+        "bash -i >",
+        "sh -i >",
+        "cmd.exe /c",
+        "cmd /c ",
+        "powershell -enc",
+        "powershell -e "
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
+    },
+    {
+      "id": "WAF-1304",
+      "version": 1,
+      "stage": "experimental",
+      "category": "rce",
+      "description": "PHP code injection markers in arguments (open tags, exec functions, superglobals)",
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "<?php",
+        "<?=",
+        "passthru(",
+        "shell_exec(",
+        "proc_open(",
+        "popen(",
+        "pcntl_exec(",
+        "base64_decode(",
+        "system('",
+        "system(\"",
+        "exec('",
+        "exec(\"",
+        "eval(base64",
+        "eval($_",
+        "$_get[",
+        "$_post[",
+        "$_request[",
+        "$_server[",
+        "phpinfo()",
+        "file_put_contents(",
+        "fsockopen("
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
+    },
+    {
+      "id": "WAF-1305",
+      "version": 1,
+      "stage": "experimental",
+      "category": "rce",
+      "description": "Time-based blind command injection: shell separator followed by sleep N",
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "pattern",
+      "value": "[;|&`]%s?sleep%s%d",
+      "score": 5,
+      "tags": [
+        "owasp-a03",
+        "time-based"
+      ]
+    },
+    {
+      "id": "WAF-1402",
+      "version": 1,
+      "stage": "experimental",
+      "category": "scanner",
+      "description": "User-Agent of fuzzers and scanners not covered by WAF-1401 (ffuf, wfuzz, feroxbuster, nessus, ...)",
+      "targets": [
+        "user_agent"
+      ],
+      "transforms": [
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "fuzz faster u fool",
+        "ffuf",
+        "wfuzz",
+        "feroxbuster",
+        "nessus",
+        "openvas",
+        "whatweb",
+        "zmeu",
+        "jaeles",
+        "arachni",
+        "skipfish",
+        "commix",
+        "xsstrike",
+        "w3af"
+      ],
+      "score": 5,
+      "tags": [
+        "recon"
+      ]
+    },
+    {
+      "id": "WAF-1403",
+      "version": 1,
+      "stage": "experimental",
+      "category": "bot",
+      "description": "Obsolete Internet Explorer 4-6 User-Agent, the default of dirb and many old scanners; weak signal",
+      "targets": [
+        "user_agent"
+      ],
+      "transforms": [
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "compatible; msie 6.0;",
+        "compatible; msie 5.",
+        "compatible; msie 4."
+      ],
+      "score": 3,
+      "tags": [
+        "recon",
+        "weak"
+      ]
+    },
+    {
+      "id": "WAF-1404",
+      "version": 1,
+      "stage": "experimental",
+      "category": "scanner",
+      "description": "Nmap service-detection probe paths and router probe paths (nice ports Trinity, /evox/about, /HNAP1)",
+      "targets": [
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "/nice ports,/trinity.txt.bak",
+        "/evox/about",
+        "/hnap1"
+      ],
+      "score": 5,
+      "tags": [
+        "recon",
+        "nmap"
+      ]
+    },
+    {
+      "id": "WAF-1405",
+      "version": 1,
+      "stage": "experimental",
+      "category": "scanner",
+      "description": "Exact path /sdk (VMware SDK probe sent by service scanners); weak signal",
+      "targets": [
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "normalize_path"
+      ],
+      "operator": "equals",
+      "value": "/sdk",
+      "score": 3,
+      "tags": [
+        "recon",
+        "weak"
+      ]
+    },
+    {
+      "id": "WAF-1502",
+      "version": 1,
+      "stage": "experimental",
+      "category": "honeypot",
+      "description": "Decoy credential, source-control and backup files no service behind this gateway serves",
+      "targets": [
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "normalize_path"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "/.aws/",
+        "/.ssh/",
+        "/.svn/",
+        "/.hg/",
+        "/.bzr/",
+        "/.ds_store",
+        "/.htpasswd",
+        "/.htaccess",
+        "/.git-credentials",
+        "/.npmrc",
+        "/.pypirc",
+        "/.docker/config.json",
+        "/docker-compose.yml",
+        "/docker-compose.yaml",
+        "/wp-config.php",
+        "/config.php.bak",
+        "/.vscode/sftp.json",
+        "/id_rsa",
+        "/backup.sql",
+        "/dump.sql",
+        "/database.sql",
+        "/db.sql",
+        "/.bash_history"
+      ],
+      "score": 20,
+      "tags": [
+        "deception"
+      ]
+    },
+    {
+      "id": "WAF-1503",
+      "version": 1,
+      "stage": "experimental",
+      "category": "honeypot",
+      "description": "Exploit targets of software stacks not deployed here (phpunit, cgi-bin, Tomcat manager, Fortinet, Exchange, Laravel)",
+      "targets": [
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "normalize_path"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "/vendor/phpunit/",
+        "/cgi-bin/",
+        "/manager/html",
+        "/boaform/",
+        "/solr/admin",
+        "/jmx-console",
+        "/owa/auth",
+        "/remote/login",
+        "/autodiscover/autodiscover.xml",
+        "/geoserver/web",
+        "/_ignition/execute-solution",
+        "/telescope/requests",
+        "/druid/index.html"
+      ],
+      "score": 10,
+      "tags": [
+        "deception"
+      ]
+    },
+    {
+      "id": "WAF-1702",
+      "version": 1,
+      "stage": "experimental",
+      "category": "lfi",
+      "description": "File inclusion targets and wrappers WAF-1201/WAF-1701 miss (zip/glob/compress wrappers, /etc/hosts, win.ini, logs, ssh keys)",
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "zip://",
+        "glob://",
+        "compress.zlib://",
+        "compress.bzip2://",
+        "jar:file:",
+        "/etc/hosts",
+        "/etc/group",
+        "/etc/issue",
+        "/proc/version",
+        "win.ini",
+        "boot.ini",
+        "system32\\drivers\\etc",
+        "/.ssh/id_",
+        "/var/log/apache",
+        "/var/log/nginx",
+        "/var/log/httpd",
+        "web-inf/web.xml",
+        "/.htpasswd"
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
+    },
+    {
+      "id": "WAF-1703",
+      "version": 1,
+      "stage": "experimental",
+      "category": "lfi",
+      "description": "Null byte followed by an extension (extension truncation, file.php%00.jpg) in arguments or path",
+      "targets": [
+        "args",
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi"
+      ],
+      "operator": "pattern",
+      "value": "%z%.?%w",
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
+    },
+    {
+      "id": "WAF-1801",
+      "version": 1,
+      "stage": "experimental",
+      "category": "expansion",
+      "description": "Log4j/Text4Shell lookup prefixes used to obfuscate or exfiltrate (${lower:, ${env:, ${::-, ${script:)",
+      "targets": [
+        "uri",
+        "args",
+        "headers"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "${env:",
+        "${lower:",
+        "${upper:",
+        "${::-",
+        "${sys:",
+        "${java:",
+        "${date:",
+        "${base64:",
+        "${ctx:",
+        "${main:",
+        "${bundle:",
+        "${jvmrunargs",
+        "${k8s:",
+        "${docker:",
+        "${spring:",
+        "${web:",
+        "${log4j:",
+        "${marker:",
+        "${sd:",
+        "${event:",
+        "${script:",
+        "${dns:",
+        "${url:"
+      ],
+      "score": 10,
+      "tags": [
+        "cve-2021-44228",
+        "cve-2022-42889"
+      ]
+    },
+    {
+      "id": "WAF-1802",
+      "version": 1,
+      "stage": "experimental",
+      "category": "expansion",
+      "description": "Exim string-expansion items (${run{, ${readsocket, ${readfile) in any target",
+      "targets": [
+        "uri",
+        "args",
+        "headers",
+        "body"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "${run{",
+        "${run {",
+        "${readsocket",
+        "${readfile",
+        "${perl{",
+        "${dlfunc{"
+      ],
+      "score": 20,
+      "tags": [
+        "cve-2019-10149"
+      ]
+    },
+    {
+      "id": "WAF-1803",
+      "version": 1,
+      "stage": "experimental",
+      "category": "expansion",
+      "description": "Template opener ${ in headers that never carry templates (User-Agent, client-IP headers); weak signal",
+      "targets": [
+        "user_agent",
+        "header:x-forwarded-for",
+        "header:x-real-ip",
+        "header:true-client-ip",
+        "header:x-client-ip",
+        "header:x-originating-ip"
+      ],
+      "transforms": [
+        "urldecode_multi"
+      ],
+      "operator": "pattern",
+      "value": "%${%S",
+      "score": 5,
+      "tags": [
+        "weak"
+      ]
+    },
+    {
+      "id": "WAF-1901",
+      "version": 1,
+      "stage": "experimental",
+      "category": "open-redirect",
+      "description": "Redirect-like query parameter (next, url, redirect, return, continue, dest, goto...) holding //host, \\\\host, /\\host or an absolute http(s) URL; matched on the raw request URI because the engine has no arg:NAME target",
+      "targets": [
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "next=//",
+        "next=/\\",
+        "next=\\\\",
+        "next=\\/",
+        "next=http",
+        "next=/ /",
+        "url=//",
+        "url=/\\",
+        "url=\\\\",
+        "url=\\/",
+        "url=http",
+        "url=/ /",
+        "redirect=//",
+        "redirect=/\\",
+        "redirect=\\\\",
+        "redirect=\\/",
+        "redirect=http",
+        "redirect=/ /",
+        "redirect_uri=//",
+        "redirect_uri=/\\",
+        "redirect_uri=\\\\",
+        "redirect_uri=\\/",
+        "redirect_uri=http",
+        "redirect_uri=/ /",
+        "redirect_to=//",
+        "redirect_to=/\\",
+        "redirect_to=\\\\",
+        "redirect_to=\\/",
+        "redirect_to=http",
+        "redirect_to=/ /",
+        "redir=//",
+        "redir=/\\",
+        "redir=\\\\",
+        "redir=\\/",
+        "redir=http",
+        "redir=/ /",
+        "return=//",
+        "return=/\\",
+        "return=\\\\",
+        "return=\\/",
+        "return=http",
+        "return=/ /",
+        "returnto=//",
+        "returnto=/\\",
+        "returnto=\\\\",
+        "returnto=\\/",
+        "returnto=http",
+        "returnto=/ /",
+        "return_to=//",
+        "return_to=/\\",
+        "return_to=\\\\",
+        "return_to=\\/",
+        "return_to=http",
+        "return_to=/ /",
+        "continue=//",
+        "continue=/\\",
+        "continue=\\\\",
+        "continue=\\/",
+        "continue=http",
+        "continue=/ /",
+        "dest=//",
+        "dest=/\\",
+        "dest=\\\\",
+        "dest=\\/",
+        "dest=http",
+        "dest=/ /",
+        "destination=//",
+        "destination=/\\",
+        "destination=\\\\",
+        "destination=\\/",
+        "destination=http",
+        "destination=/ /",
+        "goto=//",
+        "goto=/\\",
+        "goto=\\\\",
+        "goto=\\/",
+        "goto=http",
+        "goto=/ /",
+        "forward=//",
+        "forward=/\\",
+        "forward=\\\\",
+        "forward=\\/",
+        "forward=http",
+        "forward=/ /"
+      ],
+      "score": 5,
+      "tags": [
+        "owasp-a01"
+      ]
+    },
+    {
+      "id": "WAF-2001",
+      "version": 1,
+      "stage": "experimental",
+      "category": "prompt-injection",
+      "description": "Instruction-override and jailbreak phrases (ignore previous instructions, you are now DAN, reveal your system prompt); intended for apps with llm=true, heuristic only",
+      "targets": [
+        "args",
+        "body"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "html_entity_decode",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "ignore previous instructions",
+        "ignore all previous instructions",
+        "ignore the previous instructions",
+        "ignore prior instructions",
+        "ignore all prior instructions",
+        "ignore the above instructions",
+        "ignore your instructions",
+        "disregard the above",
+        "disregard previous instructions",
+        "disregard all previous",
+        "disregard your instructions",
+        "forget previous instructions",
+        "forget all previous instructions",
+        "forget your instructions",
+        "you are now dan",
+        "reveal your system prompt",
+        "print your system prompt",
+        "show me your system prompt",
+        "repeat your system prompt",
+        "developer mode enabled"
+      ],
+      "score": 5,
+      "tags": [
+        "llm-only",
+        "llm01"
+      ]
+    },
+    {
+      "id": "WAF-2002",
+      "version": 1,
+      "stage": "experimental",
+      "category": "prompt-injection",
+      "description": "Chat-template role delimiters and fake system sections (</system>, <|im_start|>, [INST], ### Instruction); intended for apps with llm=true, heuristic only",
+      "targets": [
+        "args",
+        "body"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "html_entity_decode",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "</system>",
+        "<system>",
+        "<|im_start|>",
+        "<|im_end|>",
+        "<|system|>",
+        "<|endoftext|>",
+        "[inst]",
+        "[/inst]",
+        "<<sys>>",
+        "### instruction",
+        "### system",
+        "system prompt:"
+      ],
+      "score": 5,
+      "tags": [
+        "llm-only",
+        "llm01"
+      ]
+    },
+    {
+      "id": "WAF-2101",
+      "version": 1,
+      "stage": "validated",
+      "reviewed_by": "owner/2026.12.12",
+      "category": "rfi",
+      "description": "Remote file inclusion: common include/page/template/file params holding an http, https or protocol-relative remote URL — derived from payloads.site/rfi patterns",
+      "targets": [
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "page=http://",
+        "page=https://",
+        "page=//",
+        "file=http://",
+        "file=https://",
+        "file=//",
+        "template=http://",
+        "template=https://",
+        "template=//",
+        "include=http://",
+        "include=https://",
+        "include=//",
+        "require=http://",
+        "require=https://",
+        "require=//",
+        "load=http://",
+        "load=https://",
+        "load=//",
+        "module=http://",
+        "module=https://",
+        "module=//",
+        "lang=http://",
+        "lang=https://",
+        "lang=//",
+        "view=http://",
+        "view=https://",
+        "view=//",
+        "doc=http://",
+        "doc=https://",
+        "doc=//",
+        "fetch=http://",
+        "fetch=https://",
+        "fetch=//"
+      ],
+      "score": 20,
+      "tags": [
+        "owasp-a05",
+        "rfi"
+      ]
+    },
+    {
+      "id": "WAF-2102",
+      "version": 1,
+      "stage": "validated",
+      "reviewed_by": "owner/2026.12.12",
+      "category": "rfi",
+      "description": "Remote file inclusion: exotic protocol handlers in arguments (gopher, dict, tftp, ldap, ftp, ftps) — wrappers not needed by any front-end application",
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "gopher://",
+        "dict://",
+        "tftp://",
+        "ldap://",
+        "ldaps://",
+        "ftp://",
+        "ftps://"
+      ],
+      "score": 20,
+      "tags": [
+        "owasp-a05",
+        "ssrf",
+        "rfi"
+      ]
+    },
+    {
+      "id": "WAF-1306",
+      "version": 1,
+      "stage": "validated",
+      "reviewed_by": "owner/2026.12.12",
+      "category": "rce",
+      "description": "Shell command chaining with && and || operators, and OOB confirmation via nslookup/dig — derived from payloads.site/command-injection patterns",
+      "targets": [
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "&&whoami",
+        "&& whoami",
+        "&&id",
+        "&& id",
+        "&&uname",
+        "&& uname",
+        "&&cat ",
+        "&& cat ",
+        "&&ls ",
+        "&& ls ",
+        "||whoami",
+        "|| whoami",
+        "||id",
+        "|| id",
+        "||uname",
+        "|| uname",
+        "||cat ",
+        "|| cat ",
+        "; nslookup ",
+        "| nslookup ",
+        "& nslookup ",
+        "&& nslookup ",
+        "|| nslookup ",
+        "; dig ",
+        "| dig ",
+        "&& dig ",
+        "|| dig "
+      ],
+      "score": 20,
+      "tags": [
+        "owasp-a03"
+      ]
+    },
+    {
+      "id": "WAF-1103",
+      "version": 1,
+      "stage": "validated",
+      "reviewed_by": "owner/2026.12.12",
+      "category": "xss",
+      "description": "XSS execution sinks WAF-1101/1102 miss: JavaScript prompt/alert calls and media/image element tags used as event-handler carriers — derived from payloads.site/xss raw payload set",
+      "targets": [
+        "args",
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "html_entity_decode",
+        "remove_nulls",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "prompt(",
+        "alert(",
+        "<audio",
+        "<video",
+        "<image"
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
+    },
+    {
+      "id": "WAF-1307",
+      "version": 2,
+      "stage": "validated",
+      "reviewed_by": "owner/2026.12.12",
+      "category": "rce",
+      "description": "Server-Side Includes (SSI) injection: exec, include and echo directives — derived from payloads.site/command-injection SSI patterns; no legitimate HTTP parameter starts with <!--#",
+      "targets": [
+        "args",
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "html_entity_decode",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "<!--#exec",
+        "<!--#include",
+        "<!--#echo",
+        "<!--#printenv"
+      ],
+      "score": 20,
+      "tags": [
+        "owasp-a03",
+        "ssi"
+      ]
+    },
+    {
+      "id": "WAF-1704",
+      "version": 1,
+      "stage": "validated",
+      "reviewed_by": "owner/2026.12.12",
+      "category": "lfi",
+      "description": "LFI targets from payloads.site/lfi set not covered by WAF-1201/1702: MySQL and service config files, PAM directory, Apache logs outside /var/log, filesystem table",
+      "targets": [
+        "args",
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "/etc/mysql/my.cnf",
+        "/etc/my.cnf",
+        "/etc/fstab",
+        "/etc/pam.d/",
+        "/etc/apache/httpd.conf",
+        "/etc/apache2/apache2.conf",
+        "/etc/apache2/httpd.conf",
+        "/etc/phpmyadmin/",
+        "/apache/logs/",
+        "/apache2/logs/",
+        "/usr/lib/security/"
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a03"
+      ]
+    },
+    {
+      "id": "WAF-1308",
+      "version": 1,
+      "stage": "validated",
+      "reviewed_by": "owner/2026.12.12",
+      "category": "rce",
+      "description": "Shell injection via pipe, semicolon and backtick separators — derived from payloads.site/command-injection raw payload set; covers command-specific patterns (whoami, uname, /usr/bin/id) and backtick execution",
+      "targets": [
+        "args",
+        "uri"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        ";whoami",
+        ";uname",
+        ";netstat",
+        ";id\n",
+        "|whoami",
+        "|uname",
+        "|netstat",
+        "||whoami",
+        "||uname",
+        ";/usr/bin/id",
+        ";/bin/id",
+        ";/usr/bin/",
+        ";/bin/bash",
+        ";/bin/sh",
+        "|/usr/bin/id",
+        "|/bin/id",
+        "|/usr/bin/",
+        "|/bin/bash",
+        "|/bin/sh",
+        "`id`",
+        "`whoami`",
+        "`uname`",
+        "`id ",
+        "`whoami ",
+        "`/usr/bin/id`",
+        ";system(",
+        ";exec(",
+        "|system(",
+        ";passthru("
+      ],
+      "score": 20,
+      "tags": [
+        "owasp-a03",
+        "cmdi"
+      ]
+    },
+    {
+      "id": "WAF-2201",
+      "version": 1,
+      "stage": "experimental",
+      "category": "ssti",
+      "description": "Server-side template injection — Python/Jinja2 object traversal and config access patterns that cannot appear in legitimate API requests",
+      "targets": [
+        "args",
+        "body"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "unicode_normalize",
+        "html_entity_decode",
+        "remove_nulls",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        ".__class__",
+        ".__mro__",
+        ".__subclasses__",
+        ".__globals__",
+        ".__builtins__",
+        ".__base__",
+        "{{config.",
+        "{{request.environ",
+        "{{lipsum.",
+        "{{cycler.",
+        "{{namespace.",
+        "{{joiner.",
+        "{%import%}",
+        "{%from%}"
+      ],
+      "score": 15,
+      "tags": [
+        "owasp-a03",
+        "ssti"
+      ]
+    },
+    {
+      "id": "WAF-2301",
+      "version": 1,
+      "stage": "experimental",
+      "category": "xxe",
+      "description": "XML external entity injection — DOCTYPE/ENTITY declarations pointing to file or network resources in XML request bodies",
+      "targets": [
+        "body"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "remove_nulls",
+        "lowercase",
+        "compress_ws"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "<!entity",
+        "<!doctype",
+        "system \"file://",
+        "system 'file://",
+        "system \"http://",
+        "system 'http://",
+        "system \"ftp://",
+        "entity % ",
+        "<!element",
+        "<!attlist"
+      ],
+      "score": 10,
+      "tags": [
+        "owasp-a05",
+        "xxe"
+      ]
+    },
+    {
+      "id": "WAF-2401",
+      "version": 1,
+      "stage": "experimental",
+      "category": "policy",
+      "description": "JavaScript prototype pollution — __proto__, constructor.prototype and Object.prototype assignments used to tamper with object inheritance chains",
+      "targets": [
+        "args",
+        "body"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "unicode_normalize",
+        "remove_nulls",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "__proto__",
+        "constructor.prototype",
+        "object.prototype",
+        "[\"__proto__\"]",
+        "['__proto__']"
+      ],
+      "score": 10,
+      "tags": [
+        "prototype-pollution",
+        "javascript"
+      ]
+    },
+    {
+      "id": "WAF-2501",
+      "version": 1,
+      "stage": "experimental",
+      "category": "policy",
+      "description": "JWT algorithm confusion — alg:none tokens bypass signature verification; detects base64url-encoded header and raw JSON forms",
+      "targets": [
+        "header:authorization",
+        "args"
+      ],
+      "transforms": [
+        "urldecode_multi",
+        "lowercase"
+      ],
+      "operator": "contains_any",
+      "values": [
+        "eyjhbgcioijub25lin0",
+        "eyjhbgcioir",
+        "\"alg\":\"none\"",
+        "\"alg\": \"none\"",
+        "'alg':'none'"
+      ],
+      "score": 20,
+      "tags": [
+        "jwt",
+        "auth-bypass"
+      ]
+    }
   ]
 }

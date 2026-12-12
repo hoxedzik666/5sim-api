@@ -1,5 +1,6 @@
 # Delivery Hub image: gunicorn web, RQ worker and scheduler all run from this image.
-FROM python:3.13-slim-bookworm
+# Base digest-pinned 2026-12-12 (tag kept for readability; bump tag + digest together).
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

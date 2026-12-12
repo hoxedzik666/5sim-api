@@ -138,7 +138,7 @@ services:
   # ================================================================ edge / public plane
   cloudflared:
     <<: *hardening
-    image: cloudflare/cloudflared:2025.4.0   # placeholder pin: confirm the tag and switch to a digest
+    image: cloudflare/cloudflared@sha256:522827fe6220249d72ade9a85cf5bdcc52c18ef1d13c7a3bb7480f56a0fd36e6   # cloudflare/cloudflared:2025.4.0 — digest-pinned 2026-12-12 (bump: update tag + digest together)
     # Token-run (remotely managed) tunnel: ingress lives in the Cloudflare dashboard and must mirror
     # cloudflared/config.yml.example. Token from a Docker secret (INFRA_V2 5, threat model H6);
     # `--token-file` needs a cloudflared release that has it - verify on the pinned tag.
@@ -304,7 +304,7 @@ services:
   # ================================================================ data plane: hub
   db:
     <<: *hardening
-    image: postgres:16-alpine
+    image: postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d   # postgres:16-alpine — digest-pinned 2026-12-12
     user: "70:70"                         # postgres uid/gid in the alpine image; skips the root entrypoint path
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?}
@@ -332,7 +332,7 @@ services:
 
   redis:
     <<: *hardening
-    image: redis:7-alpine
+    image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe   # redis:7-alpine — digest-pinned 2026-12-12
     user: "999:1000"                      # redis uid/gid in the alpine image (verify on the pinned tag)
     secrets: [hub_redis_password]
     # The password goes into a config file on tmpfs: not in argv (ps) and not in Env. Must equal
@@ -360,7 +360,7 @@ services:
   # ================================================================ WAF control plane
   waf-redis:
     <<: *hardening
-    image: redis:7-alpine
+    image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe   # redis:7-alpine — digest-pinned 2026-12-12
     user: "999:1000"                      # redis uid/gid in the alpine image (verify on the pinned tag)
     # One secret per ACL user (contract section 4). infra/waf-redis/start.sh writes /tmp/users.acl
     # (tmpfs, umask 077) with SHA-256 hashes of these files - never the clear passwords - and the
@@ -398,7 +398,7 @@ services:
 
   waf-db:
     <<: *hardening
-    image: postgres:16-alpine
+    image: postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d   # postgres:16-alpine — digest-pinned 2026-12-12
     user: "70:70"
     environment:
       POSTGRES_DB: waf
@@ -606,7 +606,7 @@ services:
     #    POST containers/<id>/restart only when ALLOW_RESTARTS=1. The tecnativa *=0/1 flags are no
     #    longer read. infra-status keeps the per-service allow-list (any container id would pass here).
     <<: *hardening
-    image: tecnativa/docker-socket-proxy:0.3.0   # placeholder pin: confirm the tag and switch to a digest
+    image: tecnativa/docker-socket-proxy@sha256:9e4b9e7517a6b660f2cc903a19b257b1852d5b3344794e3ea334ff00ae677ac2   # tecnativa/docker-socket-proxy:0.3.0 — digest-pinned 2026-12-12
     # Runs as root inside (root-owned socket); cap_drop ALL and no-new-privileges still apply and the
     # only network is internal.
     entrypoint: ["haproxy", "-db", "-f", "/usr/local/etc/haproxy/platform.cfg"]

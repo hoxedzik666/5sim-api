@@ -476,6 +476,7 @@ local function request_table(headers, skip_cf, host)
   local cf = {}
   if not skip_cf then
     cf.country, cf.ray = headers["cf-ipcountry"], headers["cf-ray"]
+    cf.threat_score = tonumber(headers["cf-threat-score"])
   end
   return { method = ngx.req.get_method(), uri = ngx.var.request_uri, args = ngx.req.get_uri_args(100),
            headers = headers, client_ip = ngx.var.remote_addr, host = host, body = body, cf = cf }

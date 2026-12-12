@@ -56,6 +56,34 @@ function transforms.normalize_path(s)
   return "/" .. table.concat(parts, "/")
 end
 
+-- Full-width ASCII (U+FF01-U+FF5E, EF BC 81..EF BD 9E) -> ASCII (0x21..0x7E).
+-- Attackers encode SQL/JS keywords as fullwidth Unicode to bypass substring checks:
+--   ｕｎｉｏｎ ｓｅｌｅｃｔ  ->  union select
+-- Only the fullwidth block is changed; other multibyte sequences are passed through unchanged.
+-- EF BC [81-BF]: subtract 0x60 to get ASCII 0x21-0x5F.
+-- EF BD [80-9E]: subtract 0x20 to get ASCII 0x60-0x7E.
+function transforms.unicode_normalize(s)
+  local out, i, n = {}, 1, #s
+  while i <= n do
+    local b1 = s:byte(i)
+    if b1 == 0xEF and i + 2 <= n then
+      local b2, b3 = s:byte(i + 1), s:byte(i + 2)
+      if b2 == 0xBC and b3 >= 0x81 and b3 <= 0xBF then
+        out[#out + 1] = string.char(b3 - 0x60)
+        i = i + 3
+      elseif b2 == 0xBD and b3 >= 0x80 and b3 <= 0x9E then
+        out[#out + 1] = string.char(b3 - 0x20)
+        i = i + 3
+      else
+        out[#out + 1] = string.char(b1); i = i + 1
+      end
+    else
+      out[#out + 1] = string.char(b1); i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
 M.names = {}
 for name in pairs(transforms) do M.names[name] = true end
 

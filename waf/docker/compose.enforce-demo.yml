@@ -1,0 +1,53 @@
+# Standalone enforce-mode demonstration (aie-engineering demo only, not for production).
+# Starts the WAF with a minimal HTTP echo as the shop upstream (no DB/Redis stack needed):
+#   WAF_MODE=enforce docker compose -f waf/docker/compose.enforce-demo.yml up -d
+# Sends the WAF to 127.0.0.1:18080; the echo shop always responds 200.
+services:
+  shop:
+    image: python:3.12-slim
+    command: ["python3", "-m", "http.server", "5000"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=4m"]
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  waf:
+    build:
+      context: ../..
+      dockerfile: waf/docker/Dockerfile
+    image: waf-gateway:latest
+    restart: "no"
+    environment:
+      WAF_MODE: ${WAF_MODE:-enforce}
+    ports:
+      - "127.0.0.1:18080:8080"
+    networks: [internal]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256m
+          pids: 256
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/waf-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    depends_on:
+      shop:
+        condition: service_healthy
+
+networks:
+  internal:

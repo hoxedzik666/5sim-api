@@ -1,7 +1,8 @@
 # WAF gateway image (WAF v2 pipeline). Build from the repository root:
 #   docker build -f waf/docker/Dockerfile -t waf-gateway .
-# The tag is pinned; check https://hub.docker.com/r/openresty/openresty/tags before bumping it.
-ARG OPENRESTY_IMAGE=openresty/openresty:1.27.1.2-alpine
+# Digest-pinned 2026-12-12 (tag kept for readability); check
+# https://hub.docker.com/r/openresty/openresty/tags before bumping (update tag + digest together).
+ARG OPENRESTY_IMAGE=openresty/openresty:1.27.1.2-alpine@sha256:761047d688bb91fe4eb42c42a05c794c54f274ee769ad54802b2c06247e8c38c
 
 # Stage 1: checks with the image's own LuaJIT, libcrypto and nginx - any failure fails the build.
 #  1. Lua unit tests.
@@ -57,6 +58,10 @@ RUN cd /etc/openresty/waf/keys \
 COPY waf/apps/apps.example.json /etc/openresty/waf/apps/apps.json
 COPY waf/conf/realip.conf waf/conf/waf.conf waf/conf/public.conf /etc/openresty/waf/conf/
 COPY waf/conf/nginx.conf /usr/local/openresty/nginx/conf/nginx.conf
+# Ensure nobody (the runtime user) can read all WAF data files; COPY may not preserve other-read.
+RUN chmod -R o+rX /etc/openresty/waf/rules /etc/openresty/waf/lua /etc/openresty/waf/apps \
+    /etc/openresty/waf/keys /etc/openresty/waf/conf \
+    /usr/local/openresty/nginx/conf/nginx.conf
 USER nobody
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \

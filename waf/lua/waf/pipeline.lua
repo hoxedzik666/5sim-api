@@ -87,6 +87,7 @@ local apps = require "waf.apps"
 local core = require "waf.core"
 local deception = require "waf.deception"
 local event = require "waf.event"
+local fingerprint = require "waf.fingerprint"
 local payload_cache = require "waf.payload_cache"
 local ratelimit = require "waf.ratelimit"
 local reputation = require "waf.reputation"
@@ -150,7 +151,8 @@ local function sanitize(r)
            client_ip = type(r.client_ip) == "string" and r.client_ip or nil,
            host = type(r.host) == "string" and r.host or nil,
            body = type(r.body) == "string" and r.body or nil,
-           cf = { country = cf.country, ray = cf.ray } }
+           cf = { country = cf.country, ray = cf.ray,
+                  threat_score = tonumber(cf.threat_score) } }
 end
 
 local function client_key_of(ip)
@@ -400,6 +402,9 @@ function M.decide(request, compiled, ctx)
       rep_signals[#rep_signals + 1] = { name = "ratelimit" }
       d.signals[#d.signals + 1] = "ratelimit"
     end
+    -- Fingerprint signals (CF threat score, empty UA): amplify reputation but do not drive routing.
+    local fp_sigs = fingerprint.analyze(req)
+    for i = 1, #fp_sigs do rep_signals[#rep_signals + 1] = fp_sigs[i] end
     if #rep_signals > 0 and type(stores.reputation) == "table" then
       local r = reputation.observe(stores.reputation, req.client_ip, rep_signals, now)
       if r.err then add_err(d, r.err) end

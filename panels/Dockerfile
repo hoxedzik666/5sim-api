@@ -7,8 +7,9 @@
 # the context. No secret is ever passed at build time: every credential is a runtime
 # /run/secrets/<name> file named by a *_FILE variable.
 # Same base as the Delivery Hub image (root Dockerfile); check https://hub.docker.com/_/python before
-# bumping, and switch to a digest when the update process supports it.
-ARG PYTHON_IMAGE=python:3.13-slim-bookworm
+# bumping (update the tag and the digest together). Digest-pinned 2026-12-12. Note: infra/test/run.sh
+# overrides PYTHON_IMAGE with a tag for the v2test build, so this digest applies to direct/production builds.
+ARG PYTHON_IMAGE=python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 
 # ---------------------------------------------------------------- build: dependencies into a venv
 FROM ${PYTHON_IMAGE} AS build
