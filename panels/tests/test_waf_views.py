@@ -277,6 +277,33 @@ def test_payload_page_is_owner_only_and_inert(app, engine, signed_in):
     assert "<script>alert(1)" not in html and "&lt;script&gt;" in html
 
 
+def test_event_apps_and_deception_pages_read_in_plain_language(app, engine, signed_in):
+    seed_config(engine)
+    with engine.begin() as conn:
+        event_id = conn.execute(sa.insert(Event.__table__).values(
+            stream_id="11-0", ts=NOW, schema=2, client_ip="198.51.100.7", app="hub", host="x.example", method="POST",
+            path="/<b>login</b>", mode="monitor", action="log", recommended="deceive", would="deceive", score=12,
+            score_total=15, rule_ids=["WAF-1001"],
+            matches=[{"id": "WAF-1001", "category": "sqli", "stage": "validated", "target": "args:<i>q</i>", "score": 12}],
+        ).returning(Event.__table__.c.id)).scalar_one()
+    viewer, _, _ = signed_in("viewer")
+    detail = viewer.get(f"/events/{event_id}")
+    assert detail.status_code == 200
+    html = detail.get_data(as_text=True)
+    # the three questions, the monitor-mode explanation and a human action label instead of the raw code
+    assert "Co zrobił WAF?" in html or "What did the WAF do?" in html
+    assert "Gdyby ochrona była włączona" in html or "With protection switched on" in html
+    assert "Podano wabik" in html or "Decoy served" in html
+    assert "&lt;b&gt;login" in html and "<b>login" not in html and "<i>q" not in html
+    listing = viewer.get("/events").get_data(as_text=True)
+    assert "z włączoną ochroną" in listing or "with protection on" in listing
+    for path in ("/apps", "/deception"):  # both list the draft apps with a human mode label
+        page = viewer.get(path)
+        assert page.status_code == 200, path
+        assert "Obserwacja" in page.get_data(as_text=True) or "Monitor" in page.get_data(as_text=True), path
+    assert viewer.get("/").status_code == 200  # the overview lists published apps only (none here)
+
+
 def test_templates_never_mark_safe():
     from pathlib import Path
 

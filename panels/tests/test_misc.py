@@ -86,7 +86,11 @@ def test_catalogues_have_same_keys_and_cover_templates():
         used |= set(re.findall(r'"((?:auth\.error|auth\.password|errors|stepup)\.[a-z0-9_.]+)"', text))
     dynamic = {f"role.{r}" for r in ("owner", "operator", "viewer")} | {f"kind.{k}" for k in ("weakening", "tightening", "neutral")}
     dynamic |= {f"limit.{k}{s}" for k in ("rps", "burst", "conn", "body_kb") for s in ("", "_help")}
-    dynamic |= {f"apps.{f}" for f in ("public_paths", "deny_paths", "never_deceive")}
+    dynamic |= {f"apps.{f}{s}" for f in ("public_paths", "deny_paths", "never_deceive") for s in ("", "_help")}
+    dynamic |= {f"limit.short.{k}" for k in ("rps", "burst", "conn", "body_kb")}
+    dynamic |= {f"action.{a}" for a in ("allow", "log", "deceive", "challenge", "block")}
+    dynamic |= {f"events.did_{a}" for a in ("allow", "log", "deceive", "challenge", "block")}
+    dynamic |= {f"mode.{m}" for m in ("monitor", "challenge", "deceive", "enforce")}
     missing = sorted(k for k in (used | dynamic) if k not in en and not k.endswith("."))
     assert missing == []
 

@@ -26,9 +26,22 @@
 <label class="check"><input type="checkbox" name="publish" value="1"> {{ t("config.save_and_publish") }}</label>
 {% endmacro %}
 
-{% macro action_badge(a) %}<span class="badge badge-action is-{{ a if a in ('allow','log','deceive','block','challenge') else 'other' }}">{{ a }}</span>{% endmacro %}
+{# Human labels for the WAF vocabulary; the raw code stays in the value of filters and in the event detail. #}
+{% macro action_label(a) %}{{ t("action." ~ a) if a in ('allow','log','deceive','block','challenge') else a }}{% endmacro %}
 
-{% macro mode_badge(m) %}{% if m %}<span class="badge badge-mode is-{{ m if m in ('monitor','deceive','enforce') else 'monitor' }}">{{ m }}</span>{% else %}<span class="badge badge-neutral">{{ t("apps.mode_default") }}</span>{% endif %}{% endmacro %}
+{% macro mode_label(m) %}{{ t("mode." ~ m) if m in ('monitor','challenge','deceive','enforce') else m }}{% endmacro %}
+
+{% macro action_badge(a) %}<span class="badge badge-action is-{{ a if a in ('allow','log','deceive','block','challenge') else 'other' }}">{{ action_label(a) }}</span>{% endmacro %}
+
+{% macro mode_badge(m) %}{% if m %}<span class="badge badge-mode is-{{ m if m in ('monitor','deceive','enforce') else 'monitor' }}">{{ mode_label(m) }}</span>{% else %}<span class="badge badge-neutral">{{ t("apps.mode_default") }}</span>{% endif %}{% endmacro %}
+
+{# One line that answers "what did the WAF do?": what happened, and what it would have done in a stricter mode. #}
+{% macro outcome(e) %}
+<span class="outcome">{{ action_badge(e.action) }}{% if e.would and e.would != e.action %}<span class="outcome-would">{{ t("events.would", action=action_label(e.would)) }}</span>{% endif %}</span>
+{% endmacro %}
+
+{# Events never carry bodies, headers, cookies or query strings (waf-event-schema "Never in an event"). #}
+{% macro privacy_note() %}<p class="note note-info">{{ t("events.privacy") }}</p>{% endmacro %}
 
 {% macro state_badge(s) %}<span class="badge {{ {'clean':'badge-success','watch':'badge-info','suspicious':'badge-warning','confirmed':'badge-danger'}.get(s, 'badge-neutral') }}">{{ s }}</span>{% endmacro %}
 

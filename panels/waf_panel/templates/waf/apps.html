@@ -2,20 +2,31 @@
 {% from "_macros.html" import mode_badge %}
 {% block title %}{{ t("nav.apps") }}{% endblock %}
 {% block content %}
-<div class="page-head"><div><h1>{{ t("nav.apps") }}</h1><div class="muted">{{ t("apps.intro") }}</div></div>
+<div class="page-head"><div><h1>{{ t("nav.apps") }}</h1><p class="muted lead">{{ t("apps.intro") }}</p></div>
   {% if has_role("operator") %}<a class="btn btn-primary" href="{{ url_for('waf.app_edit', app_id='new') }}">{{ t("apps.add") }}</a>{% endif %}</div>
 <section class="panel">
   <div class="table-wrap"><table class="data">
-    <thead><tr><th>{{ t("apps.app") }}</th><th>{{ t("apps.hosts") }}</th><th>{{ t("apps.mode") }}</th><th>{{ t("apps.profile") }}</th><th>{{ t("apps.limits") }}</th><th>{{ t("apps.upstream") }}</th><th></th></tr></thead>
+    <thead><tr><th>{{ t("apps.app") }}</th><th>{{ t("apps.hosts") }}</th><th>{{ t("apps.protection") }}</th><th>{{ t("apps.profile") }}</th><th>{{ t("apps.limits") }}</th><th>{{ t("apps.upstream") }}</th><th><span class="visually-hidden">{{ t("common.edit") }}</span></th></tr></thead>
     <tbody>{% for a in apps %}
-      <tr><td><strong>{{ a.id }}</strong>{% if a.plane == "management" %} <span class="chip">{{ t("apps.plane_management") }}</span>{% endif %}{% if a.llm %} <span class="chip">llm</span>{% endif %}</td>
-        <td>{% for h in a.hosts %}<code>{{ h }}</code> {% endfor %}</td><td>{{ mode_badge(a.mode) }}</td>
-        <td>{{ a.deception_profile or "—" }}</td>
-        <td class="nowrap">{% for k, v in (a.limits or {}).items() %}<span class="chip">{{ k }} {{ v }}</span>{% else %}—{% endfor %}</td>
+      <tr><td><strong>{{ a.id }}</strong>
+          <div class="subtle">{{ t("apps.plane_management") if a.plane == "management" else t("apps.plane_public") }}{% if a.llm %} · {{ t("apps.llm_short") }}{% endif %}</div></td>
+        <td>{% for h in a.hosts %}<code class="host">{{ h }}</code>{% endfor %}</td>
+        <td>{{ mode_badge(a.mode) }}</td>
+        <td>{{ a.deception_profile or t("apps.no_profile") }}</td>
+        <td>{% for k, v in (a.limits or {}).items() %}<span class="chip">{{ t("limit.short." ~ k, v=v) if k in ("rps", "burst", "conn", "body_kb") else k ~ " " ~ v }}</span>{% else %}<span class="subtle">{{ t("apps.limits_default") }}</span>{% endfor %}</td>
         <td><code>{{ a.upstream }}</code></td>
-        <td><a class="btn btn-sm btn-ghost" href="{{ url_for('waf.app_edit', app_id=a.id) }}">{{ t("common.open") }}</a></td></tr>
-    {% else %}<tr><td colspan="7" class="muted">{{ t("apps.none") }}</td></tr>{% endfor %}</tbody>
+        <td><a class="btn btn-sm btn-ghost" href="{{ url_for('waf.app_edit', app_id=a.id) }}" aria-label="{{ t('apps.edit_n', n=a.id) }}">{{ t("common.edit") if has_role("operator") else t("common.details") }}</a></td></tr>
+    {% else %}<tr><td colspan="7" class="empty">{{ t("apps.none") }}{% if has_role("operator") %} <a href="{{ url_for('waf.app_edit', app_id='new') }}">{{ t("apps.add") }}</a>{% endif %}</td></tr>{% endfor %}</tbody>
   </table></div>
   <p class="subtle">{{ t("apps.health_note") }}</p>
+</section>
+<section class="panel" aria-labelledby="modes-help">
+  <h2 id="modes-help" class="h3">{{ t("apps.modes_title") }}</h2>
+  <dl class="kv kv-modes">
+    <dt>{{ mode_badge("monitor") }}</dt><dd>{{ t("mode.monitor_help") }}</dd>
+    <dt>{{ mode_badge("deceive") }}</dt><dd>{{ t("mode.deceive_help") }}</dd>
+    <dt>{{ mode_badge("enforce") }}</dt><dd>{{ t("mode.enforce_help") }}</dd>
+  </dl>
+  <p class="subtle">{{ t("apps.publish_note") }}</p>
 </section>
 {% endblock %}

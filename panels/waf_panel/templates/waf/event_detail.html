@@ -1,28 +1,56 @@
 {% extends "base.html" %}
-{% from "_macros.html" import action_badge, state_badge %}
+{% from "_macros.html" import action_badge, action_label, mode_badge, state_badge, privacy_note %}
 {% block title %}{{ t("events.detail") }}{% endblock %}
 {% block content %}
-<div class="page-head"><div><h1>{{ t("events.detail") }} #{{ e.id }}</h1><div class="muted">{{ e.ts | dt }} · schema {{ e.schema }}</div></div><a href="{{ url_for('waf.events') }}">← {{ t("nav.events") }}</a></div>
+<div class="page-head"><div><h1>{{ t("events.detail") }} #{{ e.id }}</h1><p class="muted lead">{{ e.ts | dt }}{% if e.app %} · {{ e.app }}{% endif %}</p></div><a href="{{ url_for('waf.events') }}">← {{ t("nav.events") }}</a></div>
+
+<section class="panel verdict" aria-labelledby="q-did">
+  <h2 id="q-did" class="h3">{{ t("events.q_did") }}</h2>
+  {% set did_key = "events.did_" ~ e.action %}
+  <p class="verdict-line">{{ action_badge(e.action) }}
+    <span>{{ t(did_key) if e.action in ('allow','log','deceive','block','challenge') else e.action }}</span></p>
+  {% if e.would and e.would != e.action %}<p class="note note-warning">{{ t("events.would_long", mode=mode_badge(e.mode), action=action_label(e.would)) }}</p>{% endif %}
+  <dl class="kv">
+    <dt>{{ t("events.mode") }}</dt><dd>{{ mode_badge(e.mode) }}</dd>
+    <dt>{{ t("events.recommended_label") }}</dt><dd>{{ action_label(e.recommended) }}</dd>
+    {% if e.deception_profile %}<dt>{{ t("events.profile") }}</dt><dd>{{ e.deception_profile }}</dd>{% endif %}
+    <dt>{{ t("events.risk") }}</dt><dd>{{ t("events.risk_value", n="%g" | format(e.score), total="%g" | format(e.score_total)) }}{% if e.ratelimited %} · <span class="badge badge-warning">{{ t("events.ratelimited") }}</span>{% endif %}</dd>
+  </dl>
+</section>
+
 <div class="grid-2">
-<section class="panel"><dl class="kv">
-  <dt>{{ t("events.request") }}</dt><dd><pre class="payload">{{ e.method }} {{ e.host | inert }}{{ e.path | inert }}</pre></dd>
-  <dt>{{ t("events.client") }}</dt><dd><a href="{{ url_for('waf.events', ip=e.client_ip) }}"><code>{{ e.client_ip }}</code></a> {{ e.country or "" }}</dd>
-  <dt>{{ t("apps.app") }}</dt><dd>{{ e.app or "—" }}</dd>
-  <dt>{{ t("events.mode") }}</dt><dd>{{ e.mode }}</dd>
-  <dt>{{ t("events.action") }}</dt><dd>{{ action_badge(e.action) }} {% if e.would %}{{ t("events.would", action=e.would) }}{% endif %} · {{ t("events.recommended") }} {{ e.recommended }}</dd>
-  <dt>{{ t("events.profile") }}</dt><dd>{{ e.deception_profile or "—" }}</dd>
-  <dt>{{ t("rules.score") }}</dt><dd>{{ "%g" | format(e.score) }} / {{ "%g" | format(e.score_total) }}{% if e.ratelimited %} · <span class="badge badge-warning">ratelimited</span>{% endif %}</dd>
-  <dt>{{ t("ips.state") }}</dt><dd>{% if e.rep_state %}{{ state_badge(e.rep_state) }} {{ e.rep_score | round(0) | int }}{% else %}—{% endif %}</dd>
-  <dt>{{ t("ips.signals") }}</dt><dd>{% for s in e.signals %}<span class="chip">{{ s }}</span>{% else %}—{% endfor %}</dd>
-  <dt>{{ t("events.request_id") }}</dt><dd><code>{{ e.request_id or "—" }}</code> {% if e.cf_ray %}· CF-Ray <code>{{ e.cf_ray }}</code>{% endif %}</dd>
-  <dt>{{ t("events.ruleset") }}</dt><dd><code>{{ e.ruleset_version }}</code></dd>
-  <dt>{{ t("events.payloads") }}</dt><dd>{% for p in e.payload_ids %}<code>{{ p }}</code> {% else %}—{% endfor %}</dd>
-</dl></section>
-<section class="panel"><h3>{{ t("events.matches") }}</h3>
-  <div class="table-wrap"><table class="data"><thead><tr><th>{{ t("rules.rule") }}</th><th>{{ t("rules.category") }}</th><th>{{ t("rules.stage") }}</th><th>{{ t("events.target") }}</th><th class="num">{{ t("rules.score") }}</th></tr></thead>
-  <tbody>{% for m in e.matches %}<tr><td>{{ m.id }}</td><td>{{ m.category }}</td><td>{{ m.stage }}</td><td><code>{{ m.target | inert }}</code></td><td class="num">{{ m.score }}</td></tr>
-  {% else %}<tr><td colspan="5" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody></table></div>
+<section class="panel" aria-labelledby="q-found">
+  <h2 id="q-found" class="h3">{{ t("events.q_found") }}</h2>
+  {% if e.matches %}
+  <div class="table-wrap"><table class="data"><thead><tr><th>{{ t("rules.rule") }}</th><th>{{ t("rules.category") }}</th><th>{{ t("events.target") }}</th><th class="num">{{ t("rules.score") }}</th></tr></thead>
+  <tbody>{% for m in e.matches %}<tr><td><a href="{{ url_for('waf.events', rule=m.id) }}">{{ m.id }}</a><div class="subtle">{{ m.stage }}</div></td><td>{{ m.category }}</td><td><code>{{ m.target | inert }}</code></td><td class="num">{{ m.score }}</td></tr>{% endfor %}</tbody></table></div>
+  {% else %}<p class="muted">{{ t("events.no_matches") }}</p>{% endif %}
+  <dl class="kv kv-spaced">
+    <dt>{{ t("ips.signals") }}</dt><dd>{% for s in e.signals %}<span class="chip">{{ s }}</span>{% else %}—{% endfor %}</dd>
+    <dt>{{ t("ips.state") }}</dt><dd>{% if e.rep_state %}{{ state_badge(e.rep_state) }} <span class="subtle">{{ e.rep_score | round(0) | int }}</span>{% else %}—{% endif %}</dd>
+  </dl>
   {% if e.skipped %}<p class="subtle">{{ t("events.skipped") }}: {% for s in e.skipped %}<code>{{ s | inert }}</code> {% endfor %}</p>{% endif %}
 </section>
+
+<section class="panel" aria-labelledby="q-request">
+  <h2 id="q-request" class="h3">{{ t("events.q_request") }}</h2>
+  <dl class="kv">
+    <dt>{{ t("events.request") }}</dt><dd><pre class="payload">{{ e.method }} {{ e.host | inert }}{{ e.path | inert }}</pre></dd>
+    <dt>{{ t("events.client") }}</dt><dd><a href="{{ url_for('waf.events', ip=e.client_ip) }}"><code>{{ e.client_ip }}</code></a> {{ e.country or "" }}</dd>
+    <dt>{{ t("apps.app") }}</dt><dd>{{ e.app or "—" }}</dd>
+    <dt>{{ t("events.payloads") }}</dt><dd>{% for p in e.payload_ids %}<code>{{ p }}</code> {% else %}—{% endfor %}</dd>
+  </dl>
+  <details class="tech">
+    <summary>{{ t("events.technical") }}</summary>
+    <dl class="kv">
+      <dt>{{ t("events.request_id") }}</dt><dd><code>{{ e.request_id or "—" }}</code></dd>
+      {% if e.cf_ray %}<dt>CF-Ray</dt><dd><code>{{ e.cf_ray }}</code></dd>{% endif %}
+      <dt>{{ t("events.ruleset") }}</dt><dd><code>{{ e.ruleset_version }}</code></dd>
+      <dt>{{ t("events.codes") }}</dt><dd><code>action={{ e.action }} recommended={{ e.recommended }}{% if e.would %} would={{ e.would }}{% endif %} mode={{ e.mode }}</code></dd>
+      <dt>{{ t("events.schema") }}</dt><dd>{{ e.schema }}</dd>
+    </dl>
+  </details>
+</section>
 </div>
+{{ privacy_note() }}
 {% endblock %}
