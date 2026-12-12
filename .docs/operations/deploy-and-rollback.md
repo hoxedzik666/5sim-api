@@ -196,7 +196,7 @@ sudo bash infra/host/bootstrap-debian13.sh --apply --only docker-daemon --allow-
 
 | Step | What | Lock-out protection |
 |---|---|---|
-| packages | jq, wireguard-tools, nftables, restic, unattended-upgrades, apt-listchanges, chrony, needrestart (`--with-fail2ban` adds fail2ban) | - |
+| packages | ca-certificates, curl, gnupg, jq, openssl, python3, git, openssh-client, sudo, wireguard-tools, nftables, restic, unattended-upgrades, apt-listchanges, chrony, needrestart (`--with-fail2ban` adds fail2ban and python3-systemd) | - |
 | docker | Docker CE, buildx, compose plugin from `download.docker.com` (deb822 source, `Signed-By` keyring, fingerprint 9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88 checked) | - |
 | docker-daemon | `daemon.json`: `userland-proxy:false`, `live-restore:true`, `ip:127.0.0.1`, log driver journald (`tag={{.Name}}`), `no-new-privileges`, dynamic pools 10.200.0.0/16 (reasons: `infra/host/docker-daemon.json.md`); `docker-after-wg.conf` drop-in | reload only; restart only with `--allow-docker-restart` |
 | journald | persistent, 2 GB cap, keep 4 GB free, 14-day retention | - |

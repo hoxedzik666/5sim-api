@@ -6,6 +6,24 @@ Binding: [`.docs/architecture/INFRA_V2_CONTRACTS.md`](../.docs/architecture/INFR
 changes, secret creation and anything that affects availability are owner steps
 (`ai-engineering/canonical/policies/agent-security-policy.md`).
 
+## Installer (ADR-019, owner-run; PROPOSED, not run on a real host yet)
+
+`sudo ./install.sh` (repository root -> `installer/install.sh`, `installer/lib.sh`, `installer/checks.sh`)
+takes a clean Debian 13 host to a running and checked `compose.yml` stack. It runs in resumable phases:
+preflight, answers, host, secrets, images, registry, pki, platform, up, seed, test, owners, summary.
+State is kept in `/var/lib/platform/install.state`. It asks only for what it cannot generate: domain,
+owner e-mail, mode, Cloudflare token and PKI passphrases. It does not run WireGuard, sshd or nftables
+changes and does not publish the WAF config; it prints those as next steps. Owner guide:
+[`.docs/operations/install.md`](../.docs/operations/install.md).
+
+```bash
+sudo ./install.sh --dry-run                    # plan only, changes nothing (also works without root)
+sudo ./install.sh                              # interactive
+sudo ./install.sh --answers FILE --mode tunnel --yes   # FILE like installer/answers.example
+sudo ./install.sh --from up                    # re-run a phase and everything after it
+bash infra/installer/tests/run.sh              # test suite (no root, no Docker)
+```
+
 ## Try it locally in one command (development only)
 
 `infra/install-local.sh up` brings the whole stack up **connected exactly like the test deployment**
@@ -26,6 +44,15 @@ infra/install-local.sh down [--purge]     # stop the v2test stack (only it); --p
 
 First-run owner creation uses each panel's `/setup` wizard (one-time code from the panel CLI); the
 installer prints the codes. `--create-owners` is the head-less shortcut for a demo.
+
+## Production first install
+
+The root `./install.sh` and `infra/installer/` are an uncommitted first-install draft. Do not treat
+them as deployed or production-ready. The owner selected deployment contract D11 for this project:
+production images must come from the release workflow, and production containers must start only
+through the manually approved GitHub Actions **Deploy** workflow. Review
+`.docs/operations/install.md` and `.docs/architecture/PLATFORM_INSTALLER_AND_SITE_BUILDER.md` against
+that contract before running the draft. The local `infra/install-local.sh` remains test-only.
 
 ## Files
 
@@ -50,6 +77,7 @@ installer prints the codes. `--create-owners` is the head-less shortcut for a de
 | `socket-proxy/haproxy.cfg` | Docker API allow-list for infra-status (D1/D2, section "Docker socket exception") | mounted read-only in socket-proxy |
 | `backup/**` | D10 restic off-site backups, restore-verify, systemd units, drill (`.docs/operations/backup-and-restore.md`) | `/usr/local/lib/platform-backup` via `backup/install.sh` |
 | `deploy/**`, `host/bootstrap-debian13.sh`, `host/*platform*` | D11 deploy/rollback scripts, SSH gate, Debian 13 bootstrap and host hardening (`.docs/operations/deploy-and-rollback.md`) | `/usr/local/lib/platform-deploy`, `/etc/...` via the bootstrap |
+| `../install.sh`, `installer/**` | First-install draft and its local tests; must retain D11 and owner-only host controls before use | not deployed |
 | `test/**` | Local runtime test of the whole stack (`test/README.md`, checks 1-8) | test only |
 | `install-local.sh` | One-command local bring-up of the connected stack (wraps `test/run.sh`, browse + seed + access summary + first-run codes). Development only; not a production installer | local only |
 | `../panels/Dockerfile` | `platform-panels` image: multi-stage, `python:3.13-slim-bookworm` (same as the hub), uid/gid 10001, code root-owned, `HOME=/tmp`, `HEALTHCHECK NONE` (Compose defines checks) | built from the repository root |

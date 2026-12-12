@@ -1,0 +1,38 @@
+{#- One catalogue card (shop/catalog.html and the `products` site block). `item` is a row of
+    app/services/shop.py catalog(): {product, available, offer_url}. Plain paths, not url_for: the
+    panel's draft preview renders this too and has no shop endpoints. `level` is the heading level of the
+    card title: 2 on the catalogue, 3 under a `products` block heading (sequential headings). -#}
+{% macro card(item, show_prices=True, level=2) %}
+  {% set p = item.product %}
+  <li class="shop-card">
+    <div class="shop-card-head">
+      <h{{ level }} class="shop-card-title">{{ p.name }}</h{{ level }}>
+      {% if item.available %}<span class="badge badge-success">{{ t("shop.available") }}</span>
+      {% else %}<span class="badge badge-warning">{{ t("shop.out_of_stock") }}</span>{% endif %}
+    </div>
+    {% if p.shop_description %}<p class="shop-card-text preserve-lines">{{ p.shop_description }}</p>{% endif %}
+    {% if show_prices %}
+    <div class="shop-price">
+      {% if p.price_usd is not none %}
+      <span class="shop-price-usd mono-num">{{ fmt_money(p.price_usd, "USD") }}</span>
+      {% set xmr = xmr_price(p.price_usd) %}
+      {% if xmr %}
+      <span class="shop-price-xmr mono-num">{{ t("price.approx_xmr", amount=xmr.amount) }}</span>
+      <span class="shop-price-note">{{ t("price.rate_as_of", when=fmt_dt(xmr.fetched_at)) }}</span>
+      {% else %}
+      <span class="shop-price-note">{{ t("shop.rate_unavailable") }}</span>
+      {% endif %}
+      {% else %}
+      <span class="shop-price-note">{{ t("shop.price_on_request") }}</span>
+      {% endif %}
+    </div>
+    {% endif %}
+    <div class="shop-card-actions">
+      {% if item.offer_url %}
+      <a class="btn btn-primary" href="{{ item.offer_url }}" rel="noopener noreferrer nofollow" target="_blank">{{ t("shop.buy_on_xmrbazaar") }}<span class="visually-hidden"> ({{ t("shop.opens_new_tab") }})</span></a>
+      {% else %}
+      <a class="btn" href="/contact">{{ t("shop.ask_availability") }}</a>
+      {% endif %}
+    </div>
+  </li>
+{% endmacro %}

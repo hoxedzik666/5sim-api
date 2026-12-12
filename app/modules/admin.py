@@ -18,6 +18,8 @@ from app.extensions import db
 from app.jobs import core as jobs
 from app.models import AppSetting, AuditEvent, Integration, Project, Schedule, User
 from app.modules import api, ui
+from app.services.site import DEFAULT_THEME as SITE_DEFAULT_THEME
+from app.services.site import THEME_PRESETS as SITE_THEME_PRESETS
 
 SETTINGS_SCHEMA = {
     "retention.jobs_days": F("int", min_value=1, max_value=3650, default=90),
@@ -40,7 +42,16 @@ SETTINGS_SCHEMA = {
     "shop.intro": F("text", max_len=1000, default=""),
     "shop.contact_links": F("text", max_len=2000, default=""),
     "shop.pgp_public_key": F("text", max_len=20000, default=""),
+    # Site builder (ADR-019) → app/services/site.py public_settings(); edited on /site/theme. The theme
+    # is a CSS class preset (no owner CSS: CSP style-src 'self').
+    "site.theme": F("str", choices=SITE_THEME_PRESETS, default=SITE_DEFAULT_THEME),
+    "site.brand_name": F("str", max_len=60, default=""),
+    "site.footer_text": F("text", max_len=500, default=""),
 }
+# Settings kept in `app_settings` but outside SETTINGS_SCHEMA (not in get_settings(), so
+# save_settings() never overwrites them): `platform.onboarding` belongs to app/modules/onboarding.py,
+# the XMR rate to the `price.refresh` job.
+
 
 
 # ── Users ────────────────────────────────────────────────────────────────────

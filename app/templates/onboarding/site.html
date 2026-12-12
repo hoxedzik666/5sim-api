@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{#- Onboarding step 2: site. Context: values {template, publish}, errors {"template": code}, pages
+    (existing SitePage rows: when there are any, no template is applied), templates (STARTER_TEMPLATES),
+    state. -#}
+{% block title %}{{ t("onboarding.step.site") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("onboarding.step.site"), t("onboarding.step.site.hint"), t("onboarding.title"), url_for('onboarding.index')) %}{% endcall %}
+<div class="panel"><div class="panel-body">
+<form method="post" class="form">
+  {{ m.csrf() }}
+  {{ m.form_error(errors, {"template": t("onboarding.template")}) }}
+  {% if pages %}
+    <p>{{ t("onboarding.site.pages_exist") }}</p>
+    <ul>{% for p in pages %}<li><a href="{{ url_for('ui.site_pages_detail', obj_id=p.id) }}">{{ p.title }}</a> <span class="subtle">/{{ p.slug }}</span></li>{% endfor %}</ul>
+  {% else %}
+  <fieldset>
+    <legend>{{ t("onboarding.template") }}</legend>
+    {% for name in templates %}
+    <label class="check" for="f-template-{{ name }}"><input type="radio" id="f-template-{{ name }}" name="template" value="{{ name }}"{% if values.template == name %} checked{% endif %}>
+      <span><strong>{{ t("site.starter." ~ name) }}</strong> — {{ t("site.starter." ~ name ~ ".hint") }}</span></label>
+    {% endfor %}
+  </fieldset>
+  {% endif %}
+  {{ m.checkbox("publish", t("onboarding.site.publish"), values.publish, t("onboarding.site.publish_help")) }}
+  {{ m.form_actions(t("onboarding.save_step"), url_for('onboarding.index')) }}
+</form>
+</div></div>
+{% endblock %}

@@ -1,0 +1,42 @@
+{% extends "crud/detail.html" %}
+{#- Site page detail (CRUD engine detail_template). Context: spec, obj (SitePage), page_data
+    (modules/site.py page_json: the allow-listed fields), can_publish (site.publish). -#}
+{% import "_macros.html" as m %}
+{% block detail %}
+<section class="panel" aria-labelledby="page-actions-heading">
+  <div class="panel-head"><h2 id="page-actions-heading">{{ t("site.page_actions") }}</h2></div>
+  <div class="panel-body">
+    <p>
+      {% if page_data.published %}{{ badge("true", "bool") }} {{ t("site.status.published") }} · <time datetime="{{ page_data.published_at }}">{{ fmt_dt(obj.published_at) }}</time>
+      {% else %}{{ t("site.status.draft") }}{% endif %}
+      {% if page_data.has_unpublished_changes %} · {{ t("site.status.unpublished_changes") }}{% endif %}
+    </p>
+    <div class="page-actions">
+      <a class="btn btn-primary" href="{{ url_for('ui.site_builder', page_id=obj.id) }}">{{ t("site.open_builder") }}</a>
+      <a class="btn" href="{{ url_for('ui.site_preview', page_id=obj.id) }}" target="_blank" rel="noopener">{{ t("site.preview") }}<span class="visually-hidden"> ({{ t("shop.opens_new_tab") }})</span></a>
+      {% if can_publish %}
+      <form method="post" action="{{ url_for('ui.site_publish', page_id=obj.id) }}" class="inline-form">
+        {{ m.csrf() }}<input type="hidden" name="updated_at" value="{{ page_data.updated_at }}">
+        <button type="submit" class="btn">{{ t("site.publish") }}</button>
+      </form>
+      {% if page_data.published %}
+      <form method="post" action="{{ url_for('ui.site_unpublish', page_id=obj.id) }}" class="inline-form" data-confirm="{{ t('site.confirm_unpublish') }}">
+        {{ m.csrf() }}<input type="hidden" name="updated_at" value="{{ page_data.updated_at }}">
+        <button type="submit" class="btn btn-ghost">{{ t("site.unpublish") }}</button>
+      </form>
+      {% endif %}
+      {% endif %}
+    </div>
+  </div>
+</section>
+<section class="panel">
+  <div class="panel-head"><h2>{{ t("section.details") }}</h2></div>
+  <div class="panel-body">
+    {{ m.kv([(t("field.title"), page_data.title), (t("field.slug"), page_data.slug), (t("site.public_url"), page_data.url),
+             (t("field.kind"), t("site.kind." ~ page_data.kind)), (t("field.is_home"), t("bool." ~ (page_data.is_home | lower))),
+             (t("field.show_in_nav"), t("bool." ~ (page_data.show_in_nav | lower))), (t("field.nav_order"), page_data.nav_order),
+             (t("field.seo_title"), page_data.seo_title), (t("field.seo_description"), page_data.seo_description),
+             (t("site.block_count"), page_data.block_count)]) }}
+  </div>
+</section>
+{% endblock %}

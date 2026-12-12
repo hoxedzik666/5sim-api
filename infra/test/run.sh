@@ -37,13 +37,16 @@
 # container. The repository must be world-readable (containers run as other uids and the images COPY
 # the files with their modes): a checkout made under umask 007/077 is refused with the fix to run.
 #
-# Safety: compose project name is fixed to "v2test"; nothing outside it is created or removed. The
+# Safety: compose project name defaults to "v2test" and may use a unique v2test-* suffix; nothing
+# outside that project is created or removed. The
 # real ../.env, infra/secrets/, infra/mgmt/tls/ and waf/keys/ are never read or written.
 set -uo pipefail
 umask 077
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-PROJECT=v2test
+PROJECT=${V2TEST_PROJECT:-v2test}
+[[ $PROJECT =~ ^v2test(-[a-z0-9][a-z0-9-]{0,40})?$ ]] || { echo "run.sh: V2TEST_PROJECT must be v2test or a v2test-* name" >&2; exit 2; }
+export V2TEST_PROJECT=$PROJECT
 V2TEST_DIR=${V2TEST_DIR:-${TMPDIR:-/tmp}/v2test-infra}
 TAG=${V2TEST_TAG:-v2test}
 PUBLIC_HOST=${PUBLIC_HOST:-shop.example.com}
@@ -66,7 +69,7 @@ in_git_tree() {
     git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1
 }
 guard() {
-    [[ $PROJECT == v2test* ]] || die "project name must start with v2test"
+    [[ $PROJECT =~ ^v2test(-[a-z0-9][a-z0-9-]{0,40})?$ ]] || die "project name must be v2test or start with v2test-"
     in_git_tree "$V2TEST_DIR" && die "V2TEST_DIR=$V2TEST_DIR is inside a git work tree; choose a scratch directory outside"
     command -v docker >/dev/null || die "docker not found"
     docker info >/dev/null 2>&1 || die "docker daemon not reachable"
@@ -401,7 +404,7 @@ cmd_down() {
     guard
     log "compose down (project $PROJECT; containers, networks and volumes of this project only)"
     [[ -f $V2TEST_DIR/compose.env ]] || die "no $V2TEST_DIR/compose.env (nothing to take down?)"
-    docker rm -f v2test-spoof v2test-mgmt-strict v2test-mgmt-probe >/dev/null 2>&1 || true
+    docker rm -f "${PROJECT}-spoof" "${PROJECT}-mgmt-strict" "${PROJECT}-mgmt-probe" >/dev/null 2>&1 || true
     dc --profile v2test-disabled down -v --remove-orphans 2>&1 | tail -40
     if [[ ${1:-} == --purge ]]; then
         rm -rf -- "$V2TEST_DIR" && echo "removed $V2TEST_DIR"
@@ -627,7 +630,7 @@ for l in sys.stdin:
     ok "$([[ $line == *'"client_ip":"198.51.100.23"'* ]]; echo $?)" 3.5 "CF-Connecting-IP from 172.30.0.10 is the logged client IP (positive control)" "$line"
 
     m=$(rand_hex 6)
-    docker run --rm --name v2test-spoof --network "${PROJECT}_edge" --ip 172.30.0.31 --read-only --cap-drop ALL \
+    docker run --rm --name "${PROJECT}-spoof" --network "${PROJECT}_edge" --ip 172.30.0.31 --read-only --cap-drop ALL \
         --security-opt no-new-privileges:true --user 65534:65534 -v "$REPO/infra/test/probe.py:/p.py:ro" \
         python:3.13-slim-bookworm python /p.py http GET "http://172.30.0.20:8080/contact/v2test-spoof-$m" \
         -H "Host: $PUBLIC_HOST" -H "CF-Connecting-IP: 203.0.113.66" -H "CF-Ray: $(ray)" >/dev/null 2>&1
@@ -687,20 +690,20 @@ t4_mgmt() {
 
     # The UNMODIFIED infra/mgmt/nginx.conf: a client that is not in 10.66.0.0/24 gets 403 even
     # with a valid certificate (address layer, fail closed). One-off container on mgmt-ingress.
-    docker rm -f v2test-mgmt-strict v2test-mgmt-probe >/dev/null 2>&1
-    docker run -d --name v2test-mgmt-strict --network "${PROJECT}_mgmt-ingress" --read-only --cap-drop ALL \
+    docker rm -f "${PROJECT}-mgmt-strict" "${PROJECT}-mgmt-probe" >/dev/null 2>&1
+    docker run -d --name "${PROJECT}-mgmt-strict" --network "${PROJECT}_mgmt-ingress" --read-only --cap-drop ALL \
         --security-opt no-new-privileges:true --tmpfs /tmp:size=16m --user 65534:65534 \
         -v "$REPO/infra/mgmt/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro" \
         -v "$V2TEST_DIR/tls:/etc/openresty/mgmt-tls:ro" "waf-gateway:$TAG" >/dev/null
     sleep 3
-    local sip; sip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"${PROJECT}_mgmt-ingress\").IPAddress}}" v2test-mgmt-strict)
-    out=$(docker run --rm --name v2test-mgmt-probe --network "${PROJECT}_mgmt-ingress" --read-only --cap-drop ALL \
+    local sip; sip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"${PROJECT}_mgmt-ingress\").IPAddress}}" "${PROJECT}-mgmt-strict")
+    out=$(docker run --rm --name "${PROJECT}-mgmt-probe" --network "${PROJECT}_mgmt-ingress" --read-only --cap-drop ALL \
         --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" -e V2TEST_MGMT_ADDR="$sip" -e V2TEST_MGMT_PORT=8443 \
         -v "$REPO/infra/test/mgmt_client.py:/m.py:ro" -v "$V2TEST_DIR/clients:/c:ro" -v "$V2TEST_DIR/tls:/t:ro" \
         python:3.13-slim-bookworm python /m.py tls --sni waf.internal --path /login --ca /t/server-ca.crt \
         --cert /c/owner-laptop.crt --key /c/owner-laptop.key 2>&1 | tail -1)
-    local strict_log; strict_log=$(docker logs v2test-mgmt-strict 2>&1 | grep -E 'emerg|forbidden|"status"' | tail -2 | tr '\n' ' ')
-    docker rm -f v2test-mgmt-strict >/dev/null 2>&1
+    local strict_log; strict_log=$(docker logs "${PROJECT}-mgmt-strict" 2>&1 | grep -E 'emerg|forbidden|"status"' | tail -2 | tr '\n' ' ')
+    docker rm -f "${PROJECT}-mgmt-strict" >/dev/null 2>&1
     ok "$([[ $(jf "$out" status) == 403 ]]; echo $?)" 4.10 "unmodified mgmt nginx.conf: valid cert from outside 10.66.0.0/24 -> 403 (address layer)" "$out | $strict_log"
 }
 

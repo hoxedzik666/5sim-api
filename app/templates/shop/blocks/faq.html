@@ -1,0 +1,10 @@
+{#- faq: heading, items [{q, a}] as native <details> (no JS). -#}
+{% if d.heading %}<h2>{{ d.heading }}</h2>{% endif %}
+<div class="site-faq">
+  {% for it in d["items"] %}
+  <details class="site-faq-item">
+    <summary>{{ it.q }}</summary>
+    {% for p in it.a | site_paragraphs %}<p class="preserve-lines">{{ p }}</p>{% endfor %}
+  </details>
+  {% endfor %}
+</div>

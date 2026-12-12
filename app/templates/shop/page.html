@@ -1,0 +1,23 @@
+{% extends "shop/_layout.html" %}
+{#- A site page (ADR-019 §3.4): the published blocks on the shop, the draft blocks in the panel preview
+    (site/preview.html extends this). Context: page (SitePage), blocks (app/services/site.py
+    prepare_blocks: {type, id, data, + items for products, links/has_pgp for contact}), plus the layout
+    context. Every owner text is plain text and autoescaped; nothing here uses |safe. Block types come
+    from the server allow-list, so the include path is always one of shop/blocks/<type>.html. -#}
+{% block title %}{{ page.seo_title or page.title }}{% endblock %}
+{% block meta %}{% if page.seo_description %}<meta name="description" content="{{ page.seo_description }}">{% endif %}{% endblock %}
+{% block content %}
+{#- Exactly one h1: the first block's hero heading, otherwise the page title (visually hidden). -#}
+{% if not (blocks and blocks[0].type == "hero" and blocks[0].data.heading) %}<h1 class="visually-hidden">{{ page.title }}</h1>{% endif %}
+<div class="site-page site-kind-{{ page.kind }}">
+{% for b in blocks %}
+  {% set d = b.data %}
+  {% set is_first = loop.first %}
+  <section class="site-block site-block-{{ b.type }}" id="{{ b.id }}">
+    {% include "shop/blocks/" ~ b.type ~ ".html" %}
+  </section>
+{% else %}
+  <div class="shop-empty"><p>{{ t("site.page_empty") }}</p></div>
+{% endfor %}
+</div>
+{% endblock %}

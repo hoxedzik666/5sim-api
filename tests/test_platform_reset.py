@@ -21,6 +21,7 @@ from app.models import (
     Product,
     Project,
     Role,
+    SitePage,
     StockItem,
     User,
 )
@@ -65,6 +66,7 @@ def seed(app, owner_id: int) -> dict[str, int]:
         db.session.add(Project(slug=platform_reset.DEFAULT_PROJECT_SLUG, name="5sim API"))
         db.session.add(Project(slug="extra", name="Extra project"))
         db.session.add(AppSetting(key="shop.title", value="Night Market"))
+        db.session.add(SitePage(slug="home", title="Home", kind="landing", is_home=True, draft_blocks=[]))
         other = db.session.get(User, other_id)
         audit.record("test.event", "user", other_id, {"n": 1}, actor=other)
         db.session.commit()
@@ -99,6 +101,7 @@ def test_preview_counts_what_would_go(app, owner):
         counts = platform_reset.preview(db.session.get(User, uid))
     assert counts["products"] == 1 and counts["stock_items"] == 2 and counts["users"] == 1
     assert counts["integrations"] == 1 and counts["projects"] == 1 and counts["app_settings"] >= 1
+    assert counts["site_pages"] == 1
 
 
 # ── Refusals: nothing is deleted ────────────────────────────────────────────
@@ -231,7 +234,7 @@ def test_reset_wipes_the_data_keeps_one_account_and_signs_out(app, owner, fake_b
     signin = client.get(resp.headers["Location"]).get_data(as_text=True)  # the sign-in page says what happened
     assert "The platform was reset" in signin or "Platforma została zresetowana" in signin
 
-    for model in (Product, StockItem, DeliveryLink, Integration, Job):
+    for model in (Product, StockItem, DeliveryLink, Integration, Job, SitePage):
         assert count(app, model) == 0, model
     assert count(app, User) == 1 and count(app, Project) == 1  # the default project stays
     assert count(app, Role) >= 3

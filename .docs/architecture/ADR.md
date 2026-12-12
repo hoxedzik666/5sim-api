@@ -397,3 +397,29 @@ rejected by mgmt-gateway). Rollback: restore the previous `infra/mgmt/nginx.conf
 and remove `waf-mgmt`/`mgmtgw`; apps with `plane` are ignored by a gateway that predates the field
 only after removing them (older gateways reject the unknown field, so publish such a registry only
 after both gateways run this version).
+
+## ADR-019: One installer, a first-run onboarding and a block-based site builder (2026-12-12)
+
+**Status:** Accepted by the owner (2026-12-12); in implementation. Contract:
+[`PLATFORM_INSTALLER_AND_SITE_BUILDER.md`](PLATFORM_INSTALLER_AND_SITE_BUILDER.md).
+
+**Context.** Bringing the platform up on a VPS meant following the owner runbook in `infra/README.md`
+by hand (bootstrap, secrets, signing key, PKI, registry, phased `compose up`), and the hub had no
+place to compose a business landing page: the shop showed a fixed catalogue with four text settings.
+
+**Decision.**
+- `install.sh` (repo root) orchestrates the existing pieces (`bootstrap-debian13.sh`, `setup_env.py`,
+  `panels.waf_panel.keys`, `pki.sh`, `infra/compose.yml`) in resumable phases, asks in the terminal only
+  for values it cannot generate, runs post-install checks and hands over to the browser. It does not
+  run the reverting host steps (WireGuard, sshd, nftables) or publish the WAF config: those stay explicit
+  owner steps and are printed as next steps.
+- After the first admin, the hub panel requires an onboarding checklist (shop, site, infrastructure).
+- Site pages are typed JSON blocks validated against an allow-list and rendered server-side by the shop
+  process. No owner-supplied HTML, CSS or JS: CSP stays `'self'`, stored XSS has no input. The editor uses
+  the vendored Bootstrap 5 + jQuery with AJAX and works without JavaScript (owner choice over React).
+- New public paths `/shop` and `/p/<slug>` are added to the WAF `hub` app; builder and onboarding routes
+  exist only in the panel role (management plane).
+
+**Consequences.** One command plus the browser replaces most of the runbook; the PKI passphrases and
+the Cloudflare token are still typed by the owner. Pages cannot embed images or custom scripts in v1.
+Published pages are indexable and cached for 60 s, unlike the rest of the shop.

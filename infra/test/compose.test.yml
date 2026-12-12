@@ -19,7 +19,7 @@
 #  - bridge names  -> v2t-* (the daemon is shared; br-* names stay free for the real stack)
 # Relative paths resolve from infra/ (the first compose file's directory).
 
-name: v2test
+name: ${V2TEST_PROJECT:-v2test}
 
 services:
   cloudflared:
@@ -91,11 +91,11 @@ services:
 
   infra-admin:
     environment:
-      COMPOSE_PROJECT: v2test          # network names are v2test_<net> (drift view on /networks)
+      COMPOSE_PROJECT: ${V2TEST_PROJECT:-v2test}          # network names use the isolated test project
 
   infra-status:
     environment:
-      COMPOSE_PROJECT: v2test          # equals this overlay's `name:`
+      COMPOSE_PROJECT: ${V2TEST_PROJECT:-v2test}          # equals this overlay's `name:`
     volumes:
       - ${V2TEST_DIR:?}/host-status:/host-status:ro
 
@@ -144,6 +144,6 @@ networks:
 
 volumes:
   # Fresh, project-owned volumes instead of the owner's external hub volumes.
-  postgres_data: {external: false, name: v2test_postgres_data}
-  hub_backups: {external: false, name: v2test_hub_backups}
-  hub_sessions: {name: v2test_hub_sessions}
+  postgres_data: {external: false, name: "${V2TEST_PROJECT:-v2test}_postgres_data"}
+  hub_backups: {external: false, name: "${V2TEST_PROJECT:-v2test}_hub_backups"}
+  hub_sessions: {name: "${V2TEST_PROJECT:-v2test}_hub_sessions"}

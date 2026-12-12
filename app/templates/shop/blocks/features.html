@@ -1,0 +1,13 @@
+{#- features: heading, items [{icon, title, body}]. Grid: 1 / 2 / 3 columns (site.css). Item titles are
+    h3 under the block heading and h2 without one (sequential headings). -#}
+{% set hx = "h3" if d.heading else "h2" %}
+{% if d.heading %}<h2>{{ d.heading }}</h2>{% endif %}
+<ul class="site-features" role="list">
+  {% for it in d["items"] %}
+  <li class="site-feature">
+    {% if it.icon %}<i class="bi bi-{{ it.icon }}" aria-hidden="true"></i>{% endif %}
+    {% if it.title %}<{{ hx }}>{{ it.title }}</{{ hx }}>{% endif %}
+    {% for p in it.body | site_paragraphs %}<p class="preserve-lines">{{ p }}</p>{% endfor %}
+  </li>
+  {% endfor %}
+</ul>

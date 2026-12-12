@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% import "setup/_macros.html" as s with context %}
+{#- Onboarding step 3: infrastructure. Context: checks (read-only environment checks), errors
+    {confirmation: "required"}, confirmations (confirm_waf, confirm_owners, confirm_backups: all
+    required), values (the posted form), state. Nothing here changes the WAF or the host. -#}
+{% block title %}{{ t("onboarding.step.infra") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("onboarding.step.infra"), t("onboarding.step.infra.hint"), t("onboarding.title"), url_for('onboarding.index')) %}{% endcall %}
+{{ s.check_list(checks, s.SERVICE_CHECKS, t("setup.checks.services")) }}
+{{ s.check_list(checks, s.CONFIG_CHECKS, t("setup.checks.config")) }}
+<div class="panel"><div class="panel-body">
+<form method="post" class="form">
+  {{ m.csrf() }}
+  {% set labels = {} %}{% for c in confirmations %}{% set _ = labels.update({c: t("onboarding.infra." ~ c)}) %}{% endfor %}
+  {{ m.form_error(errors, labels) }}
+  {% for c in confirmations %}
+  <div class="field{% if errors.get(c) %} has-error{% endif %}">
+    <label class="check" for="f-{{ c }}"><input type="checkbox" id="f-{{ c }}" name="{{ c }}" value="1" required{% if values.get(c) %} checked{% endif %}> <span>{{ t("onboarding.infra." ~ c) }}</span></label>
+    <div class="help">{{ t("onboarding.infra." ~ c ~ ".help") }}</div>
+    {% if errors.get(c) %}<div class="error" id="e-{{ c }}">{{ t("error.required") }}</div>{% endif %}
+  </div>
+  {% endfor %}
+  {{ m.form_actions(t("onboarding.save_step"), url_for('onboarding.index')) }}
+</form>
+</div></div>
+{% endblock %}

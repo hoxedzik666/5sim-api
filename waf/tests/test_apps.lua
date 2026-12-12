@@ -48,6 +48,25 @@ function T.example_file_validates(t)
   t.eq(ok, true, table.concat(errs or {}, " | "))
 end
 
+-- ADR-019: the shipped registry proxies the published site pages and the catalogue, but never the
+-- panel-only site builder / onboarding routes or the denied admin/API prefixes.
+function T.example_file_site_builder_paths(t)
+  local f = assert(io.open(t.root .. "/apps/apps.example.json", "rb"))
+  local text = f:read("*a"); f:close()
+  local c = assert(apps.compile(assert(json.decode(text)), "public"))
+  local hub = c.by_id.hub
+  for _, p in ipairs({ "/", "/shop", "/p/about", "/p/o-nas", "/contact", "/d/abc", "/static/css/site.css" }) do
+    t.eq(apps.path_public(hub, p), true, "public: " .. p)
+    t.eq(apps.path_denied(hub, p), false, "not denied: " .. p)
+  end
+  for _, p in ipairs({ "/site/pages/", "/site/theme", "/onboarding/", "/setup/", "/shop/x", "/p" }) do
+    t.eq(apps.path_public(hub, p), false, "not public: " .. p)
+  end
+  for _, p in ipairs({ "/api/v1/site/pages", "/admin" }) do
+    t.eq(apps.path_denied(hub, p), true, "denied: " .. p)
+  end
+end
+
 function T.rejects_bad_top_level(t)
   rejects(t, nil, "registry must be an object")
   rejects(t, "x", "registry must be an object")

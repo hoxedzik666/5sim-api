@@ -69,6 +69,19 @@ def _clean(app):
         db.session.remove()
 
 
+ONBOARDING_DONE = '{"shop": null, "site": null, "infra": null, "completed_at": "2026-12-12T00:00:00+00:00"}'
+
+
+@pytest.fixture(autouse=True)
+def _onboarding_completed(app, _clean):
+    """Most tests are about an existing install: migration 0012 marks those as onboarded, so the panel
+    does not redirect admins to /onboarding/. tests/test_onboarding.py deletes this row (pending)."""
+    with app.app_context():
+        db.session.execute(text("INSERT INTO app_settings (key, value, updated_at) "
+                                "VALUES ('platform.onboarding', CAST(:v AS jsonb), now())"), {"v": ONBOARDING_DONE})
+        db.session.commit()
+
+
 @pytest.fixture(autouse=True)
 def _no_redis_auth_probe(monkeypatch):
     """The /setup checks probe Redis over a real socket; no test does that."""
@@ -145,6 +158,9 @@ class Session:
 
     def patch(self, path, **kw):
         return self._send("patch", path, **kw)
+
+    def put(self, path, **kw):
+        return self._send("put", path, **kw)
 
     def delete(self, path, **kw):
         return self._send("delete", path, **kw)

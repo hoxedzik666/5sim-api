@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% import "setup/_macros.html" as s with context %}
+{#- First-run checklist (ADR-019 §2). Context: state {"shop", "site", "infra", "completed_at": ISO | None},
+    steps [{key, done, at, url, label_key}], checks (setup.run_checks: states and i18n keys, never
+    values). Additional: can_finish and readiness_blocked. -#}
+{% block title %}{{ t("onboarding.title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("onboarding.title"), t("onboarding.lead")) %}{% endcall %}
+
+{% if state.completed_at %}<div class="flash flash-success" role="status">{{ t("onboarding.already_completed") }}</div>{% endif %}
+
+<section class="panel" aria-labelledby="onboarding-steps-heading">
+  <div class="panel-head"><h2 id="onboarding-steps-heading">{{ t("onboarding.steps") }}</h2></div>
+  <div class="panel-body">
+    <ol class="steps onboarding-steps">
+      {% for step in steps %}
+      <li class="onboarding-step{% if step.done %} is-done{% endif %}">
+        <i class="bi {{ 'bi-check-circle-fill' if step.done else 'bi-circle' }}" aria-hidden="true"></i>
+        <a href="{{ step.url }}">{{ t(step.label_key) }}</a>
+        <span class="subtle">{{ t("onboarding.step." ~ step.key ~ ".hint") }}</span>
+        {% if step.done %}<span class="visually-hidden"> ({{ t("onboarding.done") }})</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    <form method="post" action="{{ url_for('onboarding.finish') }}">
+      {{ m.csrf() }}
+      <button type="submit" class="btn btn-primary"{% if not can_finish %} disabled aria-describedby="finish-help"{% endif %}>{{ t("onboarding.finish") }}</button>
+      {% if not can_finish %}<p class="help" id="finish-help">{{ t("onboarding.finish_help") }}</p>{% endif %}
+      {% if readiness_blocked %}<p class="error" role="alert">{{ t("setup.security.blocking") }}</p>{% endif %}
+    </form>
+  </div>
+</section>
+
+{{ s.check_list(checks, s.SERVICE_CHECKS, t("setup.checks.services")) }}
+{{ s.check_list(checks, s.CONFIG_CHECKS, t("setup.checks.config")) }}
+{% endblock %}

@@ -181,3 +181,67 @@ File: https://www.figma.com/design/6tXSvnBYsRrDgLTqghpTIQ (team "Magiczny's team
   `prefers-reduced-motion` is honoured (own check for the jQuery `.animate()` calls; the existing
   global CSS rule in `app.css` already zeroes transitions/CSS animations, which covers `.is-pulse`
   and the Bootstrap modal fade).
+
+## 8. Public site: theme presets and blocks (ADR-019)
+
+Files: `app/static/css/site.css` (CSS only, loaded by `shop/_layout.html` after `app.css`; the
+panel's draft preview uses the same layout), `app/templates/shop/page.html`,
+`app/templates/shop/blocks/<type>.html`, `app/templates/shop/_product_card.html`. The shop process
+loads no new JavaScript (only `app.js`, as before) and no external fonts (CSP `font-src 'self'`): type
+stays on `--font-sans`.
+
+### Presets
+
+The setting `site.theme` puts one class on `<body>`: `site-theme-obsidian` (default), `-light`,
+`-ocean`, `-forest`, `-sunset`. The class redefines the semantic tokens of §1 (`--color-*`,
+`--shadow-*`, `--bg-glow-*`), all opaque except the `-soft`/`-border` tints. `<html data-theme>` is
+`light` for `light`/`sunset` and `dark` otherwise, so the canvas colour scheme matches.
+
+Component tokens on `:root` (`--button-primary-bg: var(--color-primary-bg)`, `--focus-ring`, …) are
+resolved on `:root` and inherited as finished values, so redefining a semantic token lower in the
+tree does not reach them. `.shop-body` therefore re-declares every component token the shop uses
+(buttons, inputs, cards, tables, focus ring, logo/accent gradients, the few `--bs-*` ones); a new
+component token used on the shop must be added there too.
+
+Contrast (WCAG 2.x relative luminance, computed from the hex values in `site.css`; body text needs
+4.5:1, the field border 3:1):
+
+| Preset | bg / surface | text on bg | text on surface | muted on bg | muted on surface | subtle on bg | link on bg | button text on accent | field border on bg |
+|---|---|---|---|---|---|---|---|---|---|
+| `obsidian` | `#0d0f14` / `#161922` | 15.9 | 14.6 | 8.2 | 7.5 | 7.0 | 8.0 | 5.2 | 4.0 |
+| `light` | `#f7f7fb` / `#ffffff` | 16.4 | 17.5 | 6.9 | 7.4 | 5.8 | 6.7 | 6.6 | 3.5 |
+| `ocean` | `#071a2b` / `#0c2438` | 15.4 | 13.8 | 9.4 | 8.4 | 7.7 | 10.0 | 8.8 | 4.6 |
+| `forest` | `#0c1a14` / `#11241b` | 15.6 | 14.2 | 9.6 | 8.7 | 8.0 | 11.0 | 8.3 | 4.7 |
+| `sunset` | `#fff7f0` / `#ffffff` | 16.3 | 17.2 | 7.4 | 7.9 | 6.1 | 5.3 | 5.2 | 3.7 |
+
+"Button text on accent" is `--color-on-primary` on `--color-primary-bg`; the hover end of the
+gradient (`--color-primary-bg-hover`) has a higher ratio in every preset. Ocean and forest use dark
+text on a light accent, the other three white text. Status colours: the light presets reuse the
+panel's light values (§1), the dark presets the panel's dark ones (ocean/forest use lighter
+`--color-danger`/`--color-info`).
+
+The panel theme picker (`site/theme.html`) loads `site.css` for its `.site-theme-swatch` spans, which
+carry the preset class and show its background, text and accent colour next to the name.
+
+### Blocks
+
+| Block | Markup | Layout |
+|---|---|---|
+| hero | `.site-hero.site-align-{start,center}`; `h1` when it is the first block, else `h2`; `.site-lead`; `.site-actions` with `.btn-primary` + `.btn` | heading `text-wrap: balance`, at most `--site-hero-measure` (20ch), size `--site-hero-title` (clamp 2–3.5rem) |
+| text | `h2` + `<p class="preserve-lines">` per paragraph | line length `--site-measure` (65ch) |
+| features | `ul.site-features[role=list]` > `li.site-feature` (icon in a tinted box, title, body) | 1 column, 2 from 768px, 3 from 1024px |
+| products | the catalogue's `.shop-grid` + `card(item, show_prices, level)` from `_product_card.html` | card titles are `h3` under the block heading, `h2` without one |
+| steps | `ol.site-steps[role=list]` > `li.site-step`, number from a CSS counter in `--color-primary-bg` | 1 column, 2 from 768px, auto-fit 16rem from 1024px |
+| faq | `<details class="site-faq-item"><summary>` (no JS), +/− marker in CSS | max 48rem |
+| cta | `.site-cta` band (surface + accent tint), centred | |
+| contact | `h2`, text, `.kv` of the shop's contact links, Contact / PGP buttons | |
+| divider | `hr.site-divider` | |
+
+Rules: exactly one `h1` per page (the first block's hero heading, otherwise a visually hidden page
+title); headings sequential (item titles drop to `h2` when the block has no heading); every owner
+text is plain text, autoescaped, never `|safe`; no inline `style`. Breakpoints 375 / 768 (48rem) /
+1024 (64rem) / 1440; `.shop-body { overflow-x: clip }` and `overflow-wrap: anywhere` on headings
+keep long words from causing horizontal scroll. Nothing in `site.css` animates; the global
+`prefers-reduced-motion` rule of `app.css` still applies. Focus uses the theme's `--focus-ring`.
+Section spacing `--site-section-gap`, card padding `--site-card-pad` (component tokens declared on
+`.shop-body` in `site.css`).

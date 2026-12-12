@@ -7,8 +7,9 @@
 #   bootstrap-debian13.sh --apply --confirm <ssh-harden|ssh-listen-wg|nftables>
 #
 # Default steps (safe on a running host):
-#   packages      apt: ca-certificates curl gnupg jq wireguard-tools nftables restic unattended-upgrades
-#                 apt-listchanges chrony needrestart (+ fail2ban with --with-fail2ban)
+#   packages      apt: ca-certificates curl gnupg jq openssl python3 git openssh-client sudo
+#                 wireguard-tools nftables restic unattended-upgrades apt-listchanges chrony needrestart
+#                 (+ fail2ban with --with-fail2ban)
 #   docker        Docker CE + buildx + compose plugin from download.docker.com (signed-by keyring,
 #                 fingerprint checked)
 #   docker-daemon /etc/docker/daemon.json (docker-daemon.json) + docker-after-wg.conf drop-in; reload;
@@ -164,7 +165,11 @@ log "steps: $STEPS"
 # ---------------------------------------------------------------- packages
 if step_selected packages; then
     log "[packages]"
-    pkgs=(ca-certificates curl gnupg jq wireguard-tools nftables restic unattended-upgrades apt-listchanges chrony needrestart)
+    # These are used directly by this bootstrap, the deploy/test tooling, or owner PKI/key setup.
+    # Install them explicitly because minimal Debian images do not guarantee sudo, ssh-keygen,
+    # Python 3, OpenSSL, or git are present.
+    pkgs=(ca-certificates curl gnupg jq openssl python3 git openssh-client sudo
+          wireguard-tools nftables restic unattended-upgrades apt-listchanges chrony needrestart)
     (( WITH_FAIL2BAN == 1 )) && pkgs+=(fail2ban python3-systemd)
     missing=()
     for p in "${pkgs[@]}"; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p"); done

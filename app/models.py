@@ -338,6 +338,41 @@ class ProductAction(TimestampMixin, Model):
         return str((self.config or {}).get("text", ""))
 
 
+class SitePage(TimestampMixin, Model):
+    """A page of the public site built from typed blocks (ADR-019, migration 0012).
+
+    The panel edits `draft_blocks`; publishing copies them to `published_blocks`, which is the only
+    version the shop process (HUB_ROLE=shop) renders. Both lists are normalised by
+    `app.services.site.validate_blocks` before they are stored.
+    """
+    __tablename__ = "site_pages"
+    __table_args__ = (
+        # At most one home page (partial unique index).
+        Index("uq_site_pages_home", "is_home", unique=True, postgresql_where=text("is_home")),
+        CheckConstraint("kind IN ('landing', 'shop', 'custom')", name="ck_site_pages_kind"),
+        CheckConstraint("slug ~ '^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$'", name="ck_site_pages_slug"),
+    )
+    id: Mapped[int] = mapped_column(PK, primary_key=True)
+    slug: Mapped[str] = mapped_column(String(60), unique=True)
+    title: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(20), default="custom", server_default="custom")
+    is_home: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    show_in_nav: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    nav_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    seo_title: Mapped[str] = mapped_column(String(70), default="", server_default="")
+    seo_description: Mapped[str] = mapped_column(String(160), default="", server_default="")
+    draft_blocks: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list,
+                                                                server_default=text("'[]'::jsonb"))
+    published_blocks: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+    @property
+    def is_published(self) -> bool:
+        return self.published_blocks is not None and self.published_at is not None
+
+
 class ApiToken(TimestampMixin, Model):
     """Machine credential for `POST /api/v1/external/links` (stage F). Only the SHA-256 of the raw
     token is stored; the raw value is shown once, on the page that created it."""
@@ -357,6 +392,6 @@ class ApiToken(TimestampMixin, Model):
 
 __all__ = [
     "Alert", "ApiToken", "AppSetting", "AuditEvent", "DeliveryLink", "Integration", "Job", "NotificationChannel",
-    "Product", "ProductAction", "Project", "Role", "Schedule", "SecretRef", "StockItem", "User",
+    "Product", "ProductAction", "Project", "Role", "Schedule", "SecretRef", "SitePage", "StockItem", "User",
     "user_roles",
 ]

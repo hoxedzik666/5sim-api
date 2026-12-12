@@ -1,0 +1,33 @@
+# Example answers for infra/installer/install.sh (`./install.sh --answers FILE`). KEY=VALUE per line,
+# parsed against an allow-list, never sourced. NO SECRETS here: the Cloudflare tunnel token and the PKI
+# passphrases are typed on the terminal and never stored in this file.
+# An empty value means "use the default" (EXTRA_HOSTS and ADMIN_USER: empty = none).
+#
+# This example is a LAB install (no tunnel; management gateway on loopback, reached with ssh -L).
+# For production use MODE=tunnel, your real domain and WG_ADDR=10.66.0.1 (the default for tunnel).
+
+# Public shop domain (lowercase FQDN). Tunnel mode refuses reserved names like *.example.com.
+PUBLIC_HOST=shop.example.com
+# Extra public hosts for the hub app, comma-separated; a prefix ending in a dot is put in front of
+# PUBLIC_HOST (www. -> www.shop.example.com).
+EXTRA_HOSTS=
+# Owner e-mail: hub ADMIN_EMAIL and the infra-admin owner account.
+OWNER_EMAIL=owner@example.com
+# tunnel (production: Cloudflare tunnel, WireGuard management) | lab (no tunnel, loopback management)
+MODE=lab
+# monitor (default; new installs start here) | challenge | enforce
+WAF_MODE=monitor
+# Address mgmt-gateway publishes 443 on: 10.66.0.1 (tunnel, WireGuard) or 127.0.0.1 (lab).
+WG_ADDR=127.0.0.1
+# Your Linux admin login; used only in the printed ssh-harden / ssh -L commands.
+ADMIN_USER=
+# Hub database name and user (defaults hub / hub). Must match ../.env if it already sets them.
+POSTGRES_DB=hub
+POSTGRES_USER=hub
+# Id of the WAF config signing key (default platform-<yyyymmdd>, fixed once stored).
+WAF_KEY_ID=
+# Name of the first device certificate (PKCS#12) for the management plane (default owner-laptop).
+DEVICE_NAME=
+# External hub volumes (lab defaults include _lab_; tunnel defaults match production Compose names).
+HUB_PG_VOLUME=
+HUB_BACKUPS_VOLUME=

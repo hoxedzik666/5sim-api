@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{#- Site theme and brand (ADR-019 §3.1). Context: values {"site.theme", "site.brand_name",
+    "site.footer_text"}, errors, presets (THEME_PRESETS), can_save (site.publish: the change is live at
+    once, so operators see the form read-only). -#}
+{% block title %}{{ t("site.theme_title") }}{% endblock %}
+{% block content %}
+{#- The swatches carry the preset classes of the public site; its stylesheet gives them their colours. -#}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/site.css') }}">
+{% call m.page_head(t("site.theme_title"), t("site.theme_lead"), t("entity.site_pages.plural"), url_for('ui.site_pages_list')) %}{% endcall %}
+<div class="panel"><div class="panel-body">
+<form method="post" class="form">
+  {{ m.csrf() }}
+  {{ m.form_error(errors, {"site.theme": t("site.field.theme"), "site.brand_name": t("site.field.brand_name"), "site.footer_text": t("site.field.footer_text")}) }}
+  <fieldset class="site-theme-presets"{% if not can_save %} disabled{% endif %}>
+    <legend>{{ t("site.field.theme") }}</legend>
+    {% for p in presets %}
+    <label class="check" for="f-theme-{{ p }}"><input type="radio" id="f-theme-{{ p }}" name="site.theme" value="{{ p }}"{% if values.get("site.theme") == p %} checked{% endif %}> <span class="site-theme-swatch site-theme-{{ p }}" aria-hidden="true"></span> <span>{{ t("site.theme." ~ p) }}</span></label>
+    {% endfor %}
+  </fieldset>
+  {{ m.field("site.brand_name", t("site.field.brand_name"), values.get("site.brand_name"), errors, help=t("site.help.brand_name"), attrs='maxlength="60"' ~ ('' if can_save else ' disabled')) }}
+  {{ m.field("site.footer_text", t("site.field.footer_text"), values.get("site.footer_text"), errors, "textarea", attrs='maxlength="500" rows="3"' ~ ('' if can_save else ' disabled')) }}
+  {% if can_save %}{{ m.form_actions(t("action.save")) }}{% else %}<p class="subtle">{{ t("site.theme_admin_only") }}</p>{% endif %}
+</form>
+</div></div>
+{% endblock %}

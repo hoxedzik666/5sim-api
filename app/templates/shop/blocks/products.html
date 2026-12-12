@@ -1,0 +1,11 @@
+{#- products: heading, limit, show_prices; b["items"] = live catalogue rows (prepare_blocks). -#}
+{% import "shop/_product_card.html" as cards with context %}
+{% if d.heading %}<h2>{{ d.heading }}</h2>{% endif %}
+{% if b["items"] %}
+<ul class="shop-grid" role="list">
+  {% for item in b["items"] %}{{ cards.card(item, d.show_prices, 3 if d.heading else 2) }}{% endfor %}
+</ul>
+<p class="site-actions"><a class="btn" href="/shop">{{ t("site.all_products") }}</a></p>
+{% else %}
+<p class="muted">{{ t("shop.empty") }}</p>
+{% endif %}

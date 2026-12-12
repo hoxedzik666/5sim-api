@@ -2,10 +2,11 @@
 
 What goes, in one transaction: product actions, delivery links, stock items (with their encrypted
 secrets), products, jobs, schedules, notification channels, alerts, API tokens, integrations, stored
-secrets (`secret_refs`), extra projects, every owner setting and every user except the one running
-the reset. That account keeps its password and its authenticator (it has just proved both; dropping
-the authenticator would let anyone who knows the password enrol their own first), must choose a new
-password, and every session of it ends (`session_version + 1`).
+secrets (`secret_refs`), site builder pages (`site_pages`, ADR-019), extra projects, every owner
+setting and every user except the one running the reset. That account keeps its password and its
+authenticator (it has just proved both; dropping the authenticator would let anyone who knows the
+password enrol their own first), must choose a new password, and every session of it ends
+(`session_version + 1`).
 
 What stays, on purpose:
 * `audit_events` - append-only by a database trigger; the reset itself is recorded there. Deleted
@@ -38,6 +39,7 @@ from app.models import (
     Project,
     Schedule,
     SecretRef,
+    SitePage,
     StockItem,
     User,
 )
@@ -67,6 +69,7 @@ _TABLES: tuple[tuple[str, Any], ...] = (
     ("api_tokens", ApiToken),
     ("integrations", Integration),
     ("secret_refs", SecretRef),
+    ("site_pages", SitePage),
 )
 
 

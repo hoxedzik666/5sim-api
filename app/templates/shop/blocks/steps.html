@@ -1,0 +1,12 @@
+{#- steps: heading, items [{title, body}] as an ordered list; site.css numbers it with a counter. Item
+    titles are h3 under the block heading and h2 without one. -#}
+{% set hx = "h3" if d.heading else "h2" %}
+{% if d.heading %}<h2>{{ d.heading }}</h2>{% endif %}
+<ol class="site-steps" role="list">
+  {% for it in d["items"] %}
+  <li class="site-step">
+    {% if it.title %}<{{ hx }}>{{ it.title }}</{{ hx }}>{% endif %}
+    {% for p in it.body | site_paragraphs %}<p class="preserve-lines">{{ p }}</p>{% endfor %}
+  </li>
+  {% endfor %}
+</ol>

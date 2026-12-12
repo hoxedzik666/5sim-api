@@ -1,32 +1,61 @@
-{#- Client Hub layout (stage 7, ADR-012). Rendered only by the HUB_ROLE=shop process: no panel links,
-    no session-dependent globals (current_user, NAV, open_alerts), no forms. -#}
+{#- Client Hub layout (stage 7, ADR-012; site pages ADR-019). Rendered by the HUB_ROLE=shop process and,
+    for the draft preview only, by the panel (`preview` = true: no shop endpoints exist there, so the
+    navigation is shown as plain text). No panel links, no session-dependent globals (current_user,
+    NAV, open_alerts), no forms.
+
+    Optional context: texts (shop.* settings), site {theme, brand_name, footer_text}, nav [{label, url,
+    slug}], indexable (bool: published pages and /shop), preview (bool), page (SitePage, for the active
+    nav item). The error pages (app/common/errors.py) pass none of these. -#}
 {%- set shop_title = (texts["shop.title"] if texts is defined and texts["shop.title"] else t("public.brand")) -%}
+{%- set brand = (site.brand_name if site is defined and site.brand_name else shop_title) -%}
+{%- set theme_preset = (site.theme if site is defined and site.theme else "obsidian") -%}
+{%- set is_preview = preview is defined and preview -%}
 <!DOCTYPE html>
-<html lang="{{ lang() }}" data-theme="auto">
+{#- The root colour scheme follows the preset family (scrollbars, form controls); the preset class on
+    <body> (static/css/site.css) supplies every colour token. -#}
+<html lang="{{ lang() }}" data-theme="{{ 'light' if theme_preset in ('light', 'sunset') else 'dark' }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="noindex, nofollow">
+  {% if indexable is defined and indexable %}<meta name="robots" content="index, follow">{% else %}<meta name="robots" content="noindex, nofollow">{% endif %}
   <meta name="referrer" content="same-origin">
-  <title>{% block title %}{{ t("shop.catalog") }}{% endblock %} · {{ shop_title }}</title>
+  {% block meta %}{% endblock %}
+  <title>{% block title %}{{ t("shop.catalog") }}{% endblock %} · {{ brand }}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/vendor.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/site.css') }}">
   <link rel="icon" href="data:,">
   <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
 </head>
-<body class="public-body shop-body">
+<body class="public-body shop-body site-theme-{{ theme_preset }}">
   <a class="skip-link" href="#main">{{ t("a11y.skip") }}</a>
+  {% if is_preview %}<div class="site-preview-banner" role="status">{{ t("site.preview_banner") }}</div>{% endif %}
   <header class="shop-header">
     <div class="shop-header-inner">
-      <a class="shop-brand" href="{{ url_for('shop.catalog') }}">
+      {% if is_preview %}
+      <span class="shop-brand"><span class="brand-mark" aria-hidden="true">5S</span><span class="brand-name">{{ brand }}</span></span>
+      {% else %}
+      <a class="shop-brand" href="{{ url_for('shop.index') }}">
         <span class="brand-mark" aria-hidden="true">5S</span>
-        <span class="brand-name">{{ shop_title }}</span>
+        <span class="brand-name">{{ brand }}</span>
       </a>
+      {% endif %}
       <nav class="shop-nav" aria-label="{{ t('shop.nav') }}">
         {%- set here = request.endpoint %}
-        <a class="shop-nav-link{% if here == 'shop.catalog' %} is-active{% endif %}" href="{{ url_for('shop.catalog') }}"{% if here == 'shop.catalog' %} aria-current="page"{% endif %}>{{ t("shop.catalog") }}</a>
-        <a class="shop-nav-link{% if here == 'shop.contact' %} is-active{% endif %}" href="{{ url_for('shop.contact') }}"{% if here == 'shop.contact' %} aria-current="page"{% endif %}>{{ t("shop.contact") }}</a>
-        <a class="shop-nav-link" href="{{ url_for('shop.set_lang', code='en' if lang() == 'pl' else 'pl') }}" lang="{{ 'en' if lang() == 'pl' else 'pl' }}">{{ "English" if lang() == "pl" else "Polski" }}</a>
+        {%- set here_slug = page.slug if page is defined and page and not is_preview else "" %}
+        {% if is_preview %}
+          <span class="shop-nav-link">{{ t("shop.catalog") }}</span>
+          {% for item in (nav if nav is defined else []) %}<span class="shop-nav-link">{{ item.label }}</span>{% endfor %}
+          <span class="shop-nav-link">{{ t("shop.contact") }}</span>
+        {% else %}
+          <a class="shop-nav-link{% if here == 'shop.catalog' %} is-active{% endif %}" href="{{ url_for('shop.catalog') }}"{% if here == 'shop.catalog' %} aria-current="page"{% endif %}>{{ t("shop.catalog") }}</a>
+          {% for item in (nav if nav is defined else []) %}
+          <a class="shop-nav-link{% if item.slug == here_slug %} is-active{% endif %}" href="{{ item.url }}"{% if item.slug == here_slug %} aria-current="page"{% endif %}>{{ item.label }}</a>
+          {% endfor %}
+          <a class="shop-nav-link{% if here == 'shop.contact' %} is-active{% endif %}" href="{{ url_for('shop.contact') }}"{% if here == 'shop.contact' %} aria-current="page"{% endif %}>{{ t("shop.contact") }}</a>
+          <a class="shop-nav-link" href="{{ url_for('shop.set_lang', code='en' if lang() == 'pl' else 'pl') }}" lang="{{ 'en' if lang() == 'pl' else 'pl' }}">{{ "English" if lang() == "pl" else "Polski" }}</a>
+        {% endif %}
       </nav>
     </div>
   </header>
@@ -34,7 +63,7 @@
     {% block content %}{% endblock %}
   </main>
   <footer class="shop-footer">
-    <p>{{ t("shop.footer") }}</p>
+    <p class="preserve-lines">{{ site.footer_text if site is defined and site.footer_text else t("shop.footer") }}</p>
   </footer>
   <span class="visually-hidden" id="copy-status" role="status" aria-live="polite"></span>
 </body>

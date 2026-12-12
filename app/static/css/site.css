@@ -1,0 +1,393 @@
+/* Public site (HUB_ROLE=shop and the panel's draft preview): theme presets and site blocks (ADR-019).
+   Loaded after tokens.css / vendor.css / app.css by shop/_layout.html. CSS only, no script, no
+   external fonts (CSP font-src 'self'): type stays on --font-sans.
+
+   How the themes work. A preset is a class on <body> (`site-theme-<name>`) that redefines the
+   semantic tokens of tokens.css (--color-*). Component tokens declared on :root
+   (--button-primary-bg: var(--color-primary-bg), --focus-ring, ...) are resolved on :root and then
+   inherited as finished values, so they would keep the panel colours: `.shop-body` therefore
+   re-declares every component token the shop uses, on the same element as the theme class.
+   Contrast ratios of every preset are listed in .docs/design-system.md §8 (body text >= 4.5:1). */
+
+/* ── 1. Component tokens of the public site (re-resolved against the active theme) ─────────── */
+.shop-body {
+  --accent-gradient: linear-gradient(135deg, var(--color-primary-bg), var(--color-primary-bg-hover));
+  --logo-gradient: linear-gradient(135deg, var(--color-primary-bg), var(--color-primary));
+  --button-primary-bg: var(--color-primary-bg);
+  --button-primary-bg-hover: var(--color-primary-bg-hover);
+  --button-primary-text: var(--color-on-primary);
+  --button-secondary-bg: var(--color-surface-raised);
+  --button-secondary-border: var(--color-border-strong);
+  --button-danger-bg: var(--color-danger-bg);
+  --input-bg: var(--color-surface-sunken);
+  --input-border: var(--color-field-border);
+  --input-border-focus: var(--color-focus);
+  --card-bg: var(--color-surface);
+  --card-border: var(--color-border);
+  --table-header-color: var(--color-text-muted);
+  --table-row-border: var(--color-border);
+  --table-row-hover: var(--color-neutral-soft);
+  --focus-ring: 0 0 0 3px var(--color-focus);
+  --bs-body-color: var(--color-text);
+  --bs-body-bg: var(--color-bg);
+  --bs-link-color: var(--color-primary);
+  --bs-border-color: var(--color-border);
+
+  /* Site layout */
+  --site-section-gap: clamp(var(--space-10), 7vw, 5rem);
+  --site-hero-pad: clamp(var(--space-8), 8vw, 6rem);
+  --site-hero-title: clamp(2rem, 1.2rem + 3.6vw, 3.5rem);
+  --site-hero-measure: 20ch;
+  --site-lead-size: clamp(var(--text-base), 0.9rem + 0.5vw, 1.25rem);
+  --site-h2-size: clamp(1.375rem, 1.1rem + 1vw, 2rem);
+  --site-measure: 65ch;
+  --site-card-pad: var(--space-6);
+  --site-icon-box: 2.75rem;
+  --site-step-num: 2.25rem;
+}
+
+/* ── 2. Presets: semantic tokens ───────────────────────────────────────────────────────────── */
+/* Obsidian — default, dark, indigo accent (close to the panel). */
+.site-theme-obsidian {
+  color-scheme: dark;
+  --color-bg: #0d0f14;
+  --bg-glow-1: rgba(108, 99, 255, 0.16);
+  --bg-glow-2: rgba(52, 211, 153, 0.05);
+  --color-surface: #161922;
+  --color-surface-raised: #1d212c;
+  --color-surface-sunken: #11141b;
+  --color-border: #262b38;
+  --color-border-strong: #343a4a;
+  --color-field-border: #6b7385;
+  --color-text: #e8eaf0;
+  --color-text-muted: #a3aab8;
+  --color-text-subtle: #959cab;
+  --color-primary: #a29dff;
+  --color-primary-strong: #c4c0ff;
+  --color-primary-bg: #5f56ee;
+  --color-primary-bg-hover: #4f47d6;
+  --color-on-primary: #ffffff;
+  --color-primary-soft: rgba(108, 99, 255, 0.14);
+  --accent-glow: rgba(108, 99, 255, 0.3);
+  --color-focus: #a29dff;
+  --color-success: #34d399;
+  --color-success-soft: rgba(52, 211, 153, 0.1);
+  --color-success-border: rgba(52, 211, 153, 0.25);
+  --color-warning: #fbbf24;
+  --color-warning-soft: rgba(251, 191, 36, 0.1);
+  --color-warning-border: rgba(251, 191, 36, 0.25);
+  --color-danger: #f87171;
+  --color-danger-soft: rgba(248, 113, 113, 0.1);
+  --color-danger-border: rgba(248, 113, 113, 0.25);
+  --color-danger-bg: #f87171;
+  --color-info: #60a5fa;
+  --color-info-soft: rgba(96, 165, 250, 0.1);
+  --color-info-border: rgba(96, 165, 250, 0.25);
+  --color-neutral-soft: rgba(255, 255, 255, 0.06);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+
+/* Light — neutral paper, indigo accent. */
+.site-theme-light {
+  color-scheme: light;
+  --color-bg: #f7f7fb;
+  --bg-glow-1: rgba(108, 99, 255, 0.07);
+  --bg-glow-2: rgba(52, 211, 153, 0.04);
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #eff0f6;
+  --color-border: #e3e5ee;
+  --color-border-strong: #cfd3df;
+  --color-field-border: #7d8599;
+  --color-text: #16182a;
+  --color-text-muted: #4f5568;
+  --color-text-subtle: #5b6176;
+  --color-primary: #4b43c9;
+  --color-primary-strong: #3a33a8;
+  --color-primary-bg: #4f47d6;
+  --color-primary-bg-hover: #3f37b8;
+  --color-on-primary: #ffffff;
+  --color-primary-soft: rgba(79, 71, 214, 0.09);
+  --accent-glow: rgba(79, 71, 214, 0.22);
+  --color-focus: #5f56ee;
+  --color-success: #0a7650;
+  --color-success-soft: rgba(52, 211, 153, 0.14);
+  --color-success-border: rgba(21, 151, 106, 0.3);
+  --color-warning: #855300;
+  --color-warning-soft: rgba(251, 191, 36, 0.16);
+  --color-warning-border: rgba(166, 106, 0, 0.3);
+  --color-danger: #b02828;
+  --color-danger-soft: rgba(248, 113, 113, 0.14);
+  --color-danger-border: rgba(211, 58, 58, 0.3);
+  --color-danger-bg: #d33a3a;
+  --color-info: #1d57b5;
+  --color-info-soft: rgba(96, 165, 250, 0.14);
+  --color-info-border: rgba(45, 111, 214, 0.3);
+  --color-neutral-soft: rgba(22, 24, 42, 0.05);
+  --shadow-sm: 0 1px 2px rgba(20, 24, 33, 0.08);
+  --shadow-md: 0 8px 24px rgba(20, 24, 33, 0.1);
+}
+
+/* Ocean — deep navy, sky-blue accent (dark text on the accent). */
+.site-theme-ocean {
+  color-scheme: dark;
+  --color-bg: #071a2b;
+  --bg-glow-1: rgba(56, 189, 248, 0.14);
+  --bg-glow-2: rgba(45, 212, 191, 0.06);
+  --color-surface: #0c2438;
+  --color-surface-raised: #11304a;
+  --color-surface-sunken: #061624;
+  --color-border: #1b3a55;
+  --color-border-strong: #275073;
+  --color-field-border: #5f86a8;
+  --color-text: #e6f1fb;
+  --color-text-muted: #a7c0d6;
+  --color-text-subtle: #93aec7;
+  --color-primary: #67cfff;
+  --color-primary-strong: #a5e3ff;
+  --color-primary-bg: #38bdf8;
+  --color-primary-bg-hover: #7dd3fc;
+  --color-on-primary: #04121f;
+  --color-primary-soft: rgba(56, 189, 248, 0.13);
+  --accent-glow: rgba(56, 189, 248, 0.28);
+  --color-focus: #67cfff;
+  --color-success: #34d399;
+  --color-success-soft: rgba(52, 211, 153, 0.1);
+  --color-success-border: rgba(52, 211, 153, 0.25);
+  --color-warning: #fbbf24;
+  --color-warning-soft: rgba(251, 191, 36, 0.1);
+  --color-warning-border: rgba(251, 191, 36, 0.25);
+  --color-danger: #fca5a5;
+  --color-danger-soft: rgba(252, 165, 165, 0.1);
+  --color-danger-border: rgba(252, 165, 165, 0.25);
+  --color-danger-bg: #fca5a5;
+  --color-info: #93c5fd;
+  --color-info-soft: rgba(147, 197, 253, 0.1);
+  --color-info-border: rgba(147, 197, 253, 0.25);
+  --color-neutral-soft: rgba(230, 241, 251, 0.06);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+
+/* Forest — deep green, mint accent (dark text on the accent). */
+.site-theme-forest {
+  color-scheme: dark;
+  --color-bg: #0c1a14;
+  --bg-glow-1: rgba(52, 194, 127, 0.13);
+  --bg-glow-2: rgba(251, 191, 36, 0.04);
+  --color-surface: #11241b;
+  --color-surface-raised: #173024;
+  --color-surface-sunken: #0a160f;
+  --color-border: #1f3a2c;
+  --color-border-strong: #2c5240;
+  --color-field-border: #5f8c74;
+  --color-text: #e5f3ea;
+  --color-text-muted: #a6c5b2;
+  --color-text-subtle: #93b5a0;
+  --color-primary: #6ee0a6;
+  --color-primary-strong: #a7f0c9;
+  --color-primary-bg: #34c27f;
+  --color-primary-bg-hover: #5fd39a;
+  --color-on-primary: #04140c;
+  --color-primary-soft: rgba(52, 194, 127, 0.13);
+  --accent-glow: rgba(52, 194, 127, 0.26);
+  --color-focus: #6ee0a6;
+  --color-success: #6ee0a6;
+  --color-success-soft: rgba(110, 224, 166, 0.1);
+  --color-success-border: rgba(110, 224, 166, 0.25);
+  --color-warning: #fbbf24;
+  --color-warning-soft: rgba(251, 191, 36, 0.1);
+  --color-warning-border: rgba(251, 191, 36, 0.25);
+  --color-danger: #fca5a5;
+  --color-danger-soft: rgba(252, 165, 165, 0.1);
+  --color-danger-border: rgba(252, 165, 165, 0.25);
+  --color-danger-bg: #fca5a5;
+  --color-info: #93c5fd;
+  --color-info-soft: rgba(147, 197, 253, 0.1);
+  --color-info-border: rgba(147, 197, 253, 0.25);
+  --color-neutral-soft: rgba(229, 243, 234, 0.06);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+
+/* Sunset — warm light, burnt-orange accent. */
+.site-theme-sunset {
+  color-scheme: light;
+  --color-bg: #fff7f0;
+  --bg-glow-1: rgba(234, 88, 12, 0.08);
+  --bg-glow-2: rgba(219, 39, 119, 0.05);
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #fdeee2;
+  --color-border: #f1dccb;
+  --color-border-strong: #e3c4ab;
+  --color-field-border: #9a7a66;
+  --color-text: #2a160d;
+  --color-text-muted: #6b4a3a;
+  --color-text-subtle: #7a5646;
+  --color-primary: #b4410f;
+  --color-primary-strong: #8f330b;
+  --color-primary-bg: #c2410c;
+  --color-primary-bg-hover: #9a3412;
+  --color-on-primary: #ffffff;
+  --color-primary-soft: rgba(194, 65, 12, 0.08);
+  --accent-glow: rgba(194, 65, 12, 0.22);
+  --color-focus: #c2410c;
+  --color-success: #0a7650;
+  --color-success-soft: rgba(52, 211, 153, 0.14);
+  --color-success-border: rgba(21, 151, 106, 0.3);
+  --color-warning: #855300;
+  --color-warning-soft: rgba(251, 191, 36, 0.16);
+  --color-warning-border: rgba(166, 106, 0, 0.3);
+  --color-danger: #b02828;
+  --color-danger-soft: rgba(248, 113, 113, 0.14);
+  --color-danger-border: rgba(211, 58, 58, 0.3);
+  --color-danger-bg: #d33a3a;
+  --color-info: #1d57b5;
+  --color-info-soft: rgba(96, 165, 250, 0.14);
+  --color-info-border: rgba(45, 111, 214, 0.3);
+  --color-neutral-soft: rgba(42, 22, 13, 0.05);
+  --shadow-sm: 0 1px 2px rgba(42, 22, 13, 0.08);
+  --shadow-md: 0 8px 24px rgba(42, 22, 13, 0.1);
+}
+
+/* Panel: theme picker swatches (site/theme.html). The swatch carries the preset class, so it shows
+   the preset's own background, surface and accent. */
+.site-theme-swatch {
+  display: inline-flex; align-items: center; gap: 0.1875rem; padding: 0.3125rem; flex: none;
+  border-radius: var(--radius-sm); border: 1px solid var(--color-border-strong); background: var(--color-bg);
+}
+.site-theme-swatch::before, .site-theme-swatch::after {
+  content: ""; width: 0.75rem; height: 0.75rem; border-radius: var(--radius-full);
+}
+.site-theme-swatch::before { background: var(--color-text); }
+.site-theme-swatch::after { background: var(--color-primary-bg); }
+.site-theme-presets { margin: 0 0 var(--space-5); padding: 0; border: 0; min-width: 0; }
+.site-theme-presets legend { float: none; width: auto; margin-bottom: var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.site-theme-presets .check { min-height: var(--touch-target); }
+
+/* ── 3. Shell tweaks for site pages ────────────────────────────────────────────────────────── */
+.shop-body { overflow-x: clip; }
+.shop-header { background: var(--color-surface); }
+.shop-main h1, .shop-main h2, .shop-main h3 { overflow-wrap: anywhere; }
+.site-preview-banner {
+  padding: var(--space-2) var(--space-4); text-align: center; font-size: var(--text-sm); font-weight: var(--weight-semibold);
+  background: var(--color-warning-soft); color: var(--color-text); border-bottom: 1px solid var(--color-warning-border);
+}
+
+/* ── 4. Blocks ─────────────────────────────────────────────────────────────────────────────── */
+.site-page { display: flex; flex-direction: column; }
+.site-block + .site-block { margin-top: var(--site-section-gap); }
+.site-block > h2, .site-cta > h2 { margin: 0 0 var(--space-5); font-size: var(--site-h2-size); letter-spacing: -0.03em; text-wrap: balance; }
+.site-block p { max-width: var(--site-measure); }
+.site-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-6) 0 0; }
+.site-actions .btn { min-height: var(--touch-target); padding-inline: var(--space-5); font-size: var(--text-base); }
+
+/* Hero: balanced heading, at most ~20 characters per line, primary + secondary call to action. */
+.site-hero {
+  padding: var(--site-hero-pad) clamp(var(--space-5), 5vw, var(--space-12));
+  border: 1px solid var(--color-border); border-radius: var(--radius-xl);
+  background-color: var(--color-surface);
+  background-image: radial-gradient(ellipse 70% 80% at 50% 0%, var(--color-primary-soft) 0%, transparent 70%);
+}
+.site-hero h1, .site-hero h2 {
+  margin: 0; max-width: var(--site-hero-measure); font-size: var(--site-hero-title); font-weight: var(--weight-extrabold);
+  line-height: 1.08; letter-spacing: -0.04em; text-wrap: balance;
+}
+.site-lead { margin: var(--space-5) 0 0; max-width: 60ch; color: var(--color-text-muted); font-size: var(--site-lead-size); text-wrap: pretty; }
+.site-hero .site-lead + .site-lead { margin-top: var(--space-3); }
+.site-hero .site-actions { margin-top: var(--space-8); }
+.site-align-center { text-align: center; }
+.site-align-center h1, .site-align-center h2, .site-align-center .site-lead { margin-inline: auto; }
+.site-align-center .site-actions { justify-content: center; }
+
+/* Text */
+.site-block-text p, .site-block-contact > p:not(.site-actions) { color: var(--color-text); }
+
+/* Features: 1 column on phones, 2 from 768px, 3 from 1024px. */
+.site-features { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); margin: 0; padding: 0; list-style: none; }
+.site-feature {
+  min-width: 0; padding: var(--site-card-pad); background: var(--color-surface);
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm);
+}
+.site-feature > .bi {
+  display: grid; place-items: center; width: var(--site-icon-box); height: var(--site-icon-box); margin-bottom: var(--space-4);
+  border-radius: var(--radius-md); background: var(--color-primary-soft); color: var(--color-primary); font-size: 1.25rem;
+}
+.site-feature h2, .site-feature h3 { margin: 0 0 var(--space-2); font-size: var(--text-lg); }
+.site-feature p { margin: 0; color: var(--color-text-muted); }
+.site-feature p + p { margin-top: var(--space-2); }
+
+/* Steps: numbered with a CSS counter (the list stays a real <ol>). */
+.site-steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); margin: 0; padding: 0; list-style: none; counter-reset: site-step; }
+.site-step {
+  position: relative; min-width: 0; padding: var(--site-card-pad) var(--site-card-pad) var(--site-card-pad) calc(var(--site-card-pad) + var(--site-step-num) + var(--space-4));
+  background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); counter-increment: site-step;
+}
+.site-step::before {
+  content: counter(site-step); position: absolute; top: var(--site-card-pad); left: var(--site-card-pad);
+  display: grid; place-items: center; width: var(--site-step-num); height: var(--site-step-num); border-radius: var(--radius-full);
+  background: var(--color-primary-bg); color: var(--color-on-primary); font-weight: var(--weight-bold); font-variant-numeric: tabular-nums;
+}
+.site-step h2, .site-step h3 { margin: 0 0 var(--space-2); font-size: var(--text-lg); line-height: var(--site-step-num); }
+.site-step p { margin: 0; color: var(--color-text-muted); }
+.site-step p + p { margin-top: var(--space-2); }
+
+/* FAQ: native <details>/<summary>, keyboard-operable without JS. */
+.site-faq { display: flex; flex-direction: column; gap: var(--space-3); max-width: 48rem; }
+.site-faq-item { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.site-faq-item > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
+  min-height: var(--touch-target); padding: var(--space-3) var(--space-5); cursor: pointer;
+  font-weight: var(--weight-semibold); list-style: none; border-radius: var(--radius-md);
+}
+.site-faq-item > summary::-webkit-details-marker { display: none; }
+.site-faq-item > summary::after {
+  content: "+"; flex: none; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: var(--radius-full);
+  background: var(--color-primary-soft); color: var(--color-primary); font-weight: var(--weight-bold); line-height: 1;
+}
+.site-faq-item[open] > summary::after { content: "\2212"; }
+.site-faq-item > summary:hover { background: var(--color-neutral-soft); }
+.site-faq-item > p { margin: 0; padding: 0 var(--space-5) var(--space-3); color: var(--color-text-muted); }
+.site-faq-item > p:last-child { padding-bottom: var(--space-5); }
+
+/* Call-to-action band */
+.site-cta {
+  padding: clamp(var(--space-8), 6vw, var(--space-12)) clamp(var(--space-5), 5vw, var(--space-12)); text-align: center;
+  background-color: var(--color-surface);
+  background-image: linear-gradient(135deg, var(--color-primary-soft), transparent 70%);
+  border: 1px solid var(--color-border-strong); border-radius: var(--radius-xl);
+}
+.site-cta p { margin-inline: auto; color: var(--color-text-muted); font-size: var(--site-lead-size); }
+.site-cta .btn { margin-top: var(--space-4); min-height: var(--touch-target); padding-inline: var(--space-6); font-size: var(--text-base); }
+
+/* Contact */
+.site-block-contact .kv { max-width: 40rem; margin-top: var(--space-5); font-size: var(--text-base); }
+
+/* Divider */
+.site-divider { margin: 0; border: 0; border-top: 1px solid var(--color-border-strong); }
+
+/* Products: the catalogue grid and cards (app.css .shop-grid / .shop-card) are reused as they are. */
+.site-block-products .shop-grid { margin-top: 0; }
+
+/* ── 5. Breakpoints: 375 (base) / 768 / 1024 / 1440 ───────────────────────────────────────── */
+@media (min-width: 48rem) {
+  .site-features { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .site-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 64rem) {
+  .site-features { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .site-steps { grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+}
+@media (max-width: 30rem) {
+  .shop-body { --site-card-pad: var(--space-5); }
+  .site-actions .btn { flex: 1 1 100%; }
+  .site-hero { border-radius: var(--radius-lg); }
+}
+
+/* The global reduced-motion rule in app.css already zeroes transitions; nothing here animates. */
+@media (forced-colors: active) {
+  .site-step::before, .site-feature > .bi { border: 1px solid CanvasText; }
+  .site-faq-item > summary::after { border: 1px solid CanvasText; }
+}

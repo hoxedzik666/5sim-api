@@ -62,8 +62,10 @@ rm -f "$ACL_FILE" "$CONF_FILE"
     echo "user mgmtgw reset on #$mgmtgw_hash resetchannels ~waf:config:current +get +ping (~waf:events +xadd)"
     # publisher: SET/GET waf:config:current; PING. The only writer of the config key.
     echo "user publisher reset on #$publisher_hash resetchannels ~waf:config:current +set +get +ping"
-    # panel: GET waf:config:current; XINFO/XLEN on the streams; PING. Read-only.
-    echo "user panel reset on #$panel_hash resetchannels ~waf:config:current +get +ping (~waf:events ~waf:payloads +xinfo +xlen)"
+    # panel: GET waf:config:current; XINFO/XLEN on the streams; PING. Read-only, except one key: the
+    # first-run wizard's one-time code (panels/common/setup_views.py stores only its SHA-256, 30 min TTL,
+    # deleted on use) needs SET/GET/DEL on setup:code:waf and nothing else.
+    echo "user panel reset on #$panel_hash resetchannels ~waf:config:current +get +ping (~waf:events ~waf:payloads +xinfo +xlen) (~setup:code:waf +set +get +del)"
     # sink: consumer group work and trimming on the two streams (XPENDING finds the oldest entry still
     # needed, XTRIM MINID drops what is below it); PING.
     echo "user sink reset on #$sink_hash resetchannels ~waf:events ~waf:payloads +xgroup +xreadgroup +xack +xautoclaim +xinfo +xpending +xtrim +xlen +ping"

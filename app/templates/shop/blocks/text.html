@@ -1,0 +1,3 @@
+{#- text: heading, body (blank line = new paragraph). -#}
+{% if d.heading %}<h2>{{ d.heading }}</h2>{% endif %}
+{% for p in d.body | site_paragraphs %}<p class="preserve-lines">{{ p }}</p>{% endfor %}

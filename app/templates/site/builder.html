@@ -1,0 +1,219 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{#- Site builder (ADR-019 §3.3). React enhances the editor; the Jinja form editor remains available
+    when the bundle is disabled or fails to load. The React mount and Jinja fallback never share DOM
+    ownership. The component uses only the same-origin allow-listed JSON API. The fallback works
+    without JavaScript: every block is its own form posting
+    `action` (add|update|move_up|move_down|delete), `block_id`, `type`, `data-<field>` (list rows:
+    `data-<list>-<j>-<field>`, the last row is a spare that is dropped when left empty) and `updated_at`
+    (compare-and-set: a stale page answers with a message instead of overwriting).
+
+    Context (contract): page (SitePage), blocks (draft blocks; after a failed save, the attempted
+    list), block_types (services/site.py block_types_meta()), site_theme (current preset; the contract
+    says `theme`, but that name is the panel's colour-mode global used by base.html), presets.
+    Additional: errors {"<index>.<field>" | "<index>.<list>.<j>.<field>" | "blocks" | "type": i18n key},
+    page_data (page_json: allow-listed fields incl. updated_at), limits {max_blocks, max_json_bytes,
+    max_link_len}, can_publish (site.publish).
+ -#}
+{% block title %}{{ t("site.builder") }} · {{ page.title }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("site.builder") ~ ": " ~ page.title, t("site.builder_lead"), t("entity.site_pages.plural"), url_for('ui.site_pages_list')) %}
+  <a class="btn" href="{{ url_for('ui.site_pages_detail', obj_id=page.id) }}">{{ t("site.page_settings") }}</a>
+  <a class="btn" href="{{ url_for('ui.site_preview', page_id=page.id) }}" target="_blank" rel="noopener">{{ t("site.preview") }}<span class="visually-hidden"> ({{ t("shop.opens_new_tab") }})</span></a>
+{% endcall %}
+
+{% if errors %}
+<div class="error-summary" role="alert" tabindex="-1" autofocus data-error-summary aria-labelledby="builder-errors-title">
+  <h2 id="builder-errors-title"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i> {{ t("form.error_summary_title") }}</h2>
+  <ul>{% for where, key in errors.items() %}<li><code>{{ where }}</code>: {{ t(key) }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<p class="subtle">{{ t("site.theme_current", name=t("site.theme." ~ site_theme)) }} · <a href="{{ url_for('ui.site_theme') }}">{{ t("site.theme_change") }}</a> · {{ t("site.limits", n=limits.max_blocks) }}</p>
+
+{% set label_map = namespace(values={}) %}
+{% for bt in block_types %}
+  {% set _ = label_map.values.update({bt.label_key: t(bt.label_key)}) %}
+  {% for field in bt.fields %}
+    {% set _ = label_map.values.update({field.label_key: t(field.label_key)}) %}
+    {% for choice in field.choices | default([]) %}
+      {% set _ = label_map.values.update({("site.choice." ~ choice): t("site.choice." ~ choice)}) %}
+    {% endfor %}
+    {% for subfield in field.fields | default([]) %}
+      {% set _ = label_map.values.update({subfield.label_key: t(subfield.label_key)}) %}
+    {% endfor %}
+  {% endfor %}
+{% endfor %}
+{% set editor_messages = {
+  "site.editor.loading": t("site.editor.loading"),
+  "site.editor.error_load": t("site.editor.error_load"),
+  "site.editor.error_request": t("site.editor.error_request"),
+  "site.editor.error_validation": t("site.editor.error_validation"),
+  "site.editor.error_stale": t("error.site_stale_page"),
+  "site.editor.reload": t("site.editor.reload"),
+  "site.editor.saving": t("site.editor.saving"),
+  "site.editor.unsaved": t("site.editor.unsaved"),
+  "site.editor.saved": t("site.editor.saved"),
+  "site.editor.ready": t("site.editor.ready"),
+  "site.editor.error_summary": t("site.editor.error_summary"),
+  "site.editor.empty": t("site.editor.empty"),
+  "site.editor.remove_item": t("site.editor.remove_item"),
+  "site.editor.remove": t("site.editor.remove"),
+  "site.editor.add_item": t("site.editor.add_item"),
+  "site.editor.block_actions": t("site.editor.block_actions"),
+  "site.editor.move_up": t("site.editor.move_up"),
+  "site.editor.move_down": t("site.editor.move_down"),
+  "site.editor.delete": t("site.editor.delete"),
+  "site.editor.limit_reached": t("site.editor.limit_reached"),
+  "site.editor.save": t("site.editor.save"),
+  "site.action.move_up": t("site.action.move_up"),
+  "site.action.move_down": t("site.action.move_down"),
+  "site.action.delete": t("site.action.delete"),
+  "site.block_no_fields": t("site.block_no_fields"),
+  "site.block_type": t("site.block_type"),
+  "site.add_block": t("site.add_block"),
+  "site.preview": t("site.preview"),
+  "site.page_settings": t("site.page_settings"),
+  "site.confirm_delete_block": t("site.confirm_delete_block"),
+  "site.help.link": t("site.help.link"),
+  "site.help.icon": t("site.help.icon")
+} %}
+{% set editor_errors = namespace(values={}) %}
+{% for code in ("site_unknown_type", "site_blocks_not_list", "site_block_invalid", "site_unknown_field",
+                 "site_not_text", "site_control_chars", "site_invalid_link", "site_invalid_icon", "site_not_bool",
+                 "site_items_invalid", "site_items_count", "site_too_many_blocks", "site_invalid_block_id",
+                 "site_duplicate_block_id", "site_blocks_too_large", "required", "invalid_number", "too_small",
+                 "too_large", "invalid_choice", "too_long") %}
+  {% set _ = editor_errors.values.update({"error." ~ code: t("error." ~ code)}) %}
+{% endfor %}
+
+<link rel="stylesheet" href="{{ url_for('static', filename='css/site-builder.css') }}">
+<section id="site-builder-react" class="site-builder-app" hidden
+         data-site-builder-app
+         data-api-page="{{ url_for('api.site_page_api', page_id=page.id) }}"
+         data-api-blocks="{{ url_for('api.site_blocks_api', page_id=page.id) }}"
+         data-api-types="{{ url_for('api.site_block_types_api') }}"
+         data-preview-url="{{ url_for('ui.site_preview', page_id=page.id) }}"
+         data-detail-url="{{ url_for('ui.site_pages_detail', obj_id=page.id) }}"
+         data-updated-at="{{ page_data.updated_at }}"
+         data-labels="{{ label_map.values | tojson | forceescape }}"
+         data-messages="{{ editor_messages | tojson | forceescape }}"
+         data-errors="{{ editor_errors.values | tojson | forceescape }}">
+  <p class="sb-status" role="status">{{ t("site.editor.loading") }}</p>
+</section>
+
+<div data-site-builder-fallback>
+<div class="site-builder" data-site-builder data-page-id="{{ page.id }}" data-updated-at="{{ page_data.updated_at }}"
+     data-api-page="{{ url_for('api.site_page_api', page_id=page.id) }}" data-api-blocks="{{ url_for('api.site_blocks_api', page_id=page.id) }}"
+     data-api-types="{{ url_for('api.site_block_types_api') }}">
+{% for b in blocks %}
+  {% set i = loop.index0 %}
+  {% set bt = block_types | selectattr("type", "equalto", b.type) | first %}
+  {% set data = b.data if b.data is mapping else {} %}
+  <section class="panel site-builder-block" id="{{ b.id }}" aria-labelledby="h-{{ b.id }}">
+    <div class="panel-head">
+      <h2 id="h-{{ b.id }}"><i class="bi bi-{{ bt.icon if bt else 'square' }}" aria-hidden="true"></i> {{ loop.index }}. {{ t("site.block." ~ b.type) if bt else b.type }}</h2>
+      <div class="page-actions">
+        {% for act in ("move_up", "move_down", "delete") %}
+        <form method="post" class="inline-form"{% if act == "delete" %} data-confirm="{{ t('site.confirm_delete_block') }}"{% endif %}>
+          {{ m.csrf() }}<input type="hidden" name="action" value="{{ act }}"><input type="hidden" name="block_id" value="{{ b.id }}">
+          <input type="hidden" name="updated_at" value="{{ page_data.updated_at }}">
+          <button type="submit" class="btn btn-sm{% if act == 'delete' %} btn-danger{% endif %}"{% if (act == "move_up" and i == 0) or (act == "move_down" and i == blocks | length - 1) %} disabled{% endif %}>{{ t("site.action." ~ act) }}</button>
+        </form>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="panel-body">
+    {% if bt and bt.fields %}
+      <form method="post" class="form">
+        {{ m.csrf() }}
+        <input type="hidden" name="action" value="update"><input type="hidden" name="block_id" value="{{ b.id }}">
+        <input type="hidden" name="type" value="{{ b.type }}"><input type="hidden" name="updated_at" value="{{ page_data.updated_at }}">
+        {% for f in bt.fields %}
+          {% set name = "data-" ~ f.name %}
+          {% set fid = "f-" ~ b.id ~ "-" ~ f.name %}
+          {% set err = errors.get(i ~ "." ~ f.name) %}
+          {% set value = data.get(f.name, f.default) %}
+          {% if f.kind == "items" %}
+          <fieldset class="site-builder-items">
+            <legend>{{ t(f.label_key) }}</legend>
+            {% if err %}<div class="error">{{ t(err) }}</div>{% endif %}
+            {% set rows = (value if value is iterable and value is not string and value is not mapping else []) | list %}
+            {% for row in rows + [{}] %}
+              {% set j = loop.index0 %}
+              <div class="fields-grid site-builder-item">
+              {% for sf in f.fields %}
+                {% set sid = fid ~ "-" ~ j ~ "-" ~ sf.name %}
+                {% set serr = errors.get(i ~ "." ~ f.name ~ "." ~ j ~ "." ~ sf.name) %}
+                {% set sval = row.get(sf.name, "") if row is mapping else "" %}
+                <div class="field{% if serr %} has-error{% endif %}">
+                  <label for="{{ sid }}">{{ t(sf.label_key) }}{% if loop.first and j == rows | length %} ({{ t("site.new_row") }}){% endif %}</label>
+                  {% if sf.kind == "textarea" %}
+                  <textarea class="input" id="{{ sid }}" name="data-{{ f.name }}-{{ j }}-{{ sf.name }}" maxlength="{{ sf.max_len }}" rows="2">{{ sval }}</textarea>
+                  {% else %}
+                  <input class="input" id="{{ sid }}" name="data-{{ f.name }}-{{ j }}-{{ sf.name }}" value="{{ sval }}"{% if sf.max_len %} maxlength="{{ sf.max_len }}"{% endif %} autocomplete="off">
+                  {% endif %}
+                  {% if serr %}<div class="error">{{ t(serr) }}</div>{% endif %}
+                </div>
+              {% endfor %}
+              </div>
+            {% endfor %}
+          </fieldset>
+          {% elif f.kind == "bool" %}
+          <div class="field">
+            <label class="check" for="{{ fid }}"><input type="checkbox" id="{{ fid }}" name="{{ name }}" value="1"{% if value in (true, "1", "on", "true") %} checked{% endif %}> <span>{{ t(f.label_key) }}</span></label>
+            {% if err %}<div class="error">{{ t(err) }}</div>{% endif %}
+          </div>
+          {% elif f.kind == "choice" %}
+          <div class="field{% if err %} has-error{% endif %}">
+            <label for="{{ fid }}">{{ t(f.label_key) }}</label>
+            <select class="input" id="{{ fid }}" name="{{ name }}">
+              {% for c in f.choices %}<option value="{{ c }}"{% if value == c %} selected{% endif %}>{{ t("site.choice." ~ c) }}</option>{% endfor %}
+            </select>
+            {% if err %}<div class="error">{{ t(err) }}</div>{% endif %}
+          </div>
+          {% else %}
+          <div class="field{% if err %} has-error{% endif %}">
+            <label for="{{ fid }}">{{ t(f.label_key) }}</label>
+            {% if f.kind == "textarea" %}
+            <textarea class="input" id="{{ fid }}" name="{{ name }}" maxlength="{{ f.max_len }}" rows="4">{{ value if value is not none else "" }}</textarea>
+            {% else %}
+            <input class="input" id="{{ fid }}" name="{{ name }}" value="{{ value if value is not none else '' }}"
+                   {%- if f.kind == "int" %} inputmode="numeric"{% endif %}{% if f.max_len %} maxlength="{{ f.max_len }}"{% endif %} autocomplete="off">
+            {% endif %}
+            {% if f.kind == "link" %}<div class="help">{{ t("site.help.link") }}</div>{% elif f.kind == "icon" %}<div class="help">{{ t("site.help.icon") }}</div>{% endif %}
+            {% if err %}<div class="error">{{ t(err) }}</div>{% endif %}
+          </div>
+          {% endif %}
+        {% endfor %}
+        {{ m.form_actions(t("site.save_block")) }}
+      </form>
+    {% else %}
+      <p class="subtle">{{ t("site.block_no_fields") }}</p>
+    {% endif %}
+    </div>
+  </section>
+{% else %}
+  {{ m.empty(t("site.no_blocks"), t("site.no_blocks_text"), None, None, icon="bi-layout-text-window") }}
+{% endfor %}
+</div>
+
+<section class="panel" aria-labelledby="add-block-heading">
+  <div class="panel-head"><h2 id="add-block-heading">{{ t("site.add_block") }}</h2></div>
+  <div class="panel-body">
+    <form method="post" class="form">
+      {{ m.csrf() }}<input type="hidden" name="action" value="add"><input type="hidden" name="updated_at" value="{{ page_data.updated_at }}">
+      <div class="field{% if errors.get('type') %} has-error{% endif %}">
+        <label for="f-add-type">{{ t("site.block_type") }}</label>
+        <select class="input" id="f-add-type" name="type">
+          {% for bt in block_types %}<option value="{{ bt.type }}">{{ t(bt.label_key) }}</option>{% endfor %}
+        </select>
+      </div>
+      {{ m.form_actions(t("site.add_block")) }}
+    </form>
+  </div>
+</section>
+</div>
+
+<script type="module" src="{{ url_for('static', filename='js/site-builder/app.js') }}"></script>
+{% endblock %}

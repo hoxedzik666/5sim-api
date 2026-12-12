@@ -15,7 +15,7 @@ API: `.docs/api/API_CONTRACT.md`. Data retention and ownership: `.docs/architect
 | Process | Command | Role |
 |---|---|---|
 | web | `gunicorn --config gunicorn.conf.py wsgi:app` (dev: `flask run`) | panel pages, `/api/v1` and the public buyer pages `/d/*` |
-| shop | the same command with `HUB_ROLE=shop` (dev: `bash scripts/run_local.sh shop`) | the public Client Hub: catalogue `/`, `/contact`, `/pgp.asc`, buyer pages `/d/*`, `/healthz`; no panel, no `/api/v1`, no login |
+| shop | the same command with `HUB_ROLE=shop` (dev: `bash scripts/run_local.sh shop`) | the public Client Hub: published home page or catalogue `/`, catalogue `/shop`, site pages `/p/<slug>`, `/contact`, `/pgp.asc`, buyer pages `/d/*`, `/healthz`; no panel, no `/api/v1`, no login, no `/site/*` or `/onboarding/*` |
 | worker | `flask jobs worker` | runs background jobs from the RQ queue |
 | scheduler | `flask jobs scheduler` | every 30 s enqueues due schedules and system jobs (link expiry every 5 min, secret purge hourly, pruning daily) |
 | db | PostgreSQL 16 | all data, including the `jobs` table (source of truth for job state) |
@@ -65,9 +65,11 @@ docker compose exec web flask setup code            # one-time code for the firs
   `127.0.0.1:${SHOP_PORT:-5001}` are published. Never expose PostgreSQL or Redis.
 - **Exposure.** Buyers must reach the shop and `/d/*` from the internet; the panel should not be
   public. The `shop` service (`HUB_ROLE=shop`, same image, database and Redis) registers only the
-  catalogue, the contact page, the buyer pages and `/healthz`/`/readyz`: the panel, `/api/v1`, login
-  and `/setup` do not exist in that process (every such URL is 404), so a proxy mistake cannot expose
-  them. Point the public domain at the shop port and keep the panel (web) behind a VPN
+  catalogue, the published site pages, the contact page, the buyer pages and `/healthz`/`/readyz`:
+  the panel, `/api/v1`, login, `/setup`, `/onboarding` and the site builder `/site` do not exist in
+  that process (every such URL is 404), so a proxy mistake cannot expose them. The WAF registry
+  (`waf/apps/apps.example.json`, app `hub`) lets through only the public paths: `/`, `/shop`, `/p/`,
+  `/d/`, `/static/`, `/healthz`, `/contact`, `/pgp.asc`, `/lang/`. Point the public domain at the shop port and keep the panel (web) behind a VPN
   (WireGuard/Tailscale) or an IP allowlist. Add a rate limit at the proxy as well. Example (Caddy):
 
   ```
@@ -192,6 +194,9 @@ secrets and authenticators unreadable, so set `APP_ENCRYPTION_KEY` first.
 | reveal one stock item's secret or re-show one link's address (audited), users, settings, backups | | | ✓ |
 | API tokens for shops and bots (create, disable, delete) | | | ✓ |
 | delete a product that still has links or stock (with the typed product name as confirmation) | | | ✓ |
+| site pages: create, edit metadata and draft blocks, preview (`site.manage`) | | ✓ | ✓ |
+| publish or unpublish a page, change the theme, change or delete a page that is already live (`site.publish`) | | | ✓ |
+| first-run checklist `/onboarding/` (`settings.manage`) | | | ✓ |
 
 At least one active admin must remain, and admins cannot disable themselves.
 
@@ -439,6 +444,48 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   A private key block, or a secret subkey hidden after the public key, is refused when saving (and
   never shown back in the form). There are no accounts, carts or payments in the shop:
   orders and escrow happen on XMRBazaar, and the hub never calls XMRBazaar.
+- **First-run checklist (onboarding)** — after the first admin exists, a new install asks for three
+  steps before normal use. While it is pending, every panel page opened by a user with
+  `settings.manage` (admins) leads to `/onboarding/`; sign-in, `/setup`, `/api/v1`, static files,
+  health checks and the language switch are never redirected, and operators/viewers only get the
+  `onboarding_pending` flag for a banner. Steps: **Shop identity** (shop name, introduction, contact
+  channels, public PGP key, default currency — the same settings as *Settings → Shop*),
+  **Site** (pick a starter template — *Landing page*, *Shop only* or *Minimal* — which creates draft
+  pages only when no page exists yet, optionally publishing them at once), **Infrastructure** (the
+  read-only environment checks of the setup wizard plus three required confirmations: WAF baseline
+  published in the WAF panel, panel owner accounts created, backups configured and a restore tested;
+  nothing here changes the WAF or the host). **Finish setup** works once all three are done. The state
+  is the setting `platform.onboarding` (`{"shop", "site", "infra", "completed_at"}`, ISO times);
+  `GET /api/v1/onboarding` returns it with `pending`. Audit: `onboarding.step_completed`,
+  `onboarding.completed`. Existing installs are not affected: migration `0012` marks onboarding
+  completed when the database already had users. A platform reset empties the settings, so the
+  checklist appears again afterwards.
+- **Site pages (site builder)** — the public site of the shop process, composed from typed blocks
+  (ADR-019). **Site pages** (`/site/pages/`) lists pages: title, address (`slug`, used as
+  `/p/<slug>`; lowercase letters, digits and hyphens, not `shop`, `contact`, `d`, `static`, `api`,
+  `admin`, `setup`, `auth`, `lang`, `healthz`, `readyz`, `pgp.asc`), kind, **Home page** (at most one:
+  marking another page as home moves the flag), **Show in navigation** with its order, SEO title (70)
+  and description (160). **Edit blocks** opens the editor: blocks `hero`, `text`, `features`,
+  `products` (live catalogue, up to 48), `cta`, `faq`, `steps`, `contact` (the contact channels and
+  the PGP key link from *Settings → Shop*) and `divider`; at most 40 blocks and 64 KiB per page. All
+  text is plain text (a blank line starts a new paragraph); links are `https://…` or a path starting
+  with one `/`; icons are Bootstrap Icons names such as `shield-lock`. There is no HTML, CSS or script
+  from the owner. Edits go to the **draft**; **Preview** opens the draft in a new tab inside the
+  panel; **Publish the draft** (admin) copies it to the public version and **Unpublish** removes the
+  page from the site. A form or API call that carries the page's `updated_at` is refused when someone
+  else changed the page meanwhile (reload and repeat). **Site theme** (`/site/theme`) sets the preset
+  (`obsidian` default, `light`, `ocean`, `forest`, `sunset`), the brand name (60, empty = shop name)
+  and the footer text (500); saving is admin only because it is live at once. On the shop: `/` shows
+  the published home page, or the catalogue while there is none (as before); `/shop` is always the
+  catalogue; `/p/<slug>` shows another published page (404 otherwise). Published pages and `/shop` are
+  indexable (`Cache-Control: public, max-age=60`, no `noindex`); `/contact`, `/d/*`, errors and the
+  catalogue on `/` keep `noindex`. API (`site.manage`; publishing `site.publish`; CSRF header
+  `X-CSRFToken`): `GET /api/v1/site/pages`, `GET /api/v1/site/pages/<id>` (with the draft and
+  published blocks), `PUT /api/v1/site/pages/<id>/blocks` (`{"blocks": [...], "updated_at"?}` → 200
+  `{"blocks", "updated_at"}`, 400 `{"error": "validation", "fields": {"<index>.<field>": "<i18n key>"}}`,
+  409 when stale), `POST /api/v1/site/pages/<id>/publish` and `/unpublish`, `GET /api/v1/site/block-types`.
+  Audit: `site_page.created/updated/deleted`, `site_page.blocks_saved`, `site_page.published`,
+  `site_page.unpublished`, `settings.updated` (theme).
 - **Jobs** — every background task with status, attempts, parameters, result and a redacted error.
   Failed jobs retry with backoff up to the job's limit. Configuration errors fail at once.
   The list says in one sentence what each job did ("Post-delivery action: Konto PL · link #412";

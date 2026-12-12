@@ -1,0 +1,104 @@
+/* Site builder React workspace. Uses the Delivery Hub semantic tokens; no styles leak into other pages. */
+.site-builder-app,
+.site-builder-react {
+  --bs-body-color: var(--color-text);
+  --bs-body-bg: var(--color-bg);
+  --bs-border-color: var(--color-border-strong);
+  color: var(--color-text);
+}
+
+.site-builder-react { display: grid; gap: var(--space-4); }
+.sb-toolbar,
+.sb-block-header,
+.sb-block-actions,
+.sb-add-controls,
+.sb-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.sb-toolbar { justify-content: space-between; flex-wrap: wrap; }
+.sb-status { margin: 0; color: var(--color-text-muted); }
+.sb-block-list { display: grid; gap: var(--space-4); }
+.sb-block-card {
+  --bs-card-bg: var(--color-surface-raised);
+  --bs-card-color: var(--color-text);
+  --bs-card-border-color: var(--color-border);
+  --bs-card-cap-bg: var(--color-surface);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+.sb-block-header { justify-content: space-between; flex-wrap: wrap; }
+.sb-block-header h2 { display: flex; align-items: center; gap: var(--space-2); }
+.sb-block-number {
+  display: inline-grid;
+  place-items: center;
+  min-width: 2rem;
+  min-height: 2rem;
+  border-radius: var(--radius-full);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-strong);
+  font-size: var(--text-sm);
+}
+.sb-block-actions { flex-wrap: wrap; }
+.sb-block-actions .btn,
+.sb-footer-actions .btn,
+.sb-add-controls .btn { min-height: 2.5rem; }
+.sb-item-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  align-items: end;
+  padding: var(--space-3);
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+.sb-item-fields { min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0 var(--space-3); }
+.sb-items { min-width: 0; margin: 0 0 var(--space-4); padding: 0; border: 0; }
+.sb-items legend { float: none; width: auto; margin-bottom: var(--space-2); }
+.sb-check-field { margin: 0 0 var(--space-4); padding: var(--space-2) 0; }
+.sb-field-error { margin: var(--space-1) 0 0; color: var(--color-danger); font-size: var(--text-sm); }
+.sb-add-form {
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+.sb-add-controls { align-items: stretch; }
+.sb-add-controls .form-select { max-width: 28rem; }
+.sb-footer-actions { flex-wrap: wrap; justify-content: flex-end; }
+.site-builder-react .form-control,
+.site-builder-react .form-select {
+  min-height: 2.75rem;
+  border-color: var(--color-field-border);
+  background-color: var(--color-surface-sunken);
+  color: var(--color-text);
+}
+.site-builder-react textarea.form-control { min-height: 7rem; }
+.site-builder-react .form-control:focus,
+.site-builder-react .form-select:focus {
+  border-color: var(--color-focus);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--focus-ring);
+}
+.site-builder-react .form-control:disabled,
+.site-builder-react .form-select:disabled { opacity: 0.65; }
+.site-builder-react .form-text { color: var(--color-text-muted); }
+.site-builder-react .form-check-input { background-color: var(--color-surface-sunken); border-color: var(--color-field-border); }
+.site-builder-react .form-check-input:focus { border-color: var(--color-focus); box-shadow: var(--focus-ring); }
+.site-builder-react .alert { margin: 0; }
+
+@media (max-width: 767.98px) {
+  .sb-block-header { align-items: flex-start; }
+  .sb-block-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .sb-block-actions .btn { padding-inline: var(--space-2); white-space: normal; }
+  .sb-item-row { grid-template-columns: minmax(0, 1fr); }
+  .sb-row-remove { justify-self: start; }
+  .sb-add-controls { flex-direction: column; }
+  .sb-add-controls .form-select { max-width: none; }
+  .sb-footer-actions { justify-content: stretch; }
+  .sb-footer-actions .btn { flex: 1 1 10rem; }
+}

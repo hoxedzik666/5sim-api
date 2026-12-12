@@ -1,0 +1,15 @@
+{#- contact: heading, body; b.links = shop.contact_links (safe schemes only), b.has_pgp. -#}
+{% if d.heading %}<h2>{{ d.heading }}</h2>{% endif %}
+{% for p in d.body | site_paragraphs %}<p class="preserve-lines">{{ p }}</p>{% endfor %}
+{% if b.links %}
+<dl class="kv">
+  {% for link in b.links %}
+  <dt>{{ link.label or t("shop.channel") }}</dt>
+  <dd>{% if link.href %}<a href="{{ link.href }}" rel="noopener noreferrer nofollow">{{ link.value }}</a>{% else %}{{ link.value }}{% endif %}</dd>
+  {% endfor %}
+</dl>
+{% endif %}
+<p class="site-actions">
+  <a class="btn" href="/contact">{{ t("shop.contact") }}</a>
+  {% if b.has_pgp %}<a class="btn btn-ghost" href="/pgp.asc" download>{{ t("shop.pgp_download") }}</a>{% endif %}
+</p>

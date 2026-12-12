@@ -1,0 +1,6 @@
+{#- cta: heading, body, button_label/button_href. -#}
+<div class="site-cta">
+  {% if d.heading %}<h2>{{ d.heading }}</h2>{% endif %}
+  {% for p in d.body | site_paragraphs %}<p class="preserve-lines">{{ p }}</p>{% endfor %}
+  {% if d.button_label and d.button_href %}<a class="btn btn-primary" href="{{ d.button_href }}"{% if d.button_href is site_external %} rel="noopener noreferrer nofollow"{% endif %}>{{ d.button_label }}</a>{% endif %}
+</div>

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{#- Onboarding step 1: shop identity. Context: values (shop.title, shop.intro, shop.contact_links,
+    shop.pgp_public_key, ui.default_currency), errors (field -> error code), state. A private PGP key is
+    never echoed back (the view blanks it). -#}
+{% block title %}{{ t("onboarding.step.shop") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("onboarding.step.shop"), t("onboarding.step.shop.hint"), t("onboarding.title"), url_for('onboarding.index')) %}{% endcall %}
+<div class="panel"><div class="panel-body">
+<form method="post" class="form" {{ m.validate_attrs() }}>
+  {{ m.csrf() }}
+  {{ m.form_error(errors, {"shop.title": t("settings.shop_title"), "shop.intro": t("settings.shop_intro"), "shop.contact_links": t("settings.shop_contact_links"), "shop.pgp_public_key": t("settings.shop_pgp"), "ui.default_currency": t("onboarding.currency")}) }}
+  {{ m.field("shop.title", t("settings.shop_title"), values.get("shop.title"), errors, attrs='maxlength="80"') }}
+  {{ m.field("shop.intro", t("settings.shop_intro"), values.get("shop.intro"), errors, "textarea", attrs='maxlength="1000" rows="3"') }}
+  {{ m.field("shop.contact_links", t("settings.shop_contact_links"), values.get("shop.contact_links"), errors, "textarea", t("settings.shop_contact_links_help"), attrs='maxlength="2000" rows="4" autocapitalize="off" spellcheck="false"') }}
+  {{ m.field("shop.pgp_public_key", t("settings.shop_pgp"), values.get("shop.pgp_public_key"), errors, "textarea", t("settings.shop_pgp_help"), attrs='maxlength="20000" rows="6" autocapitalize="off" spellcheck="false"') }}
+  {{ m.field("ui.default_currency", t("onboarding.currency"), values.get("ui.default_currency"), errors, attrs='maxlength="3" autocapitalize="characters"') }}
+  {{ m.form_actions(t("onboarding.save_step"), url_for('onboarding.index')) }}
+</form>
+</div></div>
+{% endblock %}

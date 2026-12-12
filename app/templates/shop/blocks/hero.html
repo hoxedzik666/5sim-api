@@ -1,0 +1,11 @@
+{#- hero: heading, subheading, cta_label/cta_href, secondary_label/secondary_href, align (start|center). -#}
+<div class="site-hero site-align-{{ d.align or 'center' }}">
+  {% if d.heading %}{% if is_first %}<h1>{{ d.heading }}</h1>{% else %}<h2>{{ d.heading }}</h2>{% endif %}{% endif %}
+  {% for p in d.subheading | site_paragraphs %}<p class="site-lead preserve-lines">{{ p }}</p>{% endfor %}
+  {% if d.cta_label or d.secondary_label %}
+  <div class="site-actions">
+    {% if d.cta_label and d.cta_href %}<a class="btn btn-primary" href="{{ d.cta_href }}"{% if d.cta_href is site_external %} rel="noopener noreferrer nofollow"{% endif %}>{{ d.cta_label }}</a>{% endif %}
+    {% if d.secondary_label and d.secondary_href %}<a class="btn" href="{{ d.secondary_href }}"{% if d.secondary_href is site_external %} rel="noopener noreferrer nofollow"{% endif %}>{{ d.secondary_label }}</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
