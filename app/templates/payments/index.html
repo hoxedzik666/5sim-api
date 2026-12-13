@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("payments.title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("payments.title"), t("payments.lead")) %}
+  <a class="btn" href="{{ url_for('payments.index', review=0 if review else 1) }}">
+    {{ t("payments.all_orders" if review else "payments.review_only") }}
+  </a>
+  <a class="btn" href="{{ url_for('payments.settings') }}">{{ t("payments.settings_title") }}</a>
+  <a class="btn" href="{{ url_for('payments.provider') }}">{{ t("payments.provider_title") }}</a>
+{% endcall %}
+<p class="inline-hint{% if enabled and health.intake_paused %} is-warn{% endif %}">
+  {{ t("payments.disabled" if not enabled else "payments.paused" if health.intake_paused else "payments.ready") }}
+  <span>({{ network }})</span>
+</p>
+{% if orders %}
+<div class="table-responsive">
+  <table class="table">
+    <caption class="visually-hidden">{{ t("payments.title") }}</caption>
+    <thead><tr>
+      <th scope="col">{{ t("payments.reference") }}</th>
+      <th scope="col">{{ t("nav.products") }}</th>
+      <th scope="col">{{ t("payments.status") }}</th>
+      <th scope="col">{{ t("payments.created") }}</th>
+    </tr></thead>
+    <tbody>
+      {% for order in orders %}
+      <tr>
+        <th scope="row"><a href="{{ url_for('payments.detail', order_id=order.id) }}">{{ order.public_ref }}</a></th>
+        <td>{{ order.name }}</td>
+        <td>{{ t("payments.state." ~ order.status) }}</td>
+        <td>{{ fmt_dt(order.created_at) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p>{{ t("payments.empty") }}</p>
+{% endif %}
+{% if before %}
+<a class="btn" href="{{ url_for('payments.index', before=before, review=1 if review else 0) }}">{{ t("payments.older") }}</a>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "kind": "attack",
+  "note": "Synthetic, harmless test strings for local regression tests only. Each case lists the rule ids it must trigger. Home for cases that need ngx.re (operator regex rules): the offline runner (aie waf score-test, waf/tools/score.lua, waf/tests/test_fixtures.lua) skips regex rules, so these cases are replayed only inside OpenResty by waf/docker/run_fixtures.lua in the image test stage (every mode, exact expect, nothing skipped). Add regex-rule cases here, not in attacks.json. The file must keep at least one case (run_fixtures.lua rejects an empty list); openresty-runner-sqli-union is a non-regex placeholder that keeps the runner path exercised and also passes offline.",
+  "cases": [
+    {"name": "openresty-runner-sqli-union", "expect": ["WAF-1001"], "request": {"method": "GET", "uri": "/catalog?item=7%20union%20select%20name%20from%20accounts", "args": {"item": "7 union select name from accounts"}, "headers": {"user-agent": "Mozilla/5.0"}, "client_ip": "198.51.100.60", "host": "shop.example"}}
+  ]
+}

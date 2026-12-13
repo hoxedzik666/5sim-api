@@ -1,0 +1,18 @@
+# Non-secret interpolation input for compose-payments.sh. Use absolute paths.
+# Build the local images first (infra/payments/{tor,wallet,moneropay}/Dockerfile).
+# Prepare volume xmr_moneropay_stagenet for uid 10003 and xmr_wallet_stagenet for uid 10002 with the
+# view-only wallet. XMR_SECRETS_DIR holds xmr_wallet_rpc_password, xmr_wallet_password and
+# moneropay.conf (one line: rpc-password=<the wallet RPC password>). Containers run under other uids:
+# keep the directory 0700 and the files in it 0444.
+XMR_NODES_HOST_FILE=/absolute/payments/monero-nodes.json
+XMR_SECRETS_DIR=/absolute/payments/secrets
+# A node with authentication references its slot by name in monero-nodes.json
+# (e.g. "secret": "monero_node_primary"). For a node without authentication,
+# omit that field and point the corresponding slot below at an empty file.
+XMR_PRIMARY_SECRET_FILE=/absolute/payments/secrets/monero_node_primary
+XMR_WITNESS_1_SECRET_FILE=/absolute/payments/secrets/monero_node_witness_1
+XMR_WITNESS_2_SECRET_FILE=/absolute/payments/secrets/monero_node_witness_2
+XMR_WORKER_PAYMENTS_ENV_FILE=/absolute/payments/worker-payments.conf
+# Optional path override for the private bot role file. See bot.conf.example.
+XMR_BOT_ENV_FILE=/run/5sim-payments/bot.conf
+XMR_PAYMENTS_ENABLED=false

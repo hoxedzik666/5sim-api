@@ -8,6 +8,7 @@ import re
 import tomllib
 
 from aie.tools import compose_audit
+from aie.tools.config_audit import COMPOSE
 from aie.tools.docker_cli import ALLOWED
 from conftest import AIE_ROOT, REPO
 
@@ -136,7 +137,9 @@ def test_no_shell_execution_in_tools():
 
 
 def test_repository_compose_files_do_not_expose_the_docker_socket():
-    for rel in ("docker-compose.yml", "docker-compose.dev.yml", "waf/docker/compose.waf.yml"):
+    # The same list `aie config audit` uses; audit() follows include: so the root file covers its stack too.
+    assert "infra/compose.yml" in COMPOSE and "docker-compose.yml" in COMPOSE
+    for rel in COMPOSE:
         rep = compose_audit.audit(REPO / rel)
         rules = {f.rule for f in rep.findings}
         assert not rules & {"docker-socket", "privileged"}, (rel, rules)

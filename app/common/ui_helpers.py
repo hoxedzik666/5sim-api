@@ -25,6 +25,7 @@ NAV = [
     ("nav.group.sales", "bi-bag-check", [
         ("ui.links_list", "nav.links", "view", ("ui.links_", "ui.link_")),
         ("ui.products_list", "nav.products", "view", ("ui.products_", "ui.product_")),
+        ("payments.index", "payments.title", "payments.view", ("payments.",)),
     ]),
     ("nav.group.accounts", "bi-person-vcard", [
         ("ui.stock_list", "nav.stock", "view", ("ui.stock_",)),
@@ -51,6 +52,7 @@ NAV_ICONS = {
     "ui.overview": "bi-speedometer2",
     "ui.links_list": "bi-link-45deg",
     "ui.products_list": "bi-box-seam",
+    "payments.index": "bi-wallet2",
     "ui.stock_list": "bi-archive",
     "ui.telegram_hub": "bi-telegram",
     "ui.jobs_list": "bi-list-task",

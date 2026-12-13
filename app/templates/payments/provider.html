@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("payments.provider_title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("payments.provider_title"), t("payments.provider_lead"), t("payments.title"), url_for('payments.index')) %}{% endcall %}
+<section class="panel" aria-labelledby="provider-heading">
+  <div class="panel-head"><h2 id="provider-heading">MoneroPay</h2></div>
+  <div class="panel-body stack">
+    <p class="inline-hint is-info"><i class="bi bi-lock" aria-hidden="true"></i><span class="hint-body">{{ t("payments.provider_read_only") }}</span></p>
+    {% if integrations %}
+    {% for row in integrations %}
+    <dl class="kv">
+      <dt>{{ t("field.name") }}</dt><dd>{{ row.name }}</dd>
+      <dt>{{ t("payments.provider_url") }}</dt><dd class="mono">{{ row.base_url or "—" }}</dd>
+      <dt>{{ t("field.status") }}</dt><dd>{{ badge(row.status, "status") }}</dd>
+      <dt>{{ t("payments.provider_last_test") }}</dt>
+      <dd>{% if row.last_tested_at %}{{ fmt_dt(row.last_tested_at) }} · {{ t("payments.provider_ok" if row.last_test_ok else "payments.provider_failed") }}{% if row.last_test_message and not row.last_test_ok %} ({{ row.last_test_message }}){% endif %}{% else %}—{% endif %}</dd>
+    </dl>
+    {% endfor %}
+    {% else %}
+    <p>{{ t("payments.provider_none") }}</p>
+    {% endif %}
+    <dl class="kv">
+      <dt>{{ t("payments.provider_worker_url") }}</dt>
+      <dd class="mono">{{ process_url or t("payments.provider_worker_only") }}</dd>
+    </dl>
+    {% if can("payments.manage") and can_test and integrations %}
+    <p class="subtle">{{ t("payments.provider_test_help") }}</p>
+    {{ m.post_button(url_for('payments.provider_test'), t("payments.provider_test"), "btn") }}
+    {% elif can("payments.manage") and not can_test %}
+    <p class="inline-hint is-warn"><i class="bi bi-hourglass-split" aria-hidden="true"></i><span class="hint-body">{{ t("error.worker_action_unavailable") }}</span></p>
+    {% endif %}
+    {% if tests %}
+    <h3>{{ t("payments.provider_recent_tests") }}</h3>
+    <ul class="list-plain">
+      {% for job in tests %}
+      <li><a href="{{ url_for('ui.job_detail', job_id=job.id) }}">#{{ job.id }}</a> · {{ t("status." ~ job.status) }} · {{ fmt_dt(job.queued_at) }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

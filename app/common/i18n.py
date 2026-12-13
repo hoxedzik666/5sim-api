@@ -24,7 +24,11 @@ def current_lang() -> str:
 
 
 def t(key: str, **kwargs) -> str:
-    text = catalog(current_lang()).get(key) or catalog("en").get(key) or key
+    return t_for(current_lang(), key, **kwargs)
+
+
+def t_for(lang: str, key: str, **kwargs) -> str:
+    text = catalog(lang if lang in LANGS else DEFAULT_LANG).get(key) or catalog("en").get(key) or key
     if kwargs:
         try:
             text = text.format(**{k: escape(v) for k, v in kwargs.items()})

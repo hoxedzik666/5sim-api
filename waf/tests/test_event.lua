@@ -42,6 +42,66 @@ function T.encoded_delivery_routes_never_put_the_token_in_events(t)
   t.eq(repeated.path, "/d/[REDACTED]", "unknown suffixes are discarded")
   t.ok(not json.encode(repeated):find("fixture-token-D", 1, true), "repeated token omitted from event")
 end
+-- Order pages /o/<token> (XMR checkout, spec 05 section 2.2): same contract as /d/<token>.
+local function allow_decision()
+  return { mode = "monitor", action = "allow", recommended = "allow", score = 0, score_total = 0,
+           ruleset_version = "v", matches = {}, skipped = {} }
+end
+local function masked(t, uri, want, needle)
+  local e = event.build({ uri = uri }, allow_decision(), { array_mt = json.array_mt })
+  t.eq(e.path, want, uri)
+  if needle then t.ok(not json.encode(e):find(needle, 1, true), "token omitted from event: " .. uri) end
+end
+function T.order_token_is_masked(t)
+  masked(t, "/o/fixture-order-A?keep=fixture-query", "/o/[REDACTED]", "fixture-order-A")
+  t.eq(event.path_only("/o/fixture-order-A"), "/o/[REDACTED]")
+end
+function T.order_allowed_suffixes_are_kept(t)
+  masked(t, "/o/fixture-order-B/refund-address", "/o/[REDACTED]/refund-address", "fixture-order-B")
+  masked(t, "/o/fixture-order-C/cancel?x=1", "/o/[REDACTED]/cancel", "fixture-order-C")
+end
+function T.order_unknown_suffixes_are_dropped(t)
+  masked(t, "/o/fixture-order-D/fixture-order-D", "/o/[REDACTED]", "fixture-order-D")
+  masked(t, "/o/fixture-order-E/claim", "/o/[REDACTED]", "fixture-order-E")   -- /d/ suffixes are per prefix
+  masked(t, "/o/fixture-order-F/", "/o/[REDACTED]", "fixture-order-F")
+  masked(t, "/o/fixture-order-G/cancel/x", "/o/[REDACTED]", "fixture-order-G")
+  masked(t, "/o/fixture-order-H/CANCEL", "/o/[REDACTED]", "fixture-order-H")
+  masked(t, "/d/fixture-order-I/cancel", "/d/[REDACTED]", "fixture-order-I")    -- and the other way round
+end
+function T.order_encoded_routes_are_masked(t)
+  masked(t, "/o%2Ffixture-order-J/cancel", "/o/[REDACTED]/cancel", "fixture-order-J")
+  masked(t, "/o%2ffixture-order-K", "/o/[REDACTED]", "fixture-order-K")
+  masked(t, "/%6F/fixture-order-L/refund-address", "/o/[REDACTED]/refund-address", "fixture-order-L")
+  masked(t, "/%4f/fixture-order-M", "/o/[REDACTED]", "fixture-order-M")
+  masked(t, "/%6F%2Ffixture-order-N/cancel", "/o/[REDACTED]/cancel", "fixture-order-N")
+  -- double and triple encoding (the WAF's decode depth is 3)
+  masked(t, "/%256F%252Ffixture-order-O/cancel", "/o/[REDACTED]/cancel", "fixture-order-O")
+  masked(t, "/%25256F/fixture-order-P", "/o/[REDACTED]", "fixture-order-P")
+  -- an encoded suffix is not an allowed suffix in the reading that matched first: dropped
+  masked(t, "/o/fixture-order-Q/%63ancel", "/o/[REDACTED]", "fixture-order-Q")
+end
+function T.order_uppercase_and_merged_slashes_are_masked(t)
+  masked(t, "/O/fixture-order-R/cancel", "/o/[REDACTED]/cancel", "fixture-order-R")
+  masked(t, "/D/fixture-order-S/claim", "/d/[REDACTED]/claim", "fixture-order-S")
+  -- Werkzeug merges repeated slashes (redirects to the merged route), so they are masked too
+  masked(t, "//o/fixture-order-T", "/o/[REDACTED]", "fixture-order-T")
+  masked(t, "/o//fixture-order-U/cancel", "/o/[REDACTED]/cancel", "fixture-order-U")
+  masked(t, "/%2F%2Fd%2Ffixture-order-V", "/d/[REDACTED]", "fixture-order-V")
+end
+function T.non_order_paths_are_untouched(t)
+  for _, p in ipairs({ "/o", "/o/", "/o//", "/ox/abc", "/oo/abc", "/order/abc", "/x/o/abc", "/shop",
+                       "/%6F", "/d", "/dx/abc", "/" }) do
+    t.eq(event.path_only(p), p, p)
+  end
+  t.eq(event.path_only(nil), "/"); t.eq(event.path_only(42), "42")
+end
+function T.order_mask_is_bounded_on_hostile_paths(t)
+  local started = os.clock()
+  t.eq(event.path_only("/o/" .. string.rep("A", 200000) .. "/cancel"), "/o/[REDACTED]/cancel")
+  t.eq(#event.path_only("/" .. string.rep("%25", 50000)), 512, "unmasked paths are still cut to 512")
+  t.eq(#event.path_only(string.rep("/", 100000)), 512)
+  t.ok(os.clock() - started < 0.5, "bounded work on hostile paths")
+end
 local function v2(over)
   local d = { app = "hub", mode = "monitor", action = "log", would = "deceive", recommended = "block", score = 20,
               score_total = 20, ruleset_version = "v", ratelimited = false, matches = {}, skipped = {},

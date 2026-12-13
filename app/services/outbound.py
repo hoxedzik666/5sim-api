@@ -4,23 +4,39 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import json
+import logging
+import re
 import smtplib
 import socket
 import time
 from dataclasses import dataclass
+from decimal import Decimal
 from email.message import EmailMessage
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import requests
 from flask import current_app
+from urllib3.exceptions import HTTPError as UrllibHTTPError
 
 from app.common import crypto
+from app.config import valid_http_base_url
 from app.models import Integration
+from app.services.payments import ProviderContractError, ProviderUnavailable
+from app.services.providers import MONEROPAY_ID
 
 TELEGRAM_API = "https://api.telegram.org"
 USER_AGENT = "OperationsHub/1.0"
 MAX_REDIRECTS = 3
+PROVIDER_TIMEOUT_SEC = 10
+PROVIDER_MAX_BODY = 256 * 1024
+_PROVIDER_SUBADDRESS_PATH = re.compile(r"/receive/[1-9A-HJ-NP-Za-km-z]{95}")
+_TELEGRAM_TOKEN = re.compile(r"[0-9]{6,16}:[A-Za-z0-9_-]{30,64}")
+_TELEGRAM_METHODS = frozenset({
+    "getMe", "getUpdates", "sendMessage", "answerCallbackQuery", "editMessageText", "deleteMessage", "sendPhoto",
+})
+_TELEGRAM_TIMEOUT = int | float | tuple[float, float]
 
 
 @dataclass
@@ -29,7 +45,7 @@ class CheckResult:
     status_code: int | None
     latency_ms: int | None
     message: str
-    data: dict[str, Any] | None = None
+    data: Any = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "status_code": self.status_code, "latency_ms": self.latency_ms,
@@ -53,6 +69,91 @@ def _session() -> requests.Session:
     s.max_redirects = 3
     s.headers["User-Agent"] = USER_AGENT
     return s
+
+
+class _ProviderSession(requests.Session):
+    def get_redirect_target(self, resp: requests.Response) -> None:
+        # requests otherwise builds Response.next, consuming the redirect body even with
+        # allow_redirects=False and stream=True.
+        return None
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def _invalid_json_number(_value: str) -> None:
+    raise ValueError("nonfinite JSON number")
+
+
+def _provider_body(response: requests.Response, deadline: float) -> dict[str, Any]:
+    if response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise ProviderContractError("response_content_type")
+    if response.headers.get("Content-Encoding", "identity").strip().lower() != "identity":
+        raise ProviderContractError("response_content_encoding")
+    length = response.headers.get("Content-Length")
+    if length is not None:
+        if not re.fullmatch(r"[0-9]{1,20}", length):
+            raise ProviderContractError("response_content_length")
+        if int(length) > PROVIDER_MAX_BODY:
+            raise ProviderContractError("response_too_large")
+    body = bytearray()
+    while True:
+        chunk = response.raw.read1(min(8192, PROVIDER_MAX_BODY + 1 - len(body)), decode_content=False)
+        if time.monotonic() > deadline:
+            raise ProviderUnavailable("provider_timeout")
+        if not chunk:
+            break
+        body.extend(chunk)
+        if len(body) > PROVIDER_MAX_BODY:
+            raise ProviderContractError("response_too_large")
+    try:
+        data = json.loads(body.decode("utf-8"), parse_float=Decimal, parse_constant=_invalid_json_number,
+                          object_pairs_hook=_unique_json_object)
+    except (ValueError, RecursionError, ArithmeticError):
+        raise ProviderContractError("response_json") from None
+    if not isinstance(data, dict):
+        raise ProviderContractError("response_json_object")
+    return data
+
+
+def provider_request(method: str, path: str, *, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """MoneroPay receive-only transport, with a deployment-owned origin and bounded JSON."""
+    if method == "POST" and path == "/receive":
+        if payload is None or payload.keys() - {"amount", "description"}:
+            raise ProviderContractError("provider_request_body")
+    elif method != "GET" or payload is not None or not (path == "/health" or _PROVIDER_SUBADDRESS_PATH.fullmatch(path)):
+        raise ProviderContractError("provider_endpoint")
+
+    # This dedicated origin comes from deployment config. Integration records cannot override it.
+    # The internal MoneroPay service is intentionally reachable by the payments worker.
+    origin = current_app.config.get("MONEROPAY_URL", "")
+    if not valid_http_base_url(origin, origin_only=True):
+        raise ProviderUnavailable("provider_origin")
+
+    deadline = time.monotonic() + PROVIDER_TIMEOUT_SEC
+    try:
+        with _ProviderSession() as session:
+            session.trust_env = False
+            with session.request(method, origin.rstrip("/") + path, json=payload, stream=True,
+                                 allow_redirects=False, timeout=PROVIDER_TIMEOUT_SEC,
+                                 headers={"Accept": "application/json", "Accept-Encoding": "identity",
+                                          "User-Agent": USER_AGENT}) as response:
+                status = response.status_code
+                if 300 <= status < 400:
+                    raise ProviderContractError("provider_redirect")
+                if status in (408, 429) or 500 <= status < 600:
+                    raise ProviderUnavailable("provider_unhealthy" if status == 503 else "provider_http_error")
+                if status != 200:
+                    raise ProviderContractError("provider_http_status")
+                return _provider_body(response, deadline)
+    except (requests.RequestException, UrllibHTTPError, OSError):
+        raise ProviderUnavailable("provider_transport") from None
 
 
 class BlockedDestination(requests.RequestException):
@@ -116,18 +217,87 @@ def http_check(url: str, *, expected_status: int = 200, timeout: int | None = No
     return CheckResult(ok, resp.status_code, latency, f"HTTP {resp.status_code}")
 
 
-def telegram_call(token: str, method: str, payload: dict[str, Any] | None = None, timeout: int | None = None) -> CheckResult:
+def valid_telegram_token(token: Any) -> bool:
+    return isinstance(token, str) and _TELEGRAM_TOKEN.fullmatch(token) is not None
+
+
+class _RedactOutboundPath(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        original = message
+        if "/bot" in message:
+            message = _TELEGRAM_TOKEN.sub("<redacted>", message)
+        if "/receive/" in message:
+            message = _PROVIDER_SUBADDRESS_PATH.sub("/receive/<redacted>", message)
+        if message != original:
+            record.msg = message
+            record.args = ()
+        return True
+
+
+# urllib3 emits the HTTP path at DEBUG even on successful requests.
+logging.getLogger("urllib3.connectionpool").addFilter(_RedactOutboundPath())
+
+
+def _telegram_error(body: dict[str, Any], status: int) -> CheckResult:
+    error_code = body.get("error_code")
+    code = error_code if type(error_code) is int and 400 <= error_code <= 599 else status
+    description = body.get("description")
+    detail = description.lower() if isinstance(description, str) else ""
+    message = "telegram_api_error"
+    if code == 409 and "webhook is active" in detail:
+        message = "webhook_active"
+    if code == 400:
+        if "message is not modified" in detail:
+            message = "not_modified"
+        elif any(fragment in detail for fragment in ("message to edit not found", "message can't be edited",
+                                                      "message to delete not found")):
+            message = "not_found"
+    params = body.get("parameters")
+    retry = params.get("retry_after") if isinstance(params, dict) else None
+    return CheckResult(False, status, None, message,
+                       {"error_code": code, "retry_after": retry if type(retry) is int and retry > 0 else None})
+
+
+def telegram_call(token: str, method: str, payload: dict[str, Any] | None = None,
+                  timeout: _TELEGRAM_TIMEOUT | None = None, *,
+                  files: dict[str, tuple[str, bytes, str]] | None = None) -> CheckResult:
+    if not valid_telegram_token(token) or method not in _TELEGRAM_METHODS or (files and method != "sendPhoto"):
+        return CheckResult(False, None, None, "invalid_token_or_method")
     timeout = timeout or current_app.config["OUTBOUND_TIMEOUT_SEC"]
     started = time.monotonic()
+    url = f"{TELEGRAM_API}/bot{token}/{method}"
+    status: int | None = None
     try:
-        resp = _session().post(f"{TELEGRAM_API}/bot{token}/{method}", json=payload or {}, timeout=timeout)
-        body = resp.json()
-    except (requests.RequestException, ValueError) as exc:
-        return CheckResult(False, None, None, _scrub(type(exc).__name__, token))
+        with _ProviderSession() as session:
+            session.trust_env = False
+            options: dict[str, Any] = {"timeout": timeout, "allow_redirects": False, "stream": True}
+            if files:
+                options["data"] = {key: value if isinstance(value, str) else json.dumps(value)
+                                   for key, value in (payload or {}).items()}
+                options["files"] = files
+            else:
+                options["json"] = payload or {}
+            response = session.post(url, **options)
+            try:
+                status = response.status_code
+                if 300 <= status < 400:
+                    return CheckResult(False, status, None, "telegram_redirect")
+                body = response.json()
+            finally:
+                response.close()
+    except (ValueError, RecursionError):
+        return CheckResult(False, status, None, "telegram_response")
+    except requests.RequestException:
+        return CheckResult(False, status, None, "telegram_transport")
     latency = int((time.monotonic() - started) * 1000)
-    if body.get("ok"):
-        return CheckResult(True, resp.status_code, latency, "ok", data=body.get("result"))
-    return CheckResult(False, resp.status_code, latency, _scrub(str(body.get("description", "error")), token))
+    if not isinstance(body, dict) or type(body.get("ok")) is not bool:
+        return CheckResult(False, status, latency, "telegram_response")
+    if body["ok"] and 200 <= status < 300 and "result" in body:
+        return CheckResult(True, status, latency, "ok", data=body["result"])
+    result = _telegram_error(body, status)
+    result.latency_ms = latency
+    return result
 
 
 def json_check(url: str, *, headers: dict[str, str] | None = None, secret: str | None = None,
@@ -154,6 +324,9 @@ COINGECKO_RATE_PATH = "/simple/price?ids=monero&vs_currencies=usd"
 
 
 def test_integration(integration: Integration) -> CheckResult:
+    if integration.provider == MONEROPAY_ID:
+        # Generic integration diagnostics use the default worker, which is outside the payments network.
+        return CheckResult(False, None, None, "payments_worker_required")
     secret = integration_secret(integration)
     if integration.provider == "telegram_bot":
         if not secret:

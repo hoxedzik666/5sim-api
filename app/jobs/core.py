@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -30,6 +30,12 @@ class Handler:
 
 
 HANDLERS: dict[str, Handler] = {}
+
+#: Queue of the isolated payments worker: it runs only handlers pinned to it.
+ISOLATED_QUEUE = "payments"
+# Queues this worker process consumes, pinned by the worker CLI (`bind_worker_queues`). None = not
+# bound (web process, tests, an older worker command): the queue guard then trusts the RQ origin only.
+_worker_queues: dict[str, frozenset[str] | None] = {"names": None}
 
 
 class PermanentJobError(Exception):
@@ -165,6 +171,38 @@ def _safe_error(exc: BaseException) -> str:
     return redact(f"{type(exc).__name__}: {exc}")[:500]
 
 
+def bind_worker_queues(names: Iterable[str] | None) -> None:
+    """Pin the queues this worker process consumes; call it in the worker command before `work()`.
+
+    The RQ `origin` that the queue guard reads comes back from the job hash in Redis, so a process that
+    can write to Redis could label a job it pushed onto the default queue as `payments`. A list held in
+    the worker's own memory cannot be forged that way (the forked work horse inherits it).
+    `None` unbinds (tests)."""
+    _worker_queues["names"] = None if names is None else frozenset(names)
+
+
+def _consumed_from() -> str | None:
+    """Name of the queue the current RQ job was taken from, or None when `run_job` runs in-process
+    (outside RQ). RQ's synchronous queue sets the current job too, so `RQ_SYNC` tests see the origin."""
+    from rq import get_current_job
+
+    rq_job = get_current_job()
+    return rq_job.origin if rq_job is not None else None
+
+
+def _queue_allowed(h: Handler, consumed: str | None) -> bool:
+    """Queue guard (fail closed). A handler pinned to a queue (`payments` on the isolated
+    worker-payments, `telegram`) runs only when this job was consumed from that queue - and, if the
+    worker bound its queue list, only in a worker that consumes it. In-process runs (no RQ job) are
+    allowed only for handlers without a queue; there is deliberately no override flag."""
+    bound = _worker_queues["names"]
+    if not h.queue:
+        # The isolated payments worker sits on the network that reaches MoneroPay and Tor: it must not
+        # run a general job (webhooks, HTTP monitors) that a Redis writer pushed onto its queue.
+        return bound is None or ISOLATED_QUEUE not in bound
+    return consumed == h.queue and (bound is None or h.queue in bound)
+
+
 def run_job(job_id: int) -> None:
     if has_app_context():
         _run(job_id)
@@ -181,12 +219,24 @@ def _run(job_id: int) -> None:
     if job is None:
         log.warning("job %s not found in this database (queue %s)", job_id, current_app.config["RQ_QUEUE"])
         return
+    h = HANDLERS.get(job.type)
+    if h is not None:
+        consumed = _consumed_from()
+        if not _queue_allowed(h, consumed):
+            # Before the job is marked running: the handler never runs here, no attempt is used and
+            # there is no retry. Params stay out of the log; `consumed` comes from Redis, hence %r.
+            refused = _transition(job_id, ("queued",), status="failed", error="wrong_queue", finished_at=now())
+            db.session.commit()
+            if refused:
+                log.warning("job %s (%s) refused: wrong queue (handler queue %s, consumed from %r)",
+                            job_id, job.type, h.queue, consumed if consumed is not None else "in-process")
+                _alert_on_failure(job_id)
+            return
     started = _transition(job_id, ("queued",), status="running", started_at=now(), attempts=Job.attempts + 1)
     db.session.commit()
     if not started:
         return  # cancelled, or already picked up by another worker
     db.session.refresh(job)
-    h = HANDLERS.get(job.type)
     if h is None:
         _transition(job_id, ("running",), status="failed", error="unknown_job_type", finished_at=now())
         db.session.commit()

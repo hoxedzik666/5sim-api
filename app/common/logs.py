@@ -12,12 +12,25 @@ _KEY_VALUE = re.compile(
     r"(\"?\s*[:=]\s*\"?)(?:(?:bearer|basic|token)\s+)?[^\s\",&;]+"
 )
 
+# Monero addresses (95 chars standard/subaddress, 106 integrated) and 64-hex values (tx hashes, token
+# hashes) are shortened to the first and last 8 characters (plan §0.8), never shown whole.
+_MONERO_ADDRESS = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{95}(?:[1-9A-HJ-NP-Za-km-z]{11})?"
+                             r"(?![1-9A-HJ-NP-Za-km-z])")
+_HEX64 = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
+
+
+def _shorten(match: re.Match[str]) -> str:
+    value = match.group(0)
+    return f"{value[:8]}…{value[-8:]}"
+
 
 def redact(text: str) -> str:
     """Remove credentials from free text (log messages, job errors, outbound error messages)."""
     text = _BOT_TOKEN.sub(lambda m: (m.group(1) or "") + "<redacted>", text)
     text = _SCHEME.sub(r"\1\2<redacted>", text)
-    return _KEY_VALUE.sub(r"\1\2<redacted>", text)
+    text = _KEY_VALUE.sub(r"\1\2<redacted>", text)
+    text = _MONERO_ADDRESS.sub(_shorten, text)
+    return _HEX64.sub(_shorten, text)
 
 
 class JsonFormatter(logging.Formatter):

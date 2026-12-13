@@ -1,5 +1,7 @@
 # XMR 03 — dostęp do sieci Monero bez własnego węzła (design)
 
+> **Aktualizacja 2026-12-13 (V-1 negatywne):** świadek-demon dowodzi tylko istnienia bloku i txid, nie kwoty; przed mainnetem wymagany świadek z kwotą, a `--proxy` przyjmuje tylko literał IP. Wiążące poprawki: `07-spike-v1-v4.md` i plan `docs/superpowers/plans/2026-12-13-xmr-payment-gateway.md` §10. Tam, gdzie ten dokument mówi inaczej (§0 pkt 7, §1.2, §3.1–3.2, §4.4, §4.9, §4.10, §7.2–7.3, D-14), pierwszeństwo ma §10 planu.
+
 > **Status: PROJEKT, bez kodu (2026-12-13).** Uzupełnia `docs/superpowers/specs/2026-12-12-xmr-payment-gateway-design.md`
 > (rewizja 2, dalej „master”) w §1.4, §3.3, §4.2, §7.1, §13, §14. Powód: decyzja właściciela z 2026-12-13 —
 > **na razie bez własnego `monerod`** („chyba że jest jakieś API do XMR”). Żaden plik aplikacji nie został

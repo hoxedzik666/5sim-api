@@ -15,6 +15,10 @@ ARG OPENRESTY_IMAGE=openresty/openresty:1.27.1.2-alpine@sha256:761047d688bb91fe4
 #     WAF_MODE and every regex: a broken one makes the start exit 1. Upstream host names are not
 #     resolvable at build time, so this stage points them at 127.0.0.1. The overlay start also fails
 #     the build when ngx.upstream (which the adapter uses to refuse unknown upstream names) is missing.
+#  4. Fixture replay inside OpenResty (run_fixtures.lua via fixtures-test.conf): attacks.json,
+#     attacks.openresty.json (when present) and benign.json through waf.core with ngx.re, in every mode.
+#     The offline runner skips `regex` rules; here they run, and any mismatch, skipped rule or PCRE
+#     error fails the build. `resty` is not used: it needs perl, which the alpine image does not ship.
 FROM ${OPENRESTY_IMAGE} AS test
 COPY waf /src/waf
 COPY waf/lua /etc/openresty/waf/lua
@@ -40,7 +44,10 @@ RUN /usr/local/openresty/luajit/bin/luajit /src/waf/tests/run.lua \
  && openresty -t \
  && openresty -g "daemon on;" 2>/tmp/infra-start.log && sleep 1 && openresty -s stop && sleep 1 \
  && cat /tmp/infra-start.log \
- && if grep -q 'ngx.upstream unavailable' /tmp/infra-start.log; then echo "ngx.upstream missing" >&2; exit 1; fi \
+ && if grep -q 'ngx.upstream unavailable' /tmp/infra-start.log; then echo "ngx.upstream missing" >&2; exit 1; fi
+# Check 4 (exit 0 pass, 1 mismatch, 2 bad input; `timeout` stops a harness that never exits). The marker
+# the runtime stage copies is written only after every check passed.
+RUN timeout 120 openresty -c /src/waf/docker/fixtures-test.conf \
  && touch /tmp/tests-passed
 
 # Stage 2: runtime.

@@ -14,6 +14,10 @@ def register_all(app) -> None:
     # Job handlers register on import. Both roles need them: a claim on /d/* enqueues
     # `delivery.action`, a Telegram handoff its relay job; without them `create_job` fails.
     from app.jobs import handlers  # noqa: F401
+
+    if app.config.get("HUB_ROLE") == "bot":
+        return
+
     from app.modules.health import bp as health_bp
     from app.modules.public import bp as public_bp
     from app.services import site
@@ -41,6 +45,7 @@ def register_all(app) -> None:
     from app.modules import site as site_module  # noqa: F401  (/site/* pages and /api/v1/site/*)
     from app.modules.auth_routes import bp as auth_bp
     from app.modules.onboarding import bp as onboarding_bp
+    from app.modules.payments import bp as payments_bp
     from app.modules.setup import bp as setup_bp
 
     app.register_blueprint(auth_bp)
@@ -48,5 +53,6 @@ def register_all(app) -> None:
     app.register_blueprint(public_bp)
     app.register_blueprint(setup_bp)
     app.register_blueprint(onboarding_bp)
+    app.register_blueprint(payments_bp)
     app.register_blueprint(ui)
     app.register_blueprint(api)

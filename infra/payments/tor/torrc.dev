@@ -1,0 +1,27 @@
+## DEV ONLY (stagenet, laptop): torrc plus a SOCKS port on payments-devpub (172.30.38.0/24), published by
+## the dev overlay on 127.0.0.1:19050 for the local worker-payments (spec 04 5.2). Never on a server.
+## Mounted read-only over /etc/tor/torrc by the dev overlay. Keep the shared part identical to torrc.
+
+## tor_wallet: monero-wallet-rpc -> active primary node, .onion only (no exits, no DNS, no IP targets).
+SocksPort 172.30.33.10:9050 OnionTrafficOnly
+## tor_worker: worker-payments node probe + witness (.onion, and TLS witnesses through exits).
+SocksPort 172.30.36.10:9050
+## payments-devpub: local worker-payments through the published loopback port. Connections arrive from the
+## bridge gateway (172.30.38.1) or the docker-proxy - both inside 172.30.38.0/24 (VERIFY on the dev host).
+SocksPort 172.30.38.10:9050
+SocksPolicy accept 172.30.33.0/24
+SocksPolicy accept 172.30.36.0/24
+SocksPolicy accept 172.30.38.0/24
+SocksPolicy reject *
+SafeSocks 1
+
+ClientOnly 1
+ExitRelay 0
+ORPort 0
+DirPort 0
+ControlPort 0
+ExitPolicy reject *:*
+
+DataDirectory /var/lib/tor
+AvoidDiskWrites 1
+Log notice stdout

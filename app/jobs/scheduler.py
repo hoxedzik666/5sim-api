@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 
+from flask import current_app
 from sqlalchemy import text
 
 from app.extensions import db
@@ -15,6 +17,12 @@ log = logging.getLogger(__name__)
 _LOCK_KEY = 5_317_001
 SYSTEM_JOBS = (("maintenance.prune", 86400), ("links.expire", 300), ("stock.purge", 3600),
                ("price.refresh", 3600))
+
+
+def system_jobs(config: Mapping[str, object]) -> tuple[tuple[str, int], ...]:
+    if config.get("PAYMENTS_ENABLED") is not True:
+        return SYSTEM_JOBS
+    return SYSTEM_JOBS[:-1] + (("price.refresh", 300), ("payments.reconcile", 30), ("payments.node_probe", 60))
 
 
 def next_run(schedule: Schedule, current: datetime) -> datetime | None:
@@ -53,7 +61,7 @@ def tick(current: datetime | None = None) -> list[Job]:
         if sched.next_run_at is None:
             sched.enabled = False
 
-    for job_type, period in SYSTEM_JOBS:
+    for job_type, period in system_jobs(current_app.config):
         job, new = create_job(job_type, {}, idempotency_key=f"system:{job_type}:{ts // period}")
         if new:
             created.append(job)

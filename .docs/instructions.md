@@ -583,6 +583,134 @@ part of the label, not of the secret), so nobody has to re-enrol.
 
 UI language: Polish or English (top bar, stored in a cookie). Theme: dark, light or system.
 
+### XMR payments and the Telegram merchant bot (ADR-020, stagenet only)
+
+Status (December 2026): **implemented for stagenet, not deployed, off by default**
+(`PAYMENTS_ENABLED=false`). `Config.validate()` refuses `PAYMENTS_ENABLED=true` together with
+`MONERO_NETWORK=mainnet`: mainnet needs the amount-level witness (plan task 4.4b), which does not exist yet.
+Design: `docs/superpowers/specs/2026-12-12-xmr-payment-gateway-design.md` (rev 3, §21 overrides) and
+`docs/superpowers/specs/xmr/01…07`; plan `docs/superpowers/plans/2026-12-13-xmr-payment-gateway.md`.
+
+**How a sale works.** A buyer opens the merchant bot in a private chat (groups and channels are
+ignored), picks a product from the catalogue (only active, priced, sellable products marked for the
+bot; never `file` products) and confirms. The hub reserves one stock item, freezes the price in
+piconero (rounded up, from an XMR rate no older than 15 min) and asks MoneroPay for a **new
+subaddress** for that invoice. The bot shows the amount, the address and a QR code. A
+`payments.check_invoice` job then follows the payment. After 10 confirmations, and only when an
+**independent witness node** agrees, the order is delivered automatically: a one-time `/d/` link, as
+for any other delivery. The server only holds a view-only wallet: it can receive and see payments,
+but it can **never spend**. Refunds are always sent by hand.
+
+**Never delivered on one node's word.** The primary node (a public `.onion` node reached over Tor) is
+cross-checked by witness nodes run by other operators (`payments.witness_check`). With no fresh
+agreeing witness the invoice stays *confirming* with the `witness_pending` flag. A witness conflict, a
+double spend, a non-zero `unlock_time`, an address or amount mismatch, or a confirmation count that
+goes backwards moves the invoice to **manual review**. A witness conflict also pauses intake for
+every product until an admin resumes it. A witness conflict counts
+even if the primary later reports the transaction at another height, and a later "agree" from the
+same node does not erase it. On stagenet a witness proves that the block and txid exist, **not the
+amount**: a malicious primary could fake a payment inside a real block (spike V-1). That is accepted
+for stagenet coins only. Do not sell real goods for stagenet coins.
+
+**Underpaid, overpaid, late.** Underpayment within the tolerance is accepted. Otherwise the invoice
+becomes *partially paid* and, at expiry, *underpaid*. In the MVP only the full amount settles an
+order. Overpayment is delivered and the surplus is booked as owed to the buyer. A payment that
+arrives after expiry, but within the watch window, is recorded but neither settles the order nor
+releases stock. Every amount goes through a double-entry ledger that the database itself keeps balanced and
+append-only.
+
+**Refund address.** When something is owed to the buyer, or money is held in *suspense* during
+review, the order screen in the bot offers **Give a refund address**. The bot checks the address
+(Monero base58, Keccak-256 checksum, the configured network, no integrated addresses, not one of our
+invoice addresses), repeats it in full in the chat so the buyer can check it, and stores it
+encrypted on the order. In Redis it is kept only encrypted, for 10 minutes. It is never written to
+logs, jobs or the audit log, and it cannot be changed once a refund request exists. After 5 invalid
+addresses within an hour the bot stops asking for one.
+
+**Processes and isolation** (overlay `infra/compose.payments.yml`, profiles `payments-infra`,
+`payments-app`, `payments-bot`; own node `own-node` later):
+
+| Process | Command | Reaches |
+|---|---|---|
+| worker-payments | `flask jobs worker --queue payments` | MoneroPay, Tor (nodes), db, redis |
+| bot | `flask bot run` with `HUB_ROLE=bot` (no HTTP routes) | Telegram API (`egress-bot`), db, redis |
+| moneropay, monero-wallet-rpc (view-only), tor | images from `infra/payments/` | wallet ↔ Tor ↔ public nodes |
+
+Only `worker-payments` can reach MoneroPay and Tor. The web, shop, general worker and bot cannot
+(`scripts/check_payments_compose.py` asserts this). A job type pinned to the `payments` queue runs
+only on a worker bound to that queue, and that worker refuses every other job type (`wrong_queue`).
+The panel never calls MoneroPay. Its connection test is also a job on the `payments` queue.
+
+**Configuration** (`app/config.py`): `PAYMENTS_ENABLED`, `MONERO_NETWORK` (`stagenet` default;
+`testnet`; `mainnet` refused), `MONEROPAY_URL` (deployment-owned, cannot be edited in the panel),
+`MONERO_NODES_FILE` (JSON, see `infra/payments/monero-nodes.example.json`: at least two witnesses from
+independent operators, `.onion` or pinned TLS only), `MONERO_TOR_SOCKS`, `MONERO_SECRETS_DIR`
+(`/run/secrets`), `MONERO_NODE_TIMEOUT_SEC`, `MONERO_NODE_MAX_BYTES`, `BOT_TELEGRAM_TOKEN` (bot
+process). Role env files: `infra/payments/worker-payments.conf.example` and `bot.conf.example`.
+`flask jobs worker --queue payments` refuses to start on an invalid nodes file.
+
+```bash
+bash scripts/compose-payments.sh --help                     # static check (default) or up per profile
+.venv/bin/flask bot status                                  # progress of the bot runner, never the token
+```
+
+**Images and local inputs.** Build three local images before the first start:
+`docker build -t local/xmr-tor:0.4.9.18 infra/payments/tor`,
+`docker build -t local/xmr-wallet-rpc:v0.18.5.5 infra/payments/wallet` and
+`docker build -t local/xmr-moneropay:v2.8.1 infra/payments/moneropay` (upstream binary pinned by
+digest; `curl` is added for the healthcheck, because the upstream image has no shell). The
+interpolation file, nodes file and secrets live outside the repository; the list is in
+`infra/payments/stagenet.compose.example`. The services join the `platform` project with
+`compose-payments.sh --local ... --profile payments-infra|payments-app|payments-bot up`; plain
+`docker compose up -d` in the root does not manage them. `worker-payments` and `bot` need
+`APP_ENCRYPTION_KEY`, because their own `FLASK_SECRET_KEY` cannot open secrets the hub stored under
+its derived key: set it in `.env`, recreate the hub and run `flask security rotate-encryption` once.
+
+**Roles.**
+
+| Permission | viewer | operator | admin | step-up code |
+|---|:-:|:-:|:-:|:-:|
+| `payments.view`: orders, invoices, history (no addresses, no tokens) | ✓ | ✓ | ✓ | |
+| `payments.manage`, `refunds.request`, `bot.manage` | | ✓ | ✓ | |
+| `payments.settle`, `refunds.approve`, `payments.configure` | | | ✓ | ✓ |
+
+**Step-up code.** A step-up action asks for a **fresh** authenticator code, used for that one action
+only. The code from sign-in is not accepted, and neither is a code already used for an earlier action.
+At most 5 step-up attempts per account in 15 minutes (successful ones count too). A failed code
+changes nothing and is audited without the code.
+
+**Panel: Payments** (`/payments/`, navigation entry *Payments*). Orders with status, amounts,
+held funds and the event history (the ledger and per-transaction views of plan task 8.1 are not
+built yet). Addresses, `/d/` tokens and TOTP codes never appear on these
+pages. Filter `?review=1` lists the manual-review queue. *Settings* (`/payments/settings`) and
+*Provider* (`/payments/provider`, MoneroPay address read-only) are visible to every role. Forms appear
+only for roles that may use them, and every action is a POST with CSRF, same-origin check and audit.
+
+| Action | Path (POST) | Permission | Step-up |
+|---|---|---|---|
+| cancel an invoice that has no payment (job on the `payments` queue) | `/payments/invoices/<id>/cancel` | `payments.manage` | |
+| retry delivery of a paid order | `/payments/orders/<id>/fulfill` | `payments.manage` | |
+| issue the delivery link again (shown **once**, `no-store`; never in jobs or audit) | `/payments/orders/<id>/reissue` | `payments.manage` | |
+| test the MoneroPay connection (job `payments.provider_test`) | `/payments/provider/test` | `payments.manage` | |
+| bot settings: enabled, sales enabled, welcome and contact texts | `/payments/settings/bot` | `bot.manage` | |
+| settle a reviewed invoice manually, full amount only (job `payments.settle_manually`) | `/payments/invoices/<id>/settle` | `payments.settle` | ✓ |
+| reject a review: the money becomes owed to the buyer, the order is cancelled and its item released | `/payments/invoices/<id>/reject` | `payments.settle` | ✓ |
+| payment policy | `/payments/settings/policy` | `payments.configure` | ✓ |
+| confirm a held XMR rate or enter one by hand | `/payments/settings/rate` | `payments.configure` | ✓ |
+| resume intake after a fork or a witness conflict | `/payments/settings/resume` | `payments.configure` | ✓ |
+| which Telegram integration the bot uses | `/payments/settings/bot-integration` | `payments.configure` | ✓ |
+
+The server checks a step-up form fully **before** it uses the code, so a typo or an action that is not
+possible (for example a short amount: `second_person_required`, refused in the MVP) does not burn it.
+Manual settlement re-reads the invoice from MoneroPay on the payments worker and refuses on any
+anomaly. Only the reason *witness unavailable* lets an admin count confirmed transfers that no
+witness has vouched for (the documented emergency exit). **Resume intake** does not reopen sales at
+once: the node probe reopens intake after its usual run of healthy checks.
+
+**Not done yet / owner gates.** Stagenet run with real Tor traffic and faucet coins (gate G-NET2), the
+amount-level witness and mainnet (4.4b, G-MAIN), web checkout `/checkout` and `/o/` (phase 7,
+needs the `v2test` stack, G-V2TEST), refunds with two admins (phase 11, G-2ADM), XMRBazaar (phase 10).
+
 ### API tokens (shop integration)
 
 A shop or bot can create a delivery link by itself after a payment, without a panel login. An

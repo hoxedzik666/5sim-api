@@ -18,6 +18,7 @@ from app.models import (
     DeliveryLink,
     Integration,
     Job,
+    Order,
     Product,
     Project,
     Role,
@@ -172,6 +173,18 @@ def test_a_handoff_in_progress_blocks_the_reset(app, owner, fake_backup, status)
     link_in(app, status)
     assert client.post("/settings/reset", data=form(app, secret)).status_code == 409
     assert fake_backup == [] and count(app, DeliveryLink) == 1
+
+
+def test_platform_reset_refused_with_orders(app, owner, fake_backup):
+    _, secret, client = owner
+    product_id = make_product(app)
+    with app.app_context():
+        db.session.add(Order(public_ref="HB-01234567", channel="api", product_id=product_id, price_usd=1))
+        db.session.commit()
+        assert platform_reset.busy_reason() == "reset_payments_present"
+
+    assert client.post("/settings/reset", data=form(app, secret)).status_code == 409
+    assert fake_backup == [] and count(app, Order) == 1
 
 
 def test_failed_backup_aborts_the_reset(app, owner, monkeypatch):

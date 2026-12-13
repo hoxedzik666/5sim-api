@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ t("payments.reissued_title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("payments.reissued_title"), t("payments.reissued_lead"), t("payments.title"), url_for('payments.index')) %}{% endcall %}
+<section class="panel onetime-panel" aria-labelledby="onetime-heading">
+  <div class="panel-body stack">
+    <div class="onetime-warning" role="note">
+      <h2 id="onetime-heading"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> {{ t("links.once_title") }}</h2>
+      <p>{{ t("links.url_once") }}</p>
+    </div>
+    <div class="field onetime-field">
+      <label for="delivery-url">{{ t("links.url") }}</label>
+      <div class="copy-row onetime-row">
+        <input class="input mono onetime-url" id="delivery-url" type="text" readonly value="{{ url }}"
+               autocomplete="off" spellcheck="false" data-select-on-focus aria-describedby="delivery-url-help">
+        {{ m.copy_button("#delivery-url", "btn btn-primary") }}
+      </div>
+      <div class="help" id="delivery-url-help">{{ t("payments.reissued_help") }}</div>
+    </div>
+    <span class="visually-hidden" id="copy-status" role="status" aria-live="polite"></span>
+    <dl class="kv">
+      <dt>{{ t("field.product") }}</dt><dd>{{ link.product.name }}</dd>
+      <dt>{{ t("field.expires_at") }}</dt><dd>{{ fmt_dt(link.expires_at) }}</dd>
+      <dt>{{ t("links.max_views") }}</dt><dd class="mono-num">{{ link.max_views }}</dd>
+    </dl>
+    <div class="page-actions">
+      <a class="btn" href="{{ url_for('payments.detail', order_id=order_id) }}">{{ t("payments.back_to_order") }}</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

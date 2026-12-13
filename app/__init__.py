@@ -40,6 +40,10 @@ def create_app(config_object: type[Config] | Config | None = None) -> Flask:
 
     register_all(app)
 
+    _register_cli(app)
+    if cfg.HUB_ROLE == "bot":
+        return app
+
     from app.common import ui_helpers
     from app.common.crud import iso
     from app.modules.auth_routes import current_theme
@@ -48,12 +52,41 @@ def create_app(config_object: type[Config] | Config | None = None) -> Flask:
                                  permissions_for=permissions_for, theme=current_theme)
     ui_helpers.register(app)
     app.jinja_env.policies["json.dumps_kwargs"] = {"sort_keys": True, "default": str}
-    _register_cli(app)
     return app
 
 
 def _register_cli(app: Flask) -> None:
     from app.common import crypto
+
+    @app.cli.group("bot")
+    def bot_cli():
+        """Telegram merchant bot commands."""
+
+    @bot_cli.command("run")
+    @click.option("--once", is_flag=True, help="Run at most one poll cycle.")
+    def bot_run(once: bool):
+        if app.config["HUB_ROLE"] != "bot":
+            raise click.ClickException("set HUB_ROLE=bot for this process")
+        from app.bot.runner import Runner
+
+        raise SystemExit(Runner(app).run(once=once))
+
+    @bot_cli.command("status")
+    def bot_status():
+        """Print the runner's stored progress and heartbeat."""
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from app.extensions import db
+        from app.models import BotRunnerState
+
+        try:
+            state = db.session.get(BotRunnerState, 1)
+        except SQLAlchemyError:
+            raise click.ClickException("bot status unavailable") from None
+        if state is None:
+            raise click.ClickException("bot runner state is missing")
+        heartbeat = state.heartbeat_at.isoformat() if state.heartbeat_at is not None else "never"
+        click.echo(f"fence={state.fence} offset={state.update_offset} heartbeat={heartbeat}")
 
     @app.cli.group("users")
     def users_cli():
@@ -201,8 +234,20 @@ def _register_cli(app: Flask) -> None:
         from app.jobs import handlers  # noqa: F401
         from app.jobs.rq_safety import SERIALIZER, SafeJob
 
-        redis = get_redis()
         q_name = queue or app.config["RQ_QUEUE"]
+        if q_name == "payments" and app.config.get("PAYMENTS_ENABLED") is True:
+            from app.services.payments.chain import nodes
+            from app.services.payments.chain.rpc_transport import RpcTransport
+
+            try:
+                nodes.from_config(app.config)
+                RpcTransport.from_config(app.config)
+            except nodes.NodeConfigError as exc:
+                raise click.ClickException(f"Invalid payments worker configuration ({exc})") from None
+        from app.jobs.core import bind_worker_queues
+
+        bind_worker_queues([q_name])  # the queue guard trusts this list, not the job's origin in Redis
+        redis = get_redis()
         # JSON payloads and an allow-listed callable: a Redis write must not become code execution.
         Worker([Queue(q_name, connection=redis, serializer=SERIALIZER, job_class=SafeJob)], connection=redis,
                serializer=SERIALIZER, job_class=SafeJob).work(

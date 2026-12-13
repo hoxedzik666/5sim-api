@@ -14,4 +14,5 @@ pyotp>=2.9,<3                 # 2.12.4
 qrcode>=7.4,<9                # 8.2 (SVG output, no Pillow needed)
 cryptography>=44              # 51.0.1 (Fernet)
 requests>=2.32,<3             # 2.34.2
+PySocks==1.7.1               # requests SOCKS transport with Tor-side DNS (socks5h)
 telethon>=1.36,<2             # Telegram account delivery (Stage D)

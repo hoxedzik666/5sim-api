@@ -13,7 +13,7 @@ from datetime import timedelta
 
 from app.extensions import db
 from app.jobs import core
-from app.models import AuditEvent, DeliveryLink, Job, Product, StockItem
+from app.models import AuditEvent, DeliveryLink, Job, Order, Product, StockItem
 from app.services import delivery
 from tests.conftest import csrf_token
 
@@ -516,6 +516,22 @@ def test_stock_import_is_all_or_nothing(app, admin):
         assert db.session.scalar(db.select(db.func.count(StockItem.id))) == 2
     [event] = audit_actions(app, "stock.imported")
     assert "p1" not in json.dumps(event.details)
+
+
+def test_delete_product_with_orders_is_409(app, admin):
+    product_id = make_product(app)
+    with app.app_context():
+        order = Order(public_ref="HB-01234567", channel="api", product_id=product_id, price_usd=1)
+        db.session.add(order)
+        db.session.commit()
+        order_id = order.id
+
+    response = admin.delete(f"/api/v1/products/{product_id}")
+    assert response.status_code == 409
+    assert "product_has_orders" in response.get_data(as_text=True)
+    with app.app_context():
+        assert db.session.get(Product, product_id) is not None
+        assert db.session.get(Order, order_id) is not None
 
 
 # ── Retention ────────────────────────────────────────────────────────────────

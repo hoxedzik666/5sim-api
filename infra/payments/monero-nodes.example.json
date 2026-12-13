@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "network": "stagenet",
+  "nodes": [
+    {
+      "id": "stagenet-primary",
+      "role": "primary",
+      "active": true,
+      "operator": "replace-primary-operator",
+      "transport": "tor",
+      "url": "http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion:38081"
+    },
+    {
+      "id": "stagenet-witness-1",
+      "role": "witness",
+      "operator": "replace-witness-1-operator",
+      "transport": "tor",
+      "url": "http://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.onion:38081"
+    },
+    {
+      "id": "stagenet-witness-2",
+      "role": "witness",
+      "operator": "replace-witness-2-operator",
+      "transport": "tor",
+      "url": "http://cccccccccccccccccccccccccccccccccccccccccccccccccccccccc.onion:38081"
+    }
+  ]
+}

@@ -34,6 +34,7 @@ from app.models import (
     Integration,
     Job,
     NotificationChannel,
+    Order,
     Product,
     ProductAction,
     Project,
@@ -99,7 +100,9 @@ class ResetBusy(Exception):
 
 
 def busy_reason() -> str | None:
-    """Why a reset must wait: a job is running or a buyer is in the middle of a handoff."""
+    """Why a reset must wait or is forbidden for an installation with orders."""
+    if db.session.scalar(db.select(db.exists().where(Order.id.is_not(None)))):
+        return "reset_payments_present"
     if db.session.scalar(db.select(db.func.count()).select_from(Job).where(Job.status == "running")):
         return "reset_jobs_running"
     if db.session.scalar(db.select(db.func.count()).select_from(DeliveryLink)
@@ -129,7 +132,7 @@ def reset_platform(actor: User, backup_file: str, expected: dict[str, int] | Non
     added or removed meanwhile. Raises ResetBusy otherwise, or when a lock is not granted in time.
     """
     db.session.execute(text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
-    tables = [model.__tablename__ for _, model in _TABLES] + ["projects", "app_settings", "users"]
+    tables = [model.__tablename__ for _, model in _TABLES] + ["orders", "projects", "app_settings", "users"]
     try:
         db.session.execute(text(f"LOCK TABLE {', '.join(tables)} IN EXCLUSIVE MODE"))
     except Exception as exc:  # lock_timeout → OperationalError; the caller rolls back

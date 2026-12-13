@@ -75,11 +75,11 @@ tools:
     network: none
     safety: Container name and --since validated; output capped and redacted.
   - command: aie compose audit
-    purpose: Static audit of Compose files (socket mounts, privileged, exposure, pinning, limits, secrets).
+    purpose: Static audit of Compose files (socket mounts, privileged, exposure, pinning, limits, secrets); follows top-level include (an include-only file is a note, not an error) and reads !reset/!override.
     inputs: [files..., --validate, --format, --fail-on]
     side_effects: none
     network: none
-    safety: Parses YAML only; --validate runs `docker compose config --quiet` (no containers started).
+    safety: Parses YAML only; included files are followed only inside the repository and never sensitive paths, include env_file entries are never opened; --validate runs `docker compose config --quiet` (no containers started).
   - command: aie dockerfile audit
     purpose: Static audit of Dockerfiles (root user, pinning, secrets, pipe-to-shell, apt hygiene, healthcheck).
     inputs: [files..., --format, --fail-on]
@@ -183,7 +183,7 @@ tools:
     network: loopback
     safety: As diag services and config audit.
   - command: aie config audit
-    purpose: Compose, Dockerfile, nginx, WAF ruleset and Lua checks across the repository in one run.
+    purpose: Compose (every stack file in config_audit.COMPOSE plus anything they include, each reported once), Dockerfile, nginx, WAF ruleset and Lua checks across the repository in one run.
     inputs: [--format, --fail-on]
     side_effects: runs-local-processes
     network: none

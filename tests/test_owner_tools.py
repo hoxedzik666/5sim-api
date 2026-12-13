@@ -136,7 +136,8 @@ def test_product_detail_shows_the_delete_impact(app, admin, operator, contexts):
     admin.get(f"/products/{product}")
     impact = next(ctx for name, ctx in contexts if name == "delivery/product_detail.html")["delete_impact"]
     assert impact == {"links": 1, "active_links": 1, "claimed_links": 0, "stock": 2, "stock_available": 1,
-                      "stock_reserved": 1, "stock_delivered": 0, "requires_confirm": True, "can_force": True}
+                      "stock_reserved": 1, "stock_delivered": 0, "orders": 0, "requires_confirm": True,
+                      "can_force": True}
     contexts.clear()
     operator.get(f"/products/{product}")
     impact = next(ctx for name, ctx in contexts if name == "delivery/product_detail.html")["delete_impact"]

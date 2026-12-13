@@ -138,7 +138,11 @@ def validate_request(req: Any, where: str) -> list[str]:
 SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key",
                      "x-auth-token"}
 PLACEHOLDER = "[REDACTED]"
-FIXTURE_LINK = re.compile(r"/d/fixture-[A-Za-z0-9_-]+")
+# Synthetic stand-ins the fixture validator accepts: delivery and order links with a fixture- token, and
+# Monero-like addresses that start (at the beginning of the alphanumeric run) with the marker
+# [4578]Fixture, as in waf/tests/test_payload_cache.lua. Unmarked 95/106-character runs stay rejected.
+FIXTURE_LINK = re.compile(r"/([do])/fixture-[A-Za-z0-9_-]+")
+FIXTURE_XMR = re.compile(r"(?<![A-Za-z0-9])[4578]Fixture[0-9A-Za-z]+")
 
 
 def _looks_like_credential(req: Any) -> bool:
@@ -154,8 +158,9 @@ def _looks_like_credential(req: Any) -> bool:
     if isinstance(req.get("args"), dict):
         pairs += [f"{k}={v}" for k, v in req["args"].items()]
     pairs += [str(req.get("uri", "")), str(req.get("body", ""))]
-    # Delivery links in fixtures must use obviously synthetic tokens: /d/fixture-...
-    pairs = [FIXTURE_LINK.sub("/d/[REDACTED]", p) for p in pairs]
+    # Delivery and order links must use obviously synthetic tokens (/d/fixture-..., /o/fixture-...), and
+    # Monero-length values must carry the fixture marker.
+    pairs = [FIXTURE_XMR.sub("[REDACTED_XMR]", FIXTURE_LINK.sub(r"/\1/[REDACTED]", p)) for p in pairs]
     return any(redact(p) != p for p in pairs)
 
 

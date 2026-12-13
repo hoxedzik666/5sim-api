@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% import "payments/_forms.html" as pf %}
+{% block title %}{{ order.public_ref }}{% endblock %}
+{% block content %}
+{% call m.page_head(order.public_ref, order.name, t("payments.title"), url_for('payments.index')) %}
+  <a class="btn" href="{{ url_for('payments.index') }}">{{ t("payments.all_orders") }}</a>
+{% endcall %}
+
+<div class="grid-2">
+  <section class="panel" aria-labelledby="order-heading">
+    <div class="panel-head"><h2 id="order-heading">{{ t("payments.order") }}</h2></div>
+    <div class="panel-body">
+      <dl class="kv">
+        <dt>{{ t("payments.status") }}</dt><dd>{{ t("payments.state." ~ order.status) }}</dd>
+        <dt>{{ t("payments.created") }}</dt><dd>{{ fmt_dt(order.created_at) }}</dd>
+        {% if link_status %}<dt>{{ t("payments.link_status") }}</dt><dd>{{ badge(link_status, "linkstatus") }}</dd>{% endif %}
+        {% for flag in order.flags or [] %}<dt>{{ t("payments.flag") }}</dt><dd>{{ t("payments.order_flag." ~ flag) }}</dd>{% endfor %}
+        {% if job_status %}<dt>{{ t("payments.fulfillment_job") }}</dt><dd>{{ t("status." ~ job_status) }}</dd>{% endif %}
+      </dl>
+    </div>
+  </section>
+  {% if invoice %}
+  <section class="panel" aria-labelledby="invoice-heading">
+    <div class="panel-head"><h2 id="invoice-heading">{{ t("payments.invoice") }}</h2></div>
+    <div class="panel-body">
+      <dl class="kv">
+        <dt>{{ t("payments.status") }}</dt><dd>{{ t("payments.state." ~ invoice.status) }}</dd>
+        <dt>{{ t("payments.expected") }}</dt><dd class="mono-num">{{ format_xmr(invoice.amount_expected_atomic) }} XMR</dd>
+        <dt>{{ t("payments.received") }}</dt><dd class="mono-num">{{ format_xmr(invoice.amount_received_atomic) }} XMR</dd>
+        <dt>{{ t("payments.confirmed") }}</dt><dd class="mono-num">{{ format_xmr(invoice.amount_confirmed_atomic) }} XMR</dd>
+        <dt>{{ t("payments.held") }}</dt><dd class="mono-num">{{ format_xmr(held) }} XMR</dd>
+        {% if invoice.review_reason %}
+        <dt>{{ t("payments.review_reason") }}</dt><dd>{{ t("payments.reason." ~ invoice.review_reason) }}</dd>
+        {% endif %}
+        {% if "witness_pending" in (invoice.flags or []) %}
+        <dt>{{ t("payments.flag") }}</dt><dd>{{ t("payments.invoice_flag.witness_pending") }}</dd>
+        {% endif %}
+      </dl>
+    </div>
+  </section>
+  {% endif %}
+</div>
+
+{% set operate = can("payments.manage") and (actions.cancel or actions.fulfill or actions.reissue) %}
+{% if operate %}
+<section class="panel" aria-labelledby="operate-heading">
+  <div class="panel-head"><h2 id="operate-heading">{{ t("payments.operator_actions") }}</h2></div>
+  <div class="panel-body stack">
+    {% if actions.cancel %}
+    <p class="subtle">{{ t("payments.cancel_help") }}</p>
+    {{ m.post_button(url_for('payments.cancel_invoice', invoice_id=invoice.id), t("payments.cancel_invoice"), "btn", t("payments.cancel_confirm")) }}
+    {% endif %}
+    {% if actions.fulfill %}
+    <p class="subtle">{{ t("payments.fulfill_help") }}</p>
+    {{ m.post_button(url_for('payments.retry_fulfillment', order_id=order.id), t("payments.retry_fulfillment"), "btn") }}
+    {% endif %}
+    {% if actions.reissue %}
+    <p class="subtle">{{ t("payments.reissue_help") }}</p>
+    {{ m.post_button(url_for('payments.reissue_link', order_id=order.id), t("payments.reissue_link"), "btn btn-primary", t("payments.reissue_confirm")) }}
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
+{% if invoice and can("payments.settle") and (actions.settle or actions.reject) %}
+<section class="danger-zone danger-zone-stack" aria-labelledby="review-heading">
+  <div class="danger-zone-text">
+    <h2 id="review-heading"><i class="bi bi-shield-lock" aria-hidden="true"></i> {{ t("payments.review_actions") }}</h2>
+    <p>{{ t("payments.review_actions_help") }}</p>
+  </div>
+  {% if actions.settle %}
+  {% set active = form == "settle" %}
+  <form method="post" action="{{ url_for('payments.settle', invoice_id=invoice.id) }}" class="danger-form" autocomplete="off" aria-labelledby="settle-heading">
+    {{ m.csrf() }}
+    <h3 id="settle-heading">{{ t("payments.settle") }}</h3>
+    <p class="subtle">{{ t("payments.settle_help") }}</p>
+    {{ pf.form_refusal(errors, active) }}
+    <div class="field{% if active and errors.get('reason') %} has-error{% endif %}">
+      <label for="settle-reason">{{ t("payments.settle_reason") }}</label>
+      <select class="input" id="settle-reason" name="reason" required>
+        {% for reason in settle_reasons %}
+        <option value="{{ reason }}"{% if active and values.get('reason') == reason %} selected{% endif %}>{{ t("payments.settle_reason." ~ reason) }}</option>
+        {% endfor %}
+      </select>
+      {{ pf.field_error(errors, "reason", active, "settle-reason-error") }}
+    </div>
+    <div class="field{% if active and errors.get('comment') %} has-error{% endif %}">
+      <label for="settle-comment">{{ t("payments.comment") }} <span class="req" aria-hidden="true">*</span></label>
+      <textarea class="input" id="settle-comment" name="comment" required minlength="10" maxlength="500" aria-describedby="settle-comment-help">{{ values.get("comment", "") if active else "" }}</textarea>
+      <div class="help" id="settle-comment-help">{{ t("payments.comment_help") }}</div>
+      {{ pf.field_error(errors, "comment", active, "settle-comment-error") }}
+    </div>
+    {{ pf.step_up("settle", errors, active) }}
+    <button type="submit" class="btn btn-danger">{{ t("payments.settle_submit") }}</button>
+  </form>
+  {% endif %}
+  {% if actions.reject %}
+  {% set active = form == "reject" %}
+  <form method="post" action="{{ url_for('payments.reject', invoice_id=invoice.id) }}" class="danger-form" autocomplete="off" aria-labelledby="reject-heading">
+    {{ m.csrf() }}
+    <h3 id="reject-heading">{{ t("payments.reject") }}</h3>
+    <p class="subtle">{{ t("payments.reject_help") }}</p>
+    {{ pf.form_refusal(errors, active) }}
+    <div class="field{% if active and errors.get('comment') %} has-error{% endif %}">
+      <label for="reject-comment">{{ t("payments.comment") }} <span class="req" aria-hidden="true">*</span></label>
+      <textarea class="input" id="reject-comment" name="comment" required minlength="10" maxlength="500">{{ values.get("comment", "") if active else "" }}</textarea>
+      {{ pf.field_error(errors, "comment", active, "reject-comment-error") }}
+    </div>
+    {{ pf.step_up("reject", errors, active) }}
+    <button type="submit" class="btn btn-danger">{{ t("payments.reject_submit") }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if history %}
+<section class="panel" aria-labelledby="history-heading">
+  <div class="panel-head"><h2 id="history-heading">{{ t("payments.history") }}</h2></div>
+  <div class="panel-body">
+    <ul class="list-plain">
+      {% for event in history %}
+      <li><time datetime="{{ event.created_at.isoformat() }}">{{ fmt_dt(event.created_at) }}</time>
+          {{ t("payments.event." ~ event.kind) }}
+          {% if event.to_status %}{{ t("payments.state." ~ event.to_status) }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

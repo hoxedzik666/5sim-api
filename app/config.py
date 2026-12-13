@@ -1,5 +1,5 @@
 import os
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from dotenv import load_dotenv
 
@@ -45,7 +45,30 @@ def _redis_url() -> str:
     return f"redis://{auth}{os.getenv('REDIS_HOST', 'redis')}:{os.getenv('REDIS_PORT', '6379')}/0"
 
 
-HUB_ROLES = ("panel", "shop")
+HUB_ROLES = ("panel", "shop", "bot")
+MONERO_NETWORKS = ("stagenet", "testnet", "mainnet")
+
+
+def valid_http_base_url(value: str, *, origin_only: bool = False, https_only: bool = False) -> bool:
+    if not isinstance(value, str) or any(c.isspace() or ord(c) < 32 or c in "\\?#\x7f" for c in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    host = parts.hostname
+    if not host or not host.isascii() or "%" in host:
+        return False
+    authority = f"[{host}]" if ":" in host else host
+    if port is not None:
+        authority += f":{port}"
+    return (
+        parts.scheme in (("https",) if https_only else ("http", "https"))
+        and parts.netloc.lower() == authority
+        and port != 0
+        and (not origin_only or parts.path in ("", "/"))
+    )
 
 
 class Config:
@@ -60,7 +83,10 @@ class Config:
 
     SQLALCHEMY_DATABASE_URI = _database_url()
     # Sessions run in UTC so timestamps round-trip through forms and exports without a server-dependent offset.
-    SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True, "connect_args": {"connect_timeout": 5, "options": "-c timezone=UTC"}}
+    # hide_parameters: a failed statement's bound values (addresses, tx hashes, token hashes) must not
+    # reach exception text, which ends up in jobs.error and alert notifications.
+    SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True, "hide_parameters": True,
+                                 "connect_args": {"connect_timeout": 5, "options": "-c timezone=UTC"}}
     REDIS_URL = _redis_url()
     RQ_QUEUE = _queue_name(SQLALCHEMY_DATABASE_URI)
 
@@ -86,6 +112,17 @@ class Config:
     # "shop": the public Client Hub only (catalogue, contact, /d/* buyer pages, health) - no panel,
     # no /api/v1, no login: those routes do not exist in that process. One code base, two processes.
     HUB_ROLE = os.getenv("HUB_ROLE", "panel").strip().lower()
+
+    PAYMENTS_ENABLED = _bool("PAYMENTS_ENABLED", False)
+    MONERO_NETWORK = os.getenv("MONERO_NETWORK", "").strip().lower() or "stagenet"
+    MONERO_AMOUNT_WITNESS = _bool("MONERO_AMOUNT_WITNESS", False)
+    MONEROPAY_URL = os.getenv("MONEROPAY_URL", "")
+    MONERO_NODES_FILE = os.getenv("MONERO_NODES_FILE", "")
+    MONERO_TOR_SOCKS = os.getenv("MONERO_TOR_SOCKS", "")
+    MONERO_SECRETS_DIR = os.getenv("MONERO_SECRETS_DIR", "/run/secrets")
+    MONERO_NODE_TIMEOUT_SEC = _int("MONERO_NODE_TIMEOUT_SEC", 30)
+    MONERO_NODE_MAX_BYTES = _int("MONERO_NODE_MAX_BYTES", 4_194_304)
+    BOT_TELEGRAM_TOKEN = os.getenv("BOT_TELEGRAM_TOKEN", "")
 
     # Delivery links (ADR-009). PUBLIC_BASE_URL is the public address buyers see, e.g. https://shop.example.com
     PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
@@ -125,14 +162,38 @@ class Config:
             raise RuntimeError("FLASK_DEBUG cannot be enabled in production (FLASK_ENV=production)")
         if self.HUB_ROLE not in HUB_ROLES:
             raise RuntimeError(f"HUB_ROLE must be one of {', '.join(HUB_ROLES)}")
+        if self.MONERO_NETWORK not in MONERO_NETWORKS:
+            raise RuntimeError(f"MONERO_NETWORK must be one of {', '.join(MONERO_NETWORKS)}")
+        if self.PAYMENTS_ENABLED is True and self.MONERO_NETWORK == "mainnet":
+            raise RuntimeError("Mainnet payments require implemented amount-witness verification and persisted subaddress indices")
+        if (self.PAYMENTS_ENABLED is True or self.HUB_ROLE == "bot") and not valid_http_base_url(
+            self.PUBLIC_BASE_URL, https_only=self.APP_ENV == "production"
+        ):
+            raise RuntimeError("Payments and HUB_ROLE=bot require a valid PUBLIC_BASE_URL (HTTPS in production)")
+        if self.MONEROPAY_URL and not valid_http_base_url(self.MONEROPAY_URL, origin_only=True):
+            raise RuntimeError("MONEROPAY_URL must be an HTTP(S) origin without credentials")
         if self.HUB_ROLE == "shop":
             # The shop never signs anyone in; a separate cookie name keeps it from ever reading a
             # panel session that a browser sends to the same host on another port.
             self.SESSION_COOKIE_NAME = "hub_shop_session"
+        if self.HUB_ROLE == "bot":
+            if not self.APP_ENCRYPTION_KEY:
+                raise RuntimeError("APP_ENCRYPTION_KEY is required for HUB_ROLE=bot")
+            self.SESSION_COOKIE_NAME = "hub_bot_session"
 
 
 class TestConfig(Config):
     TESTING = True
+    PAYMENTS_ENABLED = False
+    MONERO_NETWORK = "stagenet"
+    MONERO_AMOUNT_WITNESS = False
+    MONEROPAY_URL = ""
+    MONERO_NODES_FILE = ""
+    MONERO_TOR_SOCKS = ""
+    MONERO_SECRETS_DIR = "/run/secrets"
+    MONERO_NODE_TIMEOUT_SEC = 30
+    MONERO_NODE_MAX_BYTES = 4_194_304
+    BOT_TELEGRAM_TOKEN = ""
     HUB_ROLE = "panel"  # tests build a "shop" app explicitly (tests/test_shop.py)
     APP_ENV = "testing"
     SECRET_KEY = "test-secret-key-0123456789abcdef0123456789"

@@ -1,6 +1,7 @@
 -- WAF events (ai-engineering/canonical/standards/waf-event-schema.md, validated by `aie waf events`).
 -- Events never carry header values, cookies, query strings, bodies, payload excerpts or tokens: only
--- rule ids, scores, the request line's path (with /d/<token> masked) and fixed-vocabulary fields.
+-- rule ids, scores, the request line's path (with /d/<token> and /o/<token> masked, see path_only) and
+-- fixed-vocabulary fields.
 --
 --   build(request, decision, ctx) -> event table
 --     schema 2 when the decision comes from waf.pipeline (it has `app`); schema 1 for a plain
@@ -18,7 +19,8 @@
 --   host is cut to 255 bytes and method to 32 bytes (both attacker-controlled).
 local M = {}
 
-local sub, match, floor = string.sub, string.match, math.floor
+local sub, match, gsub, lower, char = string.sub, string.match, string.gsub, string.lower, string.char
+local floor = math.floor
 
 M.SCHEMA = 2
 M.PREFIX = "waf_event "
@@ -31,32 +33,50 @@ M.SIGNALS = { honeypot = true, canary = true, scanner = true, ["404-burst"] = tr
 M.REP_STATES = { clean = true, watch = true, suspicious = true, confirmed = true }
 M.WOULD = { allow = true, deceive = true, challenge = true }
 
+-- Bearer-token routes of the Delivery Hub: /d/<token> (delivery links) and /o/<token> (XMR order pages).
+-- Per prefix, the only route suffixes an event may keep; any other text after the token is dropped.
+M.TOKEN_ROUTES = {
+  d = { ["/claim"] = true, ["/status"] = true, ["/start-handoff"] = true, ["/session"] = true,
+        ["/key.asc"] = true },
+  o = { ["/refund-address"] = true, ["/cancel"] = true },
+}
+M.MAX_PATH = 512
+M.DECODE_PASSES = 3   -- the WAF's maximum URL decode depth (normalize.urldecode_multi)
+
+local function hex_byte(h) return char(tonumber(h, 16)) end
+
+-- path_only(uri) -> string: the path of a request-target (query and fragment dropped), cut to MAX_PATH
+-- bytes. The module receives the RAW request-target (ngx.var.request_uri: percent-encoded, not
+-- normalised). Werkzeug matches routes after the WSGI server percent-decoded PATH_INFO once and merges
+-- repeated slashes (Map.merge_slashes, redirecting to the merged URL), so masking looks at the raw path
+-- and up to DECODE_PASSES percent-decoded readings, each with runs of '/' merged. When any reading starts
+-- with /d/<segment> or /o/<segment> (first segment case-insensitive: /D/, /O/, %64, %44, %6F, %4F) the
+-- event path becomes "/<d|o>/[REDACTED]" plus the suffix only if that reading's suffix is on the prefix's
+-- allow-list (TOKEN_ROUTES); otherwise the suffix is dropped too, so attacker-controlled suffixes cannot
+-- reintroduce the token in another representation. Redaction only: routing and inspection use the
+-- original URI. Paths that need more than DECODE_PASSES decodes are not masked (Werkzeug decodes once,
+-- so they do not reach a token route); `/o`, `/o/`, `/ox/...` and `/x/o/...` are not token routes.
 local function path_only(uri)
   uri = tostring(uri or "/")
-  local p = uri:match("^[^?#]*") or "/"
-  -- Werkzeug matches routes after the WSGI server has URL-decoded PATH_INFO. Inspect the raw path and
-  -- up to three percent-decoded readings (the WAF's maximum URL decode depth) so encoded separators or
-  -- an encoded `d` cannot put a Delivery Hub link token into the event. This is redaction-only: request
-  -- routing and inspection continue to use the original URI. Drop the suffix too once it is a delivery
-  -- route, so attacker-controlled suffixes cannot reintroduce the token in another representation.
+  local p = match(uri, "^[^?#]*") or "/"
   local candidate = p
-  for _ = 0, 3 do
-    local suffix = candidate:match("^/d/[^/]+(.*)$")
-    if suffix ~= nil then
-      -- Keep only known fixed route suffixes; arbitrary path text could repeat the token.
-      if suffix == "/claim" or suffix == "/status" or suffix == "/start-handoff"
-          or suffix == "/session" or suffix == "/key.asc" then
-        p = "/d/[REDACTED]" .. suffix
+  for _ = 0, M.DECODE_PASSES do
+    local merged = gsub(candidate, "//+", "/")
+    local prefix, suffix = match(merged, "^/([dDoO])/[^/]+(.*)$")
+    if prefix then
+      prefix = lower(prefix)
+      if M.TOKEN_ROUTES[prefix][suffix] then
+        p = "/" .. prefix .. "/[REDACTED]" .. suffix
       else
-        p = "/d/[REDACTED]"
+        p = "/" .. prefix .. "/[REDACTED]"
       end
       break
     end
-    local decoded = candidate:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+    local decoded = gsub(candidate, "%%(%x%x)", hex_byte)
     if decoded == candidate then break end
     candidate = decoded
   end
-  if #p > 512 then p = p:sub(1, 512) end
+  if #p > M.MAX_PATH then p = sub(p, 1, M.MAX_PATH) end
   return p
 end
 M.path_only = path_only

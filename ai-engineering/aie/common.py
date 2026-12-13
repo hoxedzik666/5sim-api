@@ -165,6 +165,8 @@ def run(argv: Sequence[str], *, timeout: float = 60, cwd: Path | None = None) ->
 
 
 _NOT_A_SECRET = r"(?!(?:\d+(?:\.\d+)?|true|false|null|\[REDACTED\])(?:[\s,}\]]|$))"
+XMR_MIN_RUN = 90  # same value as M.XMR_MIN_RUN in waf/lua/waf/payload_cache.lua
+_ENC_ROUTE_LETTER = {"64": "d", "44": "d", "6f": "o", "4f": "o"}
 SECRET_PATTERNS = [
     # Header lines: everything after the header name.
     (re.compile(r"(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token)\s*:\s*\S.*"),
@@ -180,8 +182,16 @@ SECRET_PATTERNS = [
     (re.compile(r"(?i)\bbearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]+"), "Bearer [REDACTED]"),
     (re.compile(r"\bbot\d{5,}:[A-Za-z0-9_-]{20,}"), "bot[REDACTED]"),            # Telegram bot API URLs
     (re.compile(r"(://[^:/@\s]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),          # user:password@host DSNs
-    # Delivery Hub one-time links: /d/<token> (the app's gunicorn logger masks them too).
-    (re.compile(r"(/d/)(?!\[REDACTED\])[^/?#\s\"'<>]+"), r"\1[REDACTED]"),
+    # Bearer-token routes: Delivery Hub one-time links /d/<token> and XMR order links /o/<token> (spec 05
+    # section 2.2), also percent-encoded ('/' as %2F, the letter as %64 %44 %6F %4F, each '%' optionally
+    # followed by "25" repeats). Every match becomes "/d/[REDACTED]" or "/o/[REDACTED]"; the suffix after
+    # the token (/claim, /cancel, /refund-address) is kept. Mirrors redact_token_routes in
+    # waf/lua/waf/payload_cache.lua - keep both in sync (vectors: evaluations/tools/test_tools.py).
+    (re.compile(r"(?:/|%(?:25)*+2[fF])(?:([dDoO])|%(?:25)*+(?:(6[4fF]|4[4fF])))(?:/|%(?:25)*+2[fF])[^/?#\s\"'<>]+"),
+     lambda m: "/" + (m.group(1).lower() if m.group(1) else _ENC_ROUTE_LETTER[m.group(2).lower()]) + "/[REDACTED]"),
+    # Monero addresses (95 or 106 base58 characters, spec 05 section 2.3): any ASCII alphanumeric run of
+    # XMR_MIN_RUN+ characters, also after a lowercase transform. Mirrors XMR_RUN in payload_cache.lua.
+    (re.compile(rf"(?<![A-Za-z0-9])[A-Za-z0-9]{{{XMR_MIN_RUN},}}"), "[REDACTED_XMR]"),
 ]
 
 

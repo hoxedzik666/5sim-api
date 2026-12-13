@@ -72,6 +72,8 @@ def _product_delete(obj: Product) -> None:
     buyer still receiving the item) always blocks the delete.
     """
     impact = delivery.product_delete_impact(obj)
+    if impact["orders"]:
+        raise ApiError("product_has_orders", "A product with orders cannot be deleted", 409)
     if impact["claimed_links"]:
         raise ApiError("product_handoff_in_progress", "A buyer is still receiving an item of this product", 409)
     if impact["links"] or impact["stock"]:

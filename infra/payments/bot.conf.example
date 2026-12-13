@@ -1,0 +1,13 @@
+# Copy outside the repository and restrict access to the owner.
+# Compose reads values literally (format: raw). Use a role-specific Flask key.
+POSTGRES_DB=
+POSTGRES_USER=
+POSTGRES_PASSWORD=
+REDIS_PASSWORD=
+FLASK_SECRET_KEY=
+APP_ENCRYPTION_KEY=
+PUBLIC_BASE_URL=
+
+# Optional runner override. Prefer the shared Telegram integration configured
+# through app_settings bot.integration_id, which also serves bot.notify.
+BOT_TELEGRAM_TOKEN=

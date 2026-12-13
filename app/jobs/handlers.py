@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from datetime import timedelta
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 from flask import current_app
@@ -15,7 +16,7 @@ from flask import current_app
 from app.common import audit
 from app.extensions import db
 from app.jobs.core import PermanentJobError, handler, now
-from app.models import Alert, AppSetting, DeliveryLink, Integration, Job, NotificationChannel, ProductAction
+from app.models import Alert, AppSetting, BotCustomer, BotUpdate, DeliveryLink, Integration, Job, NotificationChannel, Order, ProductAction
 from app.services import notify, outbound
 
 #: Re-exported so existing callers keep one implementation (now `app/services/notify.py`).
@@ -177,6 +178,7 @@ def maintenance_prune(params: dict[str, Any], job: Job) -> dict[str, Any]:
         db.delete(Alert).where(Alert.status == "resolved", Alert.resolved_at.is_not(None),
                                Alert.resolved_at < current - timedelta(days=alerts_days))
     ).rowcount  # type: ignore[attr-defined]
+    db.session.execute(db.delete(BotUpdate).where(BotUpdate.received_at < current - timedelta(days=7)))
     audit.record("maintenance.pruned", "system", "", {"jobs": removed_jobs, "alerts": removed_alerts},
                  actor_label="system")
     db.session.commit()
@@ -334,8 +336,29 @@ def price_refresh(params: dict[str, Any], job: Job) -> dict[str, Any]:
         rate = Decimal(0)
     if not rate.is_finite() or rate <= 0:
         raise PermanentJobError("no_rate: the response carried no usable XMR/USD number")
-    value = {"rate": format(rate, "f"), "fetched_at": now().isoformat()}
-    row = db.session.get(AppSetting, XMR_RATE_KEY)
+    value: dict[str, Any] = {"rate": format(rate, "f"), "fetched_at": now().isoformat()}
+    row = db.session.get(AppSetting, XMR_RATE_KEY, with_for_update=True)
+    if current_app.config.get("PAYMENTS_ENABLED") is True:
+        from app.services.payments import policy
+
+        old = row.value if row is not None and isinstance(row.value, dict) else {}
+        was_held = old.get("held") is True
+        raw_baseline = old.get("prev_rate") if was_held else old.get("rate")
+        previous = None
+        if raw_baseline is not None:
+            try:
+                previous = policy._parse_rate(raw_baseline)
+            except ValueError:
+                was_held = True
+        try:
+            candidate = policy._parse_rate(rate)
+        except ValueError:
+            raise PermanentJobError("no_rate") from None
+        limit = policy.load().max_rate_jump_pct
+        exceeded = previous is not None and abs(Fraction(candidate) - Fraction(previous)) * 100 > previous * limit
+        if exceeded and not was_held:
+            notify.open_alert("payment_rate", None, "XMR rate held", "XMR/USD quote requires approval.", "critical")
+        value.update(prev_rate=str(previous) if previous is not None else None, held=was_held or exceeded)
     if row is None:
         db.session.add(AppSetting(key=XMR_RATE_KEY, value=value))
     else:
@@ -346,6 +369,119 @@ def price_refresh(params: dict[str, Any], job: Job) -> dict[str, Any]:
 
 
 # ── Telegram account delivery (ADR-011) ─────────────────────────────────────
+
+def _payment_entity_id(params: dict[str, Any], key: str) -> int:
+    val = params.get(key)
+    if type(val) is not int or not 0 < val < (1 << 63):
+        raise PermanentJobError("invalid_payment_job")
+    return val
+
+
+@handler("payments.open_invoice", queue="payments", timeout=45, max_attempts=3)
+def payment_open_invoice(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.services.payments import PaymentsDisabled, ProviderContractError
+    from app.services.payments.orchestrator import open_invoice
+
+    try:
+        invoice_id = open_invoice(_payment_entity_id(params, "order_id"), last_attempt=job.attempts >= job.max_attempts)
+    except (PaymentsDisabled, ProviderContractError) as exc:
+        raise PermanentJobError("payment_open_refused") from exc
+    return {"invoice_id": invoice_id}
+
+
+@handler("payments.check_invoice", queue="payments", timeout=45)
+def payment_check_invoice(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.services.payments.orchestrator import refresh_invoice
+    from app.services.payments.policy import payments_enabled
+
+    if not payments_enabled():
+        return {"status": "disabled"}
+    return {"status": refresh_invoice(_payment_entity_id(params, "invoice_id"))}
+
+
+@handler("payments.cancel_invoice", queue="payments", timeout=45)
+def payment_cancel_invoice(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.services.payments import PaymentsDisabled, ProviderContractError
+    from app.services.payments.orchestrator import cancel_invoice
+
+    try:
+        status = cancel_invoice(_payment_entity_id(params, "invoice_id"))
+    except (PaymentsDisabled, ProviderContractError) as exc:
+        raise PermanentJobError("payment_cancel_refused") from exc
+    return {"status": status}
+
+
+@handler("payments.reconcile", queue="payments", timeout=180, max_attempts=1)
+def payment_reconcile(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.services.payments.orchestrator import reconcile
+    from app.services.payments.policy import payments_enabled
+
+    return reconcile(batch=10) if payments_enabled() else {"status": "disabled"}
+
+
+@handler("order.fulfill", timeout=60, max_attempts=5)
+def order_fulfill(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.services.orders import fulfill
+
+    return fulfill(_payment_entity_id(params, "order_id"))
+
+
+@handler("payments.node_probe", queue="payments", timeout=90, max_attempts=1)
+def payment_node_probe(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.services.payments.chain.work import probe
+
+    return probe()
+
+
+@handler("payments.settle_manually", queue="payments", timeout=60, max_attempts=1)
+def payment_settle_manually(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    """Admin settlement after step-up (panel `request_settlement`): needs a fresh read from MoneroPay,
+    which only the payments worker can reach. One attempt: a refusal is final, the admin asks again."""
+    from app.services.payments import LimitExceeded, PaymentsDisabled, ProviderContractError
+    from app.services.payments.orchestrator import settle_manually
+
+    try:
+        return settle_manually(_payment_entity_id(params, "invoice_id"), _payment_entity_id(params, "request_id"))
+    except (PaymentsDisabled, ProviderContractError, LimitExceeded) as exc:
+        raise PermanentJobError(getattr(exc, "code", "payment_settle_refused")) from None
+
+
+@handler("payments.provider_test", queue="payments", timeout=30, max_attempts=1)
+def payment_provider_test(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    """Panel connection test of MoneroPay `/health`, run where MoneroPay is reachable."""
+    from app.services.payments.orchestrator import provider_test
+
+    return provider_test()
+
+
+@handler("payments.witness_check", queue="payments", timeout=180, max_attempts=3)
+def payment_witness_check(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.services.payments.chain.work import check
+
+    return check(_payment_entity_id(params, "invoice_id"))
+
+
+@handler("bot.notify", timeout=30, max_attempts=3)
+def payment_bot_notify(params: dict[str, Any], job: Job) -> dict[str, Any]:
+    from app.bot.router import send_order
+    from app.bot.telegram import BotApi, BotConfigurationError
+
+    order_id = _payment_entity_id(params, "order_id")
+    order = db.session.get(Order, order_id)
+    if order is None or order.channel != "telegram" or order.bot_customer_id is None:
+        return {"status": "skipped"}
+    customer = db.session.get(BotCustomer, order.bot_customer_id)
+    if customer is None or customer.blocked:
+        return {"status": "skipped"}
+    try:
+        api = BotApi.from_config()
+    except BotConfigurationError:
+        raise PermanentJobError("merchant_bot_not_configured") from None
+    result = send_order(api, order, customer.language, customer.telegram_user_id)
+    if result.kind in {"network", "server", "retry_after"}:
+        raise RuntimeError(f"merchant_bot_{result.kind}")
+    return {"status": result.kind}
+
 
 @handler("tg_generator", queue="telegram", timeout=1200, max_attempts=1,
          manual=False, permission="stock.write")

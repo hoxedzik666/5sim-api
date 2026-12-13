@@ -56,14 +56,36 @@ def app():
         lock.close()
 
 
+def clean_database(app) -> None:
+    """Empty every table except KEEP_TABLES and restore the rows a migration seeds.
+
+    The payment tables (migration 0014) have BEFORE TRUNCATE triggers that refuse TRUNCATE. Their user
+    triggers are disabled only inside this one transaction and enabled again before COMMIT, so there is
+    no switch the application could use in production (docs/superpowers/specs/xmr/01 §4.7).
+    ALTER TABLE ... DISABLE TRIGGER needs the test user to own the tables; it does, because it creates
+    them by running the migrations.
+    """
+    with app.app_context():
+        tables = [t.name for t in db.metadata.sorted_tables if t.name not in KEEP_TABLES]
+        # tgtype bit 32 = TRUNCATE trigger (TRIGGER_TYPE_TRUNCATE in PostgreSQL's pg_trigger.h).
+        guarded = sorted(set(tables) & set(db.session.scalars(text(
+            "SELECT DISTINCT c.relname FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid "
+            "WHERE NOT tg.tgisinternal AND c.relnamespace = 'public'::regnamespace AND (tg.tgtype & 32) <> 0"))))
+        for name in guarded:
+            db.session.execute(text(f'ALTER TABLE "{name}" DISABLE TRIGGER USER'))
+        db.session.execute(text("TRUNCATE " + ", ".join(tables) + " RESTART IDENTITY CASCADE"))
+        for name in guarded:
+            db.session.execute(text(f'ALTER TABLE "{name}" ENABLE TRIGGER USER'))
+        if "bot_runner_state" in tables:  # singleton row inserted by migration 0014
+            db.session.execute(text("INSERT INTO bot_runner_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING"))
+        db.session.commit()
+
+
 @pytest.fixture(autouse=True)
 def _clean(app):
     redis = fakeredis.FakeRedis()
     app.extensions["hub_redis"] = redis
-    with app.app_context():
-        tables = [t for t in db.metadata.sorted_tables if t.name not in KEEP_TABLES]
-        db.session.execute(text("TRUNCATE " + ", ".join(t.name for t in tables) + " RESTART IDENTITY CASCADE"))
-        db.session.commit()
+    clean_database(app)
     yield
     with app.app_context():
         db.session.remove()

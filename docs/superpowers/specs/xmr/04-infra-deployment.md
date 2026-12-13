@@ -1207,3 +1207,469 @@ Polecenia lokalne = CI (`bash infra/deploy/ci-compose-config.sh`, `python3 scrip
 | 12 | Dev hybrydowy | 03: brak | Tor i MoneroPay publikowane na 127.0.0.1 przez `payments-devpub`; „tylko Tor” w dev wymusza wyłącznie kod | uzupełnienie |
 | 13 | Sieć `internal` (MD R-12) | MD: ryzyko otwarte; 03 §4.2: stan przejściowy | wykonane w HEAD `1727b13` (`internal: true` + `egress`); pickle → JSON (`app/jobs/rq_safety.py`) | do odnotowania w MD §19 |
 | 14 | Plik węzłów: gdzie i jak montowany | 03: „plik tylko do odczytu na serwerze” | `infra/payments/monero-nodes.json` jako Compose `configs`, gitignored (nowy wpis), dopisany do `BACKUP_PATHS` | doprecyzowanie → Q-12 |
+
+---
+
+## 13. Addendum 2026-12-13: overlay v2 (`infra/compose.payments.yml`)
+
+> **Status: USTALENIA DLA IMPLEMENTACJI (C4, C5).** Zadanie C0 planu
+> `docs/superpowers/plans/2026-12-13-xmr-waf-infra-delegation.md`, rola: architekt infrastruktury. Poza tą
+> sekcją nic nie zostało zmienione: żaden plik compose, skrypt ani kod, żaden kontener nie został uruchomiony.
+> Eksperyment scalania (§13.2) dotyczył wyłącznie atrap w katalogu tymczasowym. Uruchamiano tylko
+> `docker compose … config`, nigdy `up`. Katalog został potem usunięty.
+>
+> Decyzja 3.0 (sesja główna): overlay płatności jest przeznaczony dla stosu v2 i ma postać
+> `infra/compose.payments.yml`. Główny stos to `docker-compose.yml`, który dołącza przez `include`
+> `infra/compose.yml` i `infra/local/compose.local.yml` (projekt `platform`, `docker-compose.yml:28-38`).
+> Tam, gdzie się różnią, ta sekcja **ma pierwszeństwo** przed §1.1–§1.3, §1.6, §1.7, §2.1, §3.1–§3.2 i §5.2.
+> Pozostała część 04 (obrazy, Tor, plik węzłów, backup, rollout, CI) obowiązuje po zmianie nazw opisanej
+> w §13.1. Znaczniki: **[M]** to pomiar lub eksperyment z 2026-12-13, **[I]** to wniosek, a VERIFY to fakt,
+> który trzeba jeszcze potwierdzić.
+
+### 13.1 Co się zmienia względem §1–§5
+
+| # | Temat | Było | Jest (v2) | Gdzie |
+|---|---|---|---|---|
+| 1 | Plik overlayu | `docker-compose.payments.yml` (v1) + lustro v2 (§1.7) | tylko `infra/compose.payments.yml`; v1 porzucony (G9) | §13.8 |
+| 2 | Sieć danych `worker-payments` | `internal` (v1) albo `data-hub` (§1.7) | **nowa `data-hub-pay`** (db, redis, worker-payments, bot). Minimum awaryjne: `data-hub` | §13.3 pkt 1 |
+| 3 | Egress bota | `egress` (v1) albo `egress-hub` (§1.7) | **nowa `egress-bot`** (tylko `bot`, bez ICC) | §13.3 pkt 2 |
+| 4 | Podsieci | 172.30.30-38.0/24 „bez kolizji” (§1.3, uwagi) | te same numery kolidują z alokatorem onboardingu (sloty 3-5). Zostają, ale trzeba zarezerwować te sloty | §13.4 |
+| 5 | Ścieżki hosta w overlayu | względne (`./infra/...`) | **żadnych ścieżek względnych**: każda pochodzi ze zmiennej z wartością absolutną | §13.2 W-2 |
+| 6 | Proxy portfela | `172.30.33.10:9050`, format VERIFY | to samo, ale teraz **obowiązkowo** literał IP (07 V-3) | §13.5 |
+| 7 | Profile | tylko `own-node` | `payments-app` (worker-payments), `payments-bot` (bot), `own-node` (monerod) | §13.6 |
+| 8 | Obrazy | `xmr-*:${XMR_IMAGE_TAG}` + `build:` | `local/xmr-tor:${XMR_TOR_TAG}`, `local/xmr-wallet-rpc:${XMR_WALLET_TAG}`, `local/xmr-monerod:${XMR_WALLET_TAG}`, w overlayu bez `build:` | `infra/payments/tor/Dockerfile:4`, `infra/payments/wallet/Dockerfile:4-5` |
+| 9 | Dev | wrapper dokłada `-f docker-compose.dev.yml` | `docker-compose.dev.yml` to osobny projekt `5sim-dev`, którego nie wolno łączyć przez `-f` (`docker-compose.dev.yml:19-20`). Dev płatności: `infra/compose.payments.dev.yml` | §13.7 |
+
+### 13.2 Scalanie `include` + `-f`: eksperyment i polecenie wrappera
+
+**Metoda [M].** Atrapa w `/tmp/user/1000/claude-1000/c0-merge*` miała układ repo:
+- korzeń z `include` (`infra/compose.yml` + `infra/local/compose.local.yml`, `project_directory: infra`,
+  `env_file`) i `.env`;
+- `infra/compose.payments.yml` z nową usługą, nowymi sieciami, `secrets`, `configs`, profilami oraz
+  kluczami `environment`, `networks` i `depends_on` dopisanymi do usług z `include`.
+
+Obrazy były atrapami. Uruchamiano tylko `sg docker -c "docker compose … config"` (Docker 29.10.1,
+Compose v5.8.1).
+
+| # | Pytanie | Wynik [M] | Skutek dla C4/C5 |
+|---|---|---|---|
+| W-1 | Czy `-f docker-compose.yml -f infra/compose.payments.yml` scala overlay z usługami z `include`? | **Tak.** `environment` dopisane do `web` łączy się z wartościami z `infra/compose.yml` i `compose.local.yml` (np. `TRUSTED_PROXIES` zostaje). `networks: [data-hub-pay]` dopisane do `db` daje sumę `data-hub`, `data-hub-shop`, `data-hub-pay`. `depends_on: {db: service_healthy}` z usługi overlayu do usługi z `include` działa. Usługi overlayu mogą używać sieci zdefiniowanych tylko w `include` (`data-hub`, `egress-hub`) bez redeklaracji. Nazwa projektu pozostaje `platform` | overlay tylko dopisuje klucze; nie redeklaruje sieci ani usług bazowych |
+| W-2 | Od którego katalogu liczą się ścieżki względne w overlayu? | Od katalogu **pierwszego** pliku `-f`. Lokalnie (`-f docker-compose.yml`): od korzenia repo, więc `./secrets/x` → `<repo>/secrets/x`. Na serwerze (`-f infra/compose.yml`, `infra/deploy/lib.sh:91,290-291`): od `infra/`, więc `<repo>/infra/secrets/x` | ten sam plik nie może zawierać ścieżek względnych. Każda ścieżka hosta pochodzi ze zmiennej (§13.6) |
+| W-3 | Czy pomaga `--project-directory infra`? | **Nie.** Psuje `include` (`stat …/infra/infra/local/compose.env: no such file or directory`) | nie używać |
+| W-4 | Czy overlay widzi zmienne z `include.env_file` (np. `HUB_TAG` z `infra/local/compose.env`)? | **Nie** (`${HUB_TAG:-X}` → `X`). Overlay widzi tylko środowisko projektu: powłokę i `--env-file`, a bez `--env-file` plik `.env` w katalogu projektu | wrapper podaje pliki env jawnie |
+| W-5 | Czy `--env-file` z CLI nadpisuje `include.env_file` w plikach dołączonych? | **Tak.** `HUB_TAG` z pliku CLI zmienia obraz `web`/`worker` z `include`. Zmienna wyeksportowana w powłoce działa tak samo. Przy `--env-file infra/local/compose.env --env-file .env --env-file .env.payments` model bazowy bez overlayu był **identyczny** z gołym `docker compose config` (porównanie JSON) | wrapper powtarza pliki z `include` **w tej samej kolejności**, a `.env.payments` podaje jako ostatni. `.env.payments` nie może zawierać kluczy platformy (asercja §13.9) |
+| W-6 | Czy `config` sprawdza, czy istnieją pliki z `secrets:` i `configs:`? | **Nie.** `config --quiet` kończy się kodem 0 mimo brakującego pliku | wrapper sprawdza pliki przed `up`. CI tworzy atrapy (wzorzec `infra/deploy/ci-compose-config.sh:41-55`) |
+| W-7 | Co robi `${VAR:?}` w usłudze z nieaktywnym profilem? | **Przerywa całą komendę**, także bez tego profilu | w usługach profilowanych `:?` tylko dla zmiennych, które zawsze istnieją. Nowe klucze (`BOT_FLASK_SECRET_KEY`, `WORKER_PAYMENTS_FLASK_SECRET_KEY`, `PUBLIC_BASE_URL`) jako `${VAR:-}`. Brak wartości blokuje aplikacja (`app/config.py:121-123`) i wrapper |
+| W-8 | Co z siecią, której używa tylko usługa z nieaktywnym profilem? | **Znika z modelu.** `monero_p2p` jest obecna tylko z `--profile own-node`. Tak samo sekrety i configs takich usług | w domyślnym zestawie jedyną sieć płatności bez `internal` jest `tor_egress`. CI musi sprawdzać model **ze wszystkimi profilami** |
+
+W atrapie nie było pliku bootstrapu (`$PLATFORM_LOCAL_DIR/created-by-infra-local-bootstrap.sh.env`,
+`docker-compose.yml:38`). Jego miejsce w łańcuchu wynika z W-5 i z kolejności w `docker-compose.yml:35-38`
+[I]. Potwierdzi to VERIFY V-A4.
+
+**Polecenie dla `scripts/compose_payments.sh`, stos lokalny, katalog roboczy = korzeń repo:**
+
+```bash
+docker compose \
+  --env-file infra/local/compose.env \
+  --env-file .env \
+  --env-file "${PLATFORM_LOCAL_DIR:-$HOME/.local/share/5sim-platform}/created-by-infra-local-bootstrap.sh.env" \
+  --env-file .env.payments \
+  -f docker-compose.yml \
+  -f infra/compose.payments.yml \
+  [-f infra/compose.payments.dev.yml] [-f infra/compose.payments.node-tls.yml] \
+  [--profile payments-app] [--profile payments-bot] [--profile own-node] \
+  <polecenie compose>
+```
+
+**Serwer.** Deploy wywołuje Compose przez `pd_compose` (`infra/deploy/lib.sh:289-295`):
+- `COMPOSE_FILES` = `/opt/5sim-api/infra/compose.yml /opt/5sim-api/infra/compose.payments.yml`;
+- plik zmiennych płatności jako nowa opcja `PAYMENTS_ENV_FILE` w `deploy.conf`, dołożona **po**
+  `platform.env` i **przed** `PD_RELEASE_ENV`.
+
+Jedna funkcja budująca argumenty powinna obsługiwać oba układy (decyzja C5).
+
+**Wymagania wrappera** (uzupełniają §1.6):
+1. odmawia `down -v` / `--volumes` i **`--remove-orphans`**;
+2. przyjmuje tylko profile z allow-listy `payments-app|payments-bot|own-node`;
+3. przed `up`, `create` i `run` sprawdza, czy pliki sekretów i plik węzłów istnieją i są czytelne (W-6),
+   bez wypisywania treści;
+4. przy `--profile payments-app|payments-bot` sprawdza, czy właściwy `*_FLASK_SECRET_KEY` nie jest pusty,
+   również bez wypisywania;
+5. nigdy nie drukuje wyniku `config`, bo zawiera hasła z interpolacji. Dozwolone jest tylko
+   `config --quiet` albo `--format json` przekazane do skryptu asercji.
+
+**Goły `docker compose` bez wrappera na stosie z płatnościami:**
+- `up -d` odtworzy `web`, `worker` i `scheduler` bez `PAYMENTS_ENABLED`. Skutek jest bezpieczny: płatności
+  się wyłączają;
+- kontenery płatności zostaną jako „orphans”;
+- `up -d --remove-orphans` je **usunie**. Wolumeny zostaną, bo są `external` (§13.6).
+
+C4 dopisuje ostrzeżenie do nagłówka `docker-compose.yml`.
+
+### 13.3 Pytania „network-architect”
+
+1. **Czy `worker-payments` w `data-hub` dosięga `web:5000`?** Tak. `web` należy do `data-hub`
+   (`infra/compose.yml:264`) i słucha na `0.0.0.0:5000` (`gunicorn.conf.py:13`). Z tego samego powodu
+   `shop` dostał własną `data-hub-shop` (`infra/compose.yml:247-249`, INFRA_V2 §2.2, test 2026-12-09).
+   `worker-payments` parsuje niezaufane odpowiedzi węzłów.
+   **Decyzja:** nowa sieć `data-hub-pay` (internal), do której należą db, redis, worker-payments i bot.
+   `db` i `redis` dostają ją przez dopisanie w overlayu (W-1). `worker-payments` nigdy nie trafia do
+   `egress-hub` ani `data-hub-shop`. Jeśli właściciel nie zgodzi się na dopisywanie sieci do `db` i `redis`,
+   minimum awaryjne to istniejąca `data-hub` (172.30.11.0/24) z zaakceptowanym ryzykiem.
+2. **Czy `bot` w `egress-hub` dosięga `web:5000`?** Tak. `egress-hub` to bridge z ICC
+   (`infra/compose.yml:773-779`), a `web` jest jego członkiem (`:264`). Bot przyjmuje dane od dowolnego
+   użytkownika Telegrama, więc jest najbardziej wystawionym procesem w nowym zestawie.
+   **Decyzja:** `egress-bot` (bez `internal`, `enable_icc: "false"`, tylko `bot`) plus `data-hub-pay`. Bot
+   nie dzieli wtedy sieci z `web`, `worker`, `shop`, MoneroPay ani portfelem.
+3. **Czy portfel (parser niezaufanych danych w C++) może wołać API MoneroPay?** Tak, jeśli MoneroPay
+   słucha na `0.0.0.0:5000`, bo obie usługi są w sieci `wallet`. **VERIFY (`moneropay -h`):** czy istnieje
+   opcja adresu nasłuchu. Jeśli tak: bind tylko na `172.30.30.10:5000` (`payments`), a healthcheck na ten
+   adres. Jeśli nie: ryzyko akceptowane. Portfel i tak może okłamać MoneroPay, a kontrolą jest świadek
+   (03 §4, 07 §4.1).
+4. **Czy Tor widzi RPC portfela?** Nie. Entrypoint wiąże RPC tylko z `WALLET_RPC_BIND_IP=172.30.31.10`
+   (`infra/payments/wallet/wallet-entrypoint.sh:23,209`), a Tor nie należy do sieci `wallet`.
+   `worker-payments` nie ma listenera, więc Tor nic w nim nie osiągnie przez `tor_worker`.
+5. **Czy `worker-payments` może ominąć Tora?** Na poziomie sieci nie, bo nie należy do żadnej sieci bez
+   `internal`. Klient używa `socks5h`, a `SafeSocks 1` (`infra/payments/tor/torrc:16`) odrzuca żądania
+   z samym adresem IP. Lokalne rozwiązanie nazwy (wyciek DNS) kończy się więc błędem, a nie cichym
+   połączeniem.
+6. **Kto może wyjść do LAN i na hosta?** `tor`, a później także `bot` i `monerod`, przez NAT swojego
+   mostu. Zawężają to reguły `XMR_EGRESS` (§2.2). Mosty `br-xmr-*` bez zmian, opcjonalnie dochodzi
+   `br-hub-bot`. Zmiana firewalla to decyzja właściciela.
+7. **DNS w sieciach `internal`:** wbudowany DNS Dockera działa także tam. Stos v2 już na tym polega
+   (`data-hub` jest internal, a aplikacja łączy się z `db`). Dla determinizmu i symetrii z portfelem SOCKS
+   workera ma adres IP: `socks5h://172.30.36.10:9050`.
+
+### 13.4 Sieci i podsieci
+
+**Podsieci zajęte** (repo 2026-12-13 + odczyt `aie docker networks` na tym hoście):
+
+| Źródło | Podsieci |
+|---|---|
+| `infra/compose.yml:737-837` | 172.30.0, .2, .3, .4, .5, .7, .8, .9, .10, .11, .12, .13, .14, .15 (/24). .6 zarezerwowana (dawna `egress-cf`, `:822`). .1 wolna |
+| `infra/local/compose.local.yml` | brak własnych sieci. Tylko porty 127.0.0.1 i 192.168.2.207 w istniejących sieciach |
+| `infra/compose.monitoring.yml:491-515` | 172.30.20-23, czyli slot onboardingu 1 (`RESERVED_SLOTS`) |
+| `infra/test/compose.test.yml` (`v2test`) | te same podsieci co `infra/compose.yml`, mosty `v2t-*` (`:19`). Nie działa równolegle z `platform` |
+| `infra/legacy/docker-compose.v1.yml:151,154` | `internal` i `egress` bez stałej podsieci (domyślna pula Dockera) |
+| `docker-compose.dev.yml:91` | `dev` bez stałej podsieci (domyślna pula). Projekt `5sim-dev` może działać obok `platform` |
+| `infra/deploy/tests/mock/compose.yml:102` | 10.251.0.0/24 |
+| **alokator onboardingu** `panels/infra_admin/onboarding.py:60-63,155-157,196-198` | slot *n* (1-59) = 172.30.(16+4n)…(19+4n).0/24, czyli **cały zakres 172.30.20-255**. Zarezerwowany jest tylko slot 1 |
+| host [M] | sieci `platform_*` zgodne z `infra/compose.yml`. Poza repo: `kali-tor_management` 172.30.50.0/24 (zakres slotu 8), sieci /16 w 172.17-172.22, 10.152.128.0/18 |
+
+**Kolizja w szkicu 04 (§1.3, uwagi).** Podsieci 172.30.30-38 leżą w slotach onboardingu 3 (28-31),
+4 (32-35) i 5 (36-39). Panel może je przydzielić nowej aplikacji, bo `free_slot()` wybiera najniższy wolny
+slot. Wtedy start jednego ze stosów skończy się błędem `Pool overlaps`.
+
+**Decyzja:**
+- numery ze szkicu zostają, bo są już wpisane w `infra/payments/tor/torrc:7,10` i `torrc.dev`;
+- cały blok **172.30.28.0/22 + 172.30.32.0/22 (sloty 3-5)** należy do płatności;
+- C5 ustawia `RESERVED_SLOTS = frozenset({1, 3, 4, 5})` (`panels/infra_admin/onboarding.py:63`), z testem
+  i komentarzem, tak jak przy monitoringu;
+- **VERIFY (właściciel, przed tym krokiem):** żaden aktywny wniosek onboardingu w schemacie `infra` nie ma
+  `subnet_slot IN (3,4,5)`.
+
+Odrzucona alternatywa: przenumerowanie do 172.30.16-19 w podsieciach /26. Zużyłoby jedyną wolną lukę
+platformy, wymagałoby zmian w torrc i podsieci odbiegałyby od konwencji /24.
+
+| Sieć | Podsieć | Most | `internal` | Członkowie (stałe IP) | Kiedy istnieje |
+|---|---|---|---|---|---|
+| `egress-bot` | 172.30.28.0/24 | `br-hub-bot` | **false**, `enable_icc: "false"` | bot | profil `payments-bot` (W-8) |
+| `data-hub-pay` | 172.30.29.0/24 | `br-hub-pay` | true | db, redis, worker-payments, bot | zawsze, gdy overlay jest użyty |
+| `payments` | 172.30.30.0/24 | `br-xmr-pay` | true | moneropay (.10), worker-payments | zawsze |
+| `wallet` | 172.30.31.0/24 | `br-xmr-wal` | true | monero-wallet-rpc (.10), moneropay (.20) | zawsze |
+| `tor_egress` | 172.30.32.0/24 | `br-xmr-toregr` | **false**, `enable_icc: "false"` | tor | zawsze. **Jedyna sieć bez `internal` w zestawie domyślnym** |
+| `tor_wallet` | 172.30.33.0/24 | `br-xmr-torwal` | true | tor (**.10, wymagane**), monero-wallet-rpc (.20) | zawsze |
+| `monero` | 172.30.34.0/24 | `br-xmr-node` | true | monerod (.10), monero-wallet-rpc (.20) | zawsze (bez `own-node` jest pusta) |
+| `monero_p2p` | 172.30.35.0/24 | `br-xmr-p2p` | **false** | monerod | profil `own-node` (W-8) |
+| `tor_worker` | 172.30.36.0/24 | `br-xmr-torwrk` | true | tor (.10), worker-payments | zawsze |
+| `node_egress` | 172.30.37.0/24 | `br-xmr-nodeegr` | **false** | monero-wallet-rpc | tylko overlay awaryjny `infra/compose.payments.node-tls.yml` (§2.5) |
+| `payments-devpub` | 172.30.38.0/24 | `br-xmr-devpub` | **false** | tor (.10), moneropay | tylko `infra/compose.payments.dev.yml` |
+| `wallet_witness` | 172.30.39.0/24 | `br-xmr-witness` | true | monero-wallet-rpc-witness, worker-payments | etap 2 świadka-portfela. Według 07 §4.1 **wymagany przed mainnetem** |
+
+Nazwy mostów mają najwyżej 15 znaków. Odpowiedniki dla v2test (`v2t-xmr-…`, `v2t-hub-bot`, `v2t-hub-pay`)
+też się mieszczą: najdłuższy, `v2t-xmr-nodeegr`, ma 15 znaków.
+
+### 13.5 Stały adres Tora dla portfela (07 V-3)
+
+- `monero-wallet-rpc --proxy` przyjmuje wyłącznie literał IP (07 §4.4 pkt 1). Dla C4 obowiązuje
+  deterministyczne rozwiązanie: `tor` ma w `tor_wallet` adres `ipv4_address: 172.30.33.10`, a portfel
+  dostaje `WALLET_TOR_PROXY: "172.30.33.10:9050"`. Ten sam adres jest w `SocksPort` (`torrc:7`), więc Tor
+  nasłuchuje tylko tam.
+- Entrypoint przyjmuje też nazwę hosta. Rozwiązuje ją przez `getent ahostsv4`, a gdy się nie uda, kończy się
+  kodem 78 (`wallet-entrypoint.sh:162-175`). To zabezpieczenie zapasowe, a nie ścieżka główna.
+  **Asercja C5:** `WALLET_TOR_PROXY` w rozwiązanym modelu jest literałem IPv4 równym `ipv4_address` usługi
+  `tor` w `tor_wallet`.
+- Pozostałe stałe adresy: `tor_worker` .36.10 (`torrc:10`), `wallet` .31.10 (bind RPC), `payments` .30.10
+  (MoneroPay, §13.3 pkt 3), `monero` .34.10 (monerod; `infra/payments/wallet/Dockerfile:61`). Stałe adresy
+  to kolejny powód, dla którego podsieci nie mogą pochodzić z domyślnej puli.
+- Format adresu bez schematu oznacza SOCKS4a: nazwa `.onion` trafia do proxy, a `SafeSocks 1` to
+  przepuszcza, bo dostaje nazwę, nie adres IP. To wniosek z 07 §4.4 pkt 2-3 i torrc [I]; nie było
+  uruchamiane.
+
+### 13.6 Usługi, profile, zmienne, sekrety i healthchecki
+
+**Profile:**
+- **bez profilu**, zawsze z overlayem: `tor`, `monero-wallet-rpc`, `moneropay`. Dochodzą też klucze dopisane
+  do `web`, `worker` i `scheduler` oraz sieć `data-hub-pay` w `db` i `redis`;
+- **`payments-app`**: `worker-payments`, dopóki nie ma kodu kolejki `payments` (plan 3.3-5). Profil zdejmuje
+  właściciel po zielonym E2E etapu B (§7.1);
+- **`payments-bot`**: `bot`, dopiero w 6B.6. Osobny profil, bo bot pojawia się później i ma własny egress.
+  Dziś `HUB_ROLE=bot` zostałoby odrzucone (`app/config.py:48,126-127`: `HUB_ROLES = ("panel", "shop")`);
+- **`own-node`**: `monerod`.
+
+**Ścieżki hosta** (W-2) pochodzą wyłącznie ze zmiennych w `.env.payments` i mają wartości absolutne:
+- `XMR_SECRETS_DIR`: lokalnie `$PLATFORM_LOCAL_DIR/secrets` (wzorzec `infra/local/compose.local.yml:117-136`),
+  na serwerze katalog sekretów `infra/compose.yml:691-734`, już ujęty w `BACKUP_PATHS`;
+- `XMR_NODES_HOST_FILE`: plik węzłów (Q-12).
+
+Plik `.env.payments` zawiera ponadto `XMR_TOR_TAG`, `XMR_WALLET_TAG`, `MONERO_NETWORK`, `MONERO_WALLET_FILE`,
+`XMR_WALLET_VOLUME`, `MONEROPAY_VOLUME`, `MONEROD_VOLUME`, `PAYMENTS_ENABLED` oraz limity węzłów.
+
+| Usługa | `environment` | Docker secrets / configs | `env_file` | Healthcheck |
+|---|---|---|---|---|
+| `tor` | brak | brak | brak | ten sam test co `HEALTHCHECK` obrazu (TCP do każdego `SocksPort` z torrc), powtórzony jawnie w overlayu: 30s / 5s / 3, `start_period` 60s |
+| `monero-wallet-rpc` | `MONERO_NETWORK`, `MONERO_NODES_FILE=/etc/monero/nodes.json`, `MONERO_WALLET_FILE`, `WALLET_RPC_BIND_IP=172.30.31.10`, `WALLET_TOR_PROXY=172.30.33.10:9050` | `xmr_wallet_rpc_password`, `xmr_wallet_password` oraz `monero_node_<id>` aktywnego węzła głównego, gdy wymaga loginu (D-15). Config `monero_nodes` | **brak** | `/usr/local/bin/wallet-health` (marker bramki view-only i `get_height > 0`): 30s / 10s / 3, `start_period` 180s. `restart: on-failure:5` (Q-9) |
+| `moneropay` | nazwy opcji według `moneropay -h` (VERIFY) | `xmr_wallet_rpc_password` (forma plikowa albo wrapper z §3.2) | **brak** (wariant 3 z §3.2 tylko za zgodą właściciela) | `GET /health` na adres nasłuchu (§13.3 pkt 3): 30s / 5s / 3, 30s. VERIFY, czy obraz ma klienta HTTP. Bez niego `disable: true` + job zdrowia w `worker-payments` |
+| `worker-payments` | `FLASK_ENV`, `POSTGRES_HOST=db`, `POSTGRES_DB/USER/PASSWORD=${…:?}`, `REDIS_HOST=redis`, `REDIS_PASSWORD=${…:?}`, `APP_ENCRYPTION_KEY=${…:?}`, `FLASK_SECRET_KEY=${WORKER_PAYMENTS_FLASK_SECRET_KEY:-}` (D-21, W-7), `PAYMENTS_ENABLED`, `MONERO_NETWORK`, `MONEROPAY_URL=http://moneropay:5000`, `MONERO_NODES_FILE`, `MONERO_SECRETS_DIR=/run/secrets`, `MONERO_TOR_SOCKS=socks5h://172.30.36.10:9050`, `MONERO_NODE_TIMEOUT_SEC`, `MONERO_NODE_MAX_BYTES` | `monero_node_<id>` każdego węzła, który ma `secret`. Config `monero_nodes` | **brak** (D-21, plan 3.5a) | `disable: true`, bo nie ma listenera (jak `worker`, `infra/compose.yml:277-278`). Sygnał zastępczy: świeżość `monero_node_observations` (03 §5.5). Docelowo heartbeat jak w `x-heartbeat-health` (`infra/compose.yml:104-109`) |
+| `bot` | `HUB_ROLE=bot`, `POSTGRES_*`, `REDIS_*`, `APP_ENCRYPTION_KEY`, `FLASK_SECRET_KEY=${BOT_FLASK_SECRET_KEY:-}`, `PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}`, `PAYMENTS_ENABLED`, `MONERO_NETWORK`, `FLASK_ENV` | brak | **brak** | ten sam test co `x-heartbeat-health` (`/tmp/heartbeat` młodszy niż 120 s): 30s / 5s / 3, `start_period` 60s |
+| `monerod` | flagi w `command` | brak | brak | `disable: true` do fazy 12 (`get_info.synchronized`) |
+| `web`, `worker`, `scheduler` | dopisane `PAYMENTS_ENABLED: ${PAYMENTS_ENABLED:-false}`, a w `web` i `worker` także `MONERO_NETWORK` (W-1) | bez zmian | bez zmian (`../.env`) | bez zmian |
+
+**D-15 i hasła bazy.** D-15 dotyczy danych logowania węzłów i ten warunek jest spełniony (Docker secrets).
+Hasła Postgresa i Redisa oraz `APP_ENCRYPTION_KEY` trafiają do `bot` i `worker-payments` przez interpolację,
+więc są widoczne w `docker inspect`. Tak samo jest dziś z `db` i `redis` w `infra/local/compose.local.yml:67-77`.
+
+Przejście na formę `*_FILE` (sekrety `hub_db_password` i `hub_redis_password`) wymaga zmian w
+`app/config.py`, które dziś czyta tylko `os.getenv` (`:22-45`; Q-4). Nie blokuje to stagenetu. Rekomenduję
+zrobić to przed mainnetem razem z osobnymi rolami w bazie (D-21).
+
+**Wolumeny:**
+- `wallet_data`: `external: true`, `name: ${XMR_WALLET_VOLUME:?}`. Tworzy go runbook §5.3. Gdy wolumenu nie
+  ma, start kończy się błędem, zamiast cicho utworzyć pusty portfel;
+- `moneropay_data`: `external: true`, `name: ${MONEROPAY_VOLUME:?}`. Tworzy go właściciel przed pierwszym
+  `up`. Pusta baza SQLite po literówce w nazwie zgubiłaby mapowanie adres → faktura;
+- nazwy mają sieć Monero w nazwie, a nie prefiks projektu: `xmr_wallet_stagenet`, `xmr_moneropay_stagenet`.
+  Wzorzec: `external` dla `postgres_data` (`infra/compose.yml:842-847`);
+- `tor_data`: wolumen projektu, do odtworzenia od zera;
+- `monerod_data`: `${MONEROD_VOLUME:-xmr_monerod_stagenet}`.
+
+Backup z §6 działa bez zmian, bo odwołuje się do wolumenów po nazwie.
+
+**Hardening.** Kotwice z `infra/compose.yml` nie przechodzą do innych plików, więc overlay definiuje
+`x-pay-hardening` = `x-hardening` z v2 (`infra/compose.yml:37-44`: `cap_drop: [ALL]`, `no-new-privileges`,
+`read_only`, tmpfs `/tmp`, logowanie `journald` z `tag: "{{.Name}}"`) + `init: true`.
+
+Limity z §4.2 idą do `deploy.resources.limits` razem z `pids`, a nie przez `pids_limit`
+(`infra/compose.yml:45-46`). Etykiety: `platform.plane: application`, `platform.app: payments`. Dzięki temu
+infra-status pokazuje te kontenery bez nowej płaszczyzny w `PLANES` (`panels/infra_admin/design.py:66`).
+Usług płatności **nie** dopisujemy do allow-listy restartów (`design.py:57-60`).
+
+### 13.7 Dev (tryb hybrydowy) w v2
+
+`docker-compose.dev.yml` to samodzielny projekt `5sim-dev` (`docker-compose.dev.yml:19-20`). Wariant `--dev`
+z §5.2, który go dokłada, przestaje więc obowiązywać. W jego miejsce `infra/compose.payments.dev.yml`
+(wrapper `--dev`) na lokalnym stosie `platform`:
+- sieć `payments-devpub` (172.30.38.0/24);
+- `moneropay` na `127.0.0.1:5005:5000`, `tor` na `127.0.0.1:19050:9050`;
+- `torrc.dev` (już istnieje) i limity dev z §4.2.
+
+Procesy z `.venv` (`run_local.sh payments`) korzystają z bazy `5sim-dev` na 127.0.0.1:5432 i z tych dwóch
+portów. W trybie dev **nie** włączamy `payments-app` w stosie `platform`. Inaczej dwa workery z dwiema
+różnymi bazami faktur korzystałyby z jednego MoneroPay. Asercja C5: porty tylko na `127.0.0.1` i tylko
+z `.dev.yml`.
+
+### 13.8 Overlay v1: rekomendacja porzucenia (bramka G9)
+
+Rekomenduję porzucić overlay v1:
+- v1 służy już tylko do rollbacku (`docker-compose.yml:24`). Jego sieci nie mają stałych podsieci ani nazw
+  mostów (`infra/legacy/docker-compose.v1.yml:148-154`), więc reguły `XMR_EGRESS` i asercje mostów nie
+  mają czego dopasować. Utrzymanie v1 oznacza drugi zestaw plików, drugi wrapper i drugą macierz CI (§8
+  pkt 1), a nikt by z nich nie korzystał;
+- płatności nie mają w v1 żadnych danych, bo wszystkie wolumeny są nowe. Nie ma czego migrować;
+- rollback platformy do v1 oznacza poziom 4 z §7.3, czyli płatności wyłączone. Otwarte faktury przechodzą
+  do `manual_review`;
+- v1 i v2 nigdy nie działają razem (`infra/compose.yml:21-23`).
+
+Do decyzji G9 C4/C5 nie tworzą w korzeniu `docker-compose.payments*.yml`, a §1.3 i §1.6 to materiał
+historyczny. Po G9 trzeba usunąć przypadki v1 z §8 pkt 1.
+
+### 13.9 Zmiany poza overlayem (C4/C5; poza zakresem C0, tylko lista)
+
+| Plik | Zmiana | Powód |
+|---|---|---|
+| `panels/infra_admin/onboarding.py:63` + test | `RESERVED_SLOTS = frozenset({1, 3, 4, 5})` | §13.4 |
+| `panels/infra_admin/design.py:35-50` | sieci płatności jako opcjonalny zestaw (jak `onboarding.expected_networks`): `data-hub-pay` oraz `db` i `redis` jako jej członkowie. Bez tego strona Networks zgłosi drift (`design.py:92-95`) | design-first (`design.py:5-6`) |
+| `.docs/architecture/INFRA_V2.md` §2.2 i §7.2, `infra/README.md` (tabela sieci) | nowe sieci, sloty 3-5 zarezerwowane | spójność z `design.py` |
+| `infra/deploy/lib.sh:289-295`, `deploy.conf.example` | `PAYMENTS_ENV_FILE`; `COMPOSE_FILES` z overlayem | §13.2 |
+| `infra/deploy/ci-compose-config.sh` | przypadek lokalny (korzeń + overlay, cztery `--env-file`) i serwerowy (`infra/compose.yml` + overlay), oba ze **wszystkimi** profilami (W-8). Atrapy `configs:` | §13.2 |
+| `scripts/check_payments_compose.py` | asercje z §8 pkt 2 na nazwach v2, plus: (a) §13.5; (b) `worker-payments` i `bot` poza `data-hub`, `egress-hub`, `data-hub-shop`, `admin-hub`, `app-hub-public`; (c) `tor_egress` = {tor}, `egress-bot` = {bot}; (d) po interpolacji z atrapą każde `file:` i każde źródło bind jest absolutne i nie pochodzi ze ścieżki względnej; (e) klucze `.env.payments` są rozłączne z kluczami `infra/local/compose.env` i `.env.example` (W-5); (f) podsieci płatności mieszczą się w 172.30.28.0/22 ∪ 172.30.32.0/22 i nie pokrywają się z `infra/compose.yml` ani `infra/compose.monitoring.yml` | §13.2-§13.5 |
+| `infra/host/nftables.conf.example` | `XMR_EGRESS` (§2.2), opcjonalnie `br-hub-bot` | §13.3 pkt 6 |
+| `docker-compose.yml` (nagłówek) | ostrzeżenie o `--remove-orphans` i odesłanie do wrappera | §13.2 |
+| `infra/test/compose.test.yml` (jeśli płatności trafią do v2test) | mosty `v2t-*` dla nowych sieci | wspólny daemon |
+| `infra/payments/tor/torrc`, `torrc.dev` | **bez zmian**: adresy są zgodne | — |
+
+### 13.10 Osiągalność: kto do kogo
+
+Sieci Compose nie filtrują portów. „Tak” oznacza wspólną sieć **i** listener po drugiej stronie.
+
+| Z \ Do | db / redis | moneropay :5000 | wallet-rpc :18083 | tor SOCKS :9050 | web :5000 | Internet |
+|---|---|---|---|---|---|---|
+| `worker-payments` | tak (`data-hub-pay`) | tak (`payments`) | **nie** | tak, .36.10 (`tor_worker`) | **nie** | **nie** (tylko przez Tor) |
+| `bot` | tak (`data-hub-pay`) | **nie** (02 R-2) | nie | nie | **nie** | tak (`egress-bot`: Telegram) |
+| `moneropay` | nie | — | tak, .31.10 (`wallet`) | nie | nie | **nie** (callbacki nie mają dokąd trafić) |
+| `monero-wallet-rpc` | nie | **warunkowo** (`wallet`, jeśli MoneroPay słucha na 0.0.0.0; §13.3 pkt 3) | — | tak, .33.10, tylko `.onion` | nie | **nie** |
+| `tor` | nie | nie | nie (RPC tylko na .31.10) | — | nie | tak (`tor_egress`). LAN i host: nftables §2.2 |
+| `monerod` (`own-node`) | nie | nie | nie | nie | nie | tak (`monero_p2p`) |
+| `web`, `worker`, `worker-telegram`, `scheduler`, `migrate` | tak (`data-hub`, bez zmian) | **nie** | **nie** | **nie** | bez zmian | bez zmian |
+| `shop` | tak (`data-hub-shop`) | nie | nie | nie | nie | nie |
+| `waf-gateway`, `mgmt-gateway`, panele | nie | nie | nie | nie | bez zmian | bez zmian |
+
+Dodatkowo `monero-wallet-rpc` łączy się z `monerod` (`monero`, .34.10:18081) tylko w profilu `own-node`.
+Etap 2 świadka-portfela dodaje połączenie `worker-payments` → `monero-wallet-rpc-witness` w `wallet_witness`.
+
+### 13.11 Ryzyka i VERIFY dodane przez addendum
+
+| ID | Ryzyko | Mitigacja |
+|---|---|---|
+| R-I13 | Panel przydzieli 172.30.28-39 aplikacji, zanim sloty zostaną zarezerwowane, i start zakończy się `Pool overlaps` | `RESERVED_SLOTS` przed pierwszym `up` overlayu; V-A3 |
+| R-I14 | Goły `docker compose up -d --remove-orphans` usunie kontenery płatności | wolumeny `external`; nagłówek `docker-compose.yml`; wrapper |
+| R-I15 | `--env-file` z CLI nadpisuje `include.env_file` (W-5), więc klucz platformy w `.env.payments` po cichu zmieni cały stos | asercja §13.9 (e) |
+| R-I16 | Hasła DB i Redis widoczne w `docker inspect` dla `bot` i `worker-payments` (interpolacja) | `*_FILE` (Q-4) i osobne role DB (D-21) przed mainnetem |
+| R-I17 | Inne sieci na hoście w 172.30.x (tu `kali-tor_management` 172.30.50.0/24, slot 8) | poza płatnościami. Sygnał dla onboardingu: decyzja właściciela |
+
+- **V-A1:** czy `up` tworzy wyłącznie sieci z modelu bez nieaktywnych profili. W-8 sprawdzono tylko na
+  modelu (`config`).
+- **V-A2:** opcja nasłuchu w `moneropay -h` (§13.3 pkt 3).
+- **V-A3:** żaden aktywny wniosek onboardingu nie zajmuje slotów 3-5.
+- **V-A4:** łańcuch czterech `--env-file` na prawdziwym stosie. Porównać skryptem
+  `compose_payments.sh config --format json` z gołym `docker compose config --format json`, bez drukowania
+  wyniku. Usługi bazowe mają być identyczne poza dopisanymi kluczami.
+
+### 13.12 Szkic `infra/compose.payments.yml` (tylko różnice względem §1.3)
+
+```yaml
+# infra/compose.payments.yml - DRAFT (04 section 13). XMR payments overlay on the v2 stack (project platform).
+# Only through scripts/compose_payments.sh (env-file chain and file checks, 04 13.2). NO relative paths:
+# the path base is the repo root locally and infra/ on the server, so every host path is a variable.
+x-pay-hardening: &pay-hardening
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: ["/tmp:size=16m,mode=1777"]
+  logging: {driver: journald, options: {tag: "{{.Name}}"}}
+  labels: {platform.plane: application, platform.app: payments}
+
+x-hub-min-env: &hub-min-env                       # NO env_file for bot / worker-payments (D-21)
+  FLASK_ENV: production
+  POSTGRES_HOST: db
+  POSTGRES_DB: ${POSTGRES_DB:?}
+  POSTGRES_USER: ${POSTGRES_USER:?}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+  REDIS_HOST: redis
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+  APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?}
+  PAYMENTS_ENABLED: ${PAYMENTS_ENABLED:-false}
+  MONERO_NETWORK: ${MONERO_NETWORK:?}
+
+x-hub-min: &hub-min
+  <<: *pay-hardening
+  image: operations-hub:${HUB_TAG:?}
+  pull_policy: never
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+    db: {condition: service_healthy}
+    redis: {condition: service_healthy}
+
+services:
+  tor:
+    <<: *pay-hardening
+    image: local/xmr-tor:${XMR_TOR_TAG:?}
+    pull_policy: never
+    volumes: ["tor_data:/var/lib/tor"]
+    networks:
+      tor_wallet: {ipv4_address: 172.30.33.10}   # = WALLET_TOR_PROXY and torrc SocksPort (07 V-3)
+      tor_worker: {ipv4_address: 172.30.36.10}
+      tor_egress: {}
+  monero-wallet-rpc:
+    <<: *pay-hardening
+    restart: on-failure:5
+    image: local/xmr-wallet-rpc:${XMR_WALLET_TAG:?}
+    pull_policy: never
+    environment:
+      MONERO_NETWORK: ${MONERO_NETWORK:?}
+      MONERO_NODES_FILE: /etc/monero/nodes.json
+      MONERO_WALLET_FILE: ${MONERO_WALLET_FILE:-merchant}
+      WALLET_RPC_BIND_IP: 172.30.31.10
+      WALLET_TOR_PROXY: 172.30.33.10:9050       # IP literal only (07 V-3)
+    configs: [{source: monero_nodes, target: /etc/monero/nodes.json}]
+    secrets: [xmr_wallet_rpc_password, xmr_wallet_password]
+    volumes: ["wallet_data:/wallet"]
+    networks:
+      wallet: {ipv4_address: 172.30.31.10}
+      tor_wallet: {ipv4_address: 172.30.33.20}
+      monero: {ipv4_address: 172.30.34.20}
+    depends_on: {tor: {condition: service_healthy}}
+  moneropay:                                      # image digest, options and healthcheck: 1.3, 1.5, 13.3 item 3
+    networks:
+      payments: {ipv4_address: 172.30.30.10}
+      wallet: {ipv4_address: 172.30.31.20}
+  worker-payments:
+    <<: *hub-min
+    profiles: [payments-app]
+    command: ["flask", "jobs", "worker", "--queue", "payments"]
+    environment:
+      <<: *hub-min-env
+      FLASK_SECRET_KEY: ${WORKER_PAYMENTS_FLASK_SECRET_KEY:-}   # W-7: the app refuses an empty key
+      MONEROPAY_URL: http://moneropay:5000
+      MONERO_NODES_FILE: /etc/monero/nodes.json
+      MONERO_SECRETS_DIR: /run/secrets
+      MONERO_TOR_SOCKS: socks5h://172.30.36.10:9050
+    configs: [{source: monero_nodes, target: /etc/monero/nodes.json}]
+    networks: [data-hub-pay, payments, tor_worker]  # never data-hub, egress-hub, data-hub-shop
+    healthcheck: {disable: true}                    # no listener (like worker)
+  bot:
+    <<: *hub-min
+    profiles: [payments-bot]
+    environment:
+      <<: *hub-min-env
+      HUB_ROLE: bot
+      FLASK_SECRET_KEY: ${BOT_FLASK_SECRET_KEY:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+    networks: [data-hub-pay, egress-bot]            # not egress-hub: web:5000 is reachable there (13.3)
+  monerod:
+    profiles: [own-node]
+    networks:
+      monero: {ipv4_address: 172.30.34.10}
+      monero_p2p: {}
+  db:    {networks: [data-hub-pay]}               # appended to data-hub, data-hub-shop (W-1)
+  redis: {networks: [data-hub-pay]}
+  web:       {environment: {PAYMENTS_ENABLED: "${PAYMENTS_ENABLED:-false}", MONERO_NETWORK: "${MONERO_NETWORK:?}"}}
+  worker:    {environment: {PAYMENTS_ENABLED: "${PAYMENTS_ENABLED:-false}", MONERO_NETWORK: "${MONERO_NETWORK:?}"}}
+  scheduler: {environment: {PAYMENTS_ENABLED: "${PAYMENTS_ENABLED:-false}"}}
+
+configs:
+  monero_nodes: {file: "${XMR_NODES_HOST_FILE:?absolute path}"}
+secrets:
+  xmr_wallet_rpc_password: {file: "${XMR_SECRETS_DIR:?absolute path}/xmr_wallet_rpc_password"}
+  xmr_wallet_password:     {file: "${XMR_SECRETS_DIR:?}/xmr_wallet_password"}
+
+networks:                                         # subnets and bridges: table in 13.4
+  egress-bot:   {internal: false, driver_opts: {com.docker.network.bridge.name: br-hub-bot, com.docker.network.bridge.enable_icc: "false"}, ipam: {config: [{subnet: 172.30.28.0/24}]}}
+  data-hub-pay: {internal: true,  driver_opts: {com.docker.network.bridge.name: br-hub-pay},    ipam: {config: [{subnet: 172.30.29.0/24}]}}
+  payments:     {internal: true,  driver_opts: {com.docker.network.bridge.name: br-xmr-pay},    ipam: {config: [{subnet: 172.30.30.0/24}]}}
+  wallet:       {internal: true,  driver_opts: {com.docker.network.bridge.name: br-xmr-wal},    ipam: {config: [{subnet: 172.30.31.0/24}]}}
+  tor_egress:   {internal: false, driver_opts: {com.docker.network.bridge.name: br-xmr-toregr, com.docker.network.bridge.enable_icc: "false"}, ipam: {config: [{subnet: 172.30.32.0/24}]}}
+  tor_wallet:   {internal: true,  driver_opts: {com.docker.network.bridge.name: br-xmr-torwal}, ipam: {config: [{subnet: 172.30.33.0/24}]}}
+  monero:       {internal: true,  driver_opts: {com.docker.network.bridge.name: br-xmr-node},   ipam: {config: [{subnet: 172.30.34.0/24}]}}
+  monero_p2p:   {internal: false, driver_opts: {com.docker.network.bridge.name: br-xmr-p2p},    ipam: {config: [{subnet: 172.30.35.0/24}]}}
+  tor_worker:   {internal: true,  driver_opts: {com.docker.network.bridge.name: br-xmr-torwrk}, ipam: {config: [{subnet: 172.30.36.0/24}]}}
+
+volumes:
+  wallet_data:    {external: true, name: "${XMR_WALLET_VOLUME:?e.g. xmr_wallet_stagenet}"}
+  moneropay_data: {external: true, name: "${MONEROPAY_VOLUME:?e.g. xmr_moneropay_stagenet}"}
+  tor_data: {}
+  monerod_data:   {name: "${MONEROD_VOLUME:-xmr_monerod_stagenet}"}
+```

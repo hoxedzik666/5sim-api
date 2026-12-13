@@ -1,0 +1,8 @@
+# Private, role-specific file. Compose reads values literally (format: raw).
+# FLASK_SECRET_KEY belongs only to this worker.
+POSTGRES_DB=
+POSTGRES_USER=
+POSTGRES_PASSWORD=
+REDIS_PASSWORD=
+APP_ENCRYPTION_KEY=
+FLASK_SECRET_KEY=

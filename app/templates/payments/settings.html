@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% import "payments/_forms.html" as pf %}
+{% block title %}{{ t("payments.settings_title") }}{% endblock %}
+{% block content %}
+{% call m.page_head(t("payments.settings_title"), t("payments.settings_lead"), t("payments.title"), url_for('payments.index')) %}
+  <a class="btn" href="{{ url_for('payments.provider') }}">{{ t("payments.provider_title") }}</a>
+{% endcall %}
+{% set configure = can("payments.configure") %}
+
+<section class="panel" aria-labelledby="intake-heading">
+  <div class="panel-head"><h2 id="intake-heading">{{ t("payments.intake") }}</h2></div>
+  <div class="panel-body stack">
+    <p class="inline-hint{% if health.intake_paused %} is-warn{% else %} is-success{% endif %}">
+      <span class="hint-body">{{ t("payments.paused" if health.intake_paused else "payments.ready") }}
+      {% if pause_reason %}{{ t("payments.pause_reason." ~ pause_reason) }}{% endif %}</span>
+    </p>
+    {% if pause_reason and configure %}
+    {% set active = form == "resume" %}
+    <form method="post" action="{{ url_for('payments.resume_intake') }}" class="danger-form" autocomplete="off" data-confirm="{{ t('payments.resume_confirm') }}">
+      {{ m.csrf() }}
+      <p class="subtle">{{ t("payments.resume_help") }}</p>
+      {{ pf.form_refusal(errors, active) }}
+      {{ pf.step_up("resume", errors, active) }}
+      <button type="submit" class="btn btn-danger">{{ t("payments.resume_submit") }}</button>
+    </form>
+    {% elif configure and form == "resume" %}
+    {{ pf.form_refusal(errors, True) }}
+    {% endif %}
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="rate-heading">
+  <div class="panel-head"><h2 id="rate-heading">{{ t("payments.rate") }}</h2></div>
+  <div class="panel-body stack">
+    {% if rate %}
+    <dl class="kv">
+      <dt>{{ t("payments.rate_value") }}</dt><dd class="mono-num">{{ rate.rate }} USD</dd>
+      <dt>{{ t("payments.rate_fetched") }}</dt><dd>{{ fmt_dt(rate.fetched_at) }}</dd>
+      <dt>{{ t("payments.status") }}</dt><dd>{{ t("payments.rate_held" if rate.held else "payments.rate_live") }}</dd>
+    </dl>
+    {% else %}
+    <p>{{ t("payments.rate_none") }}</p>
+    {% endif %}
+    {% if configure %}
+    {% set active = form == "rate" %}
+    <form method="post" action="{{ url_for('payments.confirm_rate') }}" class="stack" autocomplete="off">
+      {{ m.csrf() }}
+      {{ pf.form_refusal(errors, active) }}
+      <div class="field{% if active and errors.get('manual_rate') %} has-error{% endif %}">
+        <label for="rate-manual">{{ t("payments.rate_manual") }}</label>
+        <input class="input mono" id="rate-manual" name="manual_rate" type="text" inputmode="decimal" maxlength="20" aria-describedby="rate-manual-help">
+        <div class="help" id="rate-manual-help">{{ t("payments.rate_manual_help") }}</div>
+        {{ pf.field_error(errors, "manual_rate", active, "rate-manual-error") }}
+      </div>
+      {{ pf.step_up("rate", errors, active) }}
+      <button type="submit" class="btn btn-primary">{{ t("payments.rate_submit") }}</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="policy-heading">
+  <div class="panel-head"><h2 id="policy-heading">{{ t("payments.policy") }}</h2></div>
+  <div class="panel-body stack">
+    {% set active = form == "policy" %}
+    {% if configure %}
+    <form method="post" action="{{ url_for('payments.policy_update') }}" class="stack" autocomplete="off">
+      {{ m.csrf() }}
+    {% endif %}
+      <dl class="kv">
+      {% for key, field in policy_fields.items() %}
+        {% set label = t("payments.policy_field." ~ key[9:]) %}
+        {% set value = policy_values.get(key) %}
+        {% if configure and editable(field) %}
+        <dt><label for="policy-{{ loop.index }}">{{ label }}</label></dt>
+        <dd>
+          {% if field.choices %}
+          <select class="input" id="policy-{{ loop.index }}" name="{{ key }}">
+            {% for choice in field.choices %}
+            {% set choice_value = choice | string | lower %}
+            <option value="{{ choice_value }}"{% if (value | string | lower) == choice_value %} selected{% endif %}>{{ t("payments.policy_choice." ~ choice_value) }}</option>
+            {% endfor %}
+          </select>
+          {% else %}
+          <input class="input mono-num" id="policy-{{ loop.index }}" name="{{ key }}" type="number" min="{{ field.lo }}" max="{{ field.hi }}" step="1" value="{{ value }}" required>
+          {% endif %}
+          {{ pf.field_error(errors, key, active, "policy-error-" ~ loop.index) }}
+        </dd>
+        {% else %}
+        <dt>{{ label }}</dt><dd class="mono-num">{{ t("payments.policy_choice." ~ (value | string | lower)) if field.choices else value }}</dd>
+        {% endif %}
+      {% endfor %}
+      </dl>
+    {% if configure %}
+      {{ pf.step_up("policy", errors, active) }}
+      <button type="submit" class="btn btn-primary">{{ t("payments.policy_submit") }}</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="bot-heading">
+  <div class="panel-head"><h2 id="bot-heading">{{ t("payments.bot") }}</h2></div>
+  <div class="panel-body stack">
+    {% set active = form == "bot" %}
+    {% if can("bot.manage") %}
+    <form method="post" action="{{ url_for('payments.bot_settings') }}" class="stack">
+      {{ m.csrf() }}
+      {{ m.checkbox("bot.enabled", t("payments.bot_enabled"), bot_values.get("bot.enabled") is sameas true, t("payments.bot_enabled_help")) }}
+      {{ m.checkbox("bot.sales_enabled", t("payments.bot_sales_enabled"), bot_values.get("bot.sales_enabled") is sameas true) }}
+      {% for key, limit in bot_limits.items() %}
+      {{ m.field(key, t("payments.bot_field." ~ key[4:]), bot_values.get(key), errors if active else {}, "textarea" if limit[1] else "text",
+                 t("payments.bot_text_help", limit=limit[0]), attrs='maxlength="' ~ limit[0] ~ '"') }}
+      {% endfor %}
+      <button type="submit" class="btn btn-primary">{{ t("action.save") }}</button>
+    </form>
+    {% else %}
+    <dl class="kv">
+      <dt>{{ t("payments.bot_enabled") }}</dt><dd>{{ t("payments.policy_choice." ~ (bot_values.get("bot.enabled") | string | lower)) }}</dd>
+      <dt>{{ t("payments.bot_sales_enabled") }}</dt><dd>{{ t("payments.policy_choice." ~ (bot_values.get("bot.sales_enabled") | string | lower)) }}</dd>
+      {% for key in bot_limits %}<dt>{{ t("payments.bot_field." ~ key[4:]) }}</dt><dd>{{ bot_values.get(key) or "—" }}</dd>{% endfor %}
+    </dl>
+    {% endif %}
+
+    {% set active = form == "bot_integration" %}
+    {% if configure %}
+    <form method="post" action="{{ url_for('payments.bot_integration') }}" class="stack" autocomplete="off">
+      {{ m.csrf() }}
+      <div class="field{% if active and errors.get('bot.integration_id') %} has-error{% endif %}">
+        <label for="bot-integration">{{ t("payments.bot_integration") }}</label>
+        <select class="input" id="bot-integration" name="bot.integration_id" aria-describedby="bot-integration-help">
+          <option value="">—</option>
+          {% for row in bot_integrations %}
+          <option value="{{ row.id }}"{% if row.id == bot_integration_id %} selected{% endif %}>{{ row.name }}</option>
+          {% endfor %}
+        </select>
+        <div class="help" id="bot-integration-help">{{ t("payments.bot_integration_help") }}</div>
+        {{ pf.field_error(errors, "bot.integration_id", active, "bot-integration-error") }}
+      </div>
+      {{ pf.step_up("bot-integration", errors, active) }}
+      <button type="submit" class="btn btn-danger">{{ t("payments.bot_integration_submit") }}</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

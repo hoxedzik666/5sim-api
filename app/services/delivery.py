@@ -21,16 +21,16 @@ import logging
 import re
 import secrets
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 from flask import current_app, request
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 
 from app.common import audit, crypto
 from app.common.errors import ApiError
 from app.extensions import db, get_redis
 from app.jobs.core import create_job, now, push
-from app.models import AppSetting, DeliveryLink, Job, Product, ProductAction, StockItem
+from app.models import AppSetting, DeliveryLink, Job, Order, PaymentEvent, Product, ProductAction, StockItem
 from app.services import file_delivery, notify
 
 log = logging.getLogger(__name__)
@@ -298,6 +298,8 @@ def product_delete_impact(product: Product) -> dict[str, int]:
     links = {status: int(n) for status, n in rows}
     stock = stock_counts(product.id)
     return {
+        "orders": int(db.session.scalar(db.select(db.func.count()).select_from(Order)
+                                        .where(Order.product_id == product.id)) or 0),
         "links": sum(links.values()),
         "active_links": links.get("active", 0),
         "claimed_links": sum(links.get(s, 0) for s in HANDOFF_LINK_STATUSES),
@@ -317,6 +319,13 @@ def delete_product(product: Product) -> dict[str, int]:
     actions cascade in the database. Encrypted backup session files on disk are kept.
     Permission and confirmation checks belong to the caller.
     """
+    # Take the lock that conflicts with the FK check on new orders before checking their existence.
+    product_id = product.id
+    found = db.session.scalar(db.select(Product.id).where(Product.id == product_id).with_for_update())
+    if found is None:
+        raise ApiError("not_found", "Product not found", 404)
+    if db.session.scalar(db.select(db.exists().where(Order.product_id == product_id))):
+        raise ApiError("product_has_orders", "A product with orders cannot be deleted", 409)
     links = db.session.scalars(db.select(DeliveryLink).where(DeliveryLink.product_id == product.id)
                                .with_for_update()).all()
     if any(link.status in HANDOFF_LINK_STATUSES for link in links):
@@ -353,6 +362,23 @@ def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | 
                 note: str = "", actor_label: str | None = None,
                 recipient_public_key: str = "") -> tuple[DeliveryLink, str]:
     """`actor_label` names a non-session caller in the audit log (e.g. `api_token:<id>`)."""
+    deferred: list[Job] = []
+    link, token = _build_link(product, deferred=deferred, ttl_h=ttl_h, max_views=max_views, note=note,
+                              actor_label=actor_label, recipient_public_key=recipient_public_key)
+    db.session.commit()
+    notify.push_deferred(deferred)
+    return link, token
+
+
+def _build_link(product: Product, *, deferred: list[Job], stock_item_id: int | None = None,
+                order_id: int | None = None, reissue_from_link_id: int | None = None,
+                ttl_h: int | None = None, max_views: int | None = None, note: str = "",
+                actor_label: str | None = None, recipient_public_key: str = "") -> tuple[DeliveryLink, str]:
+    """Build and audit a link in the caller's transaction, collecting any stock alert job.
+
+    An explicit item transfers the reservation from exactly one order or previous link.
+    Roll back the transaction or savepoint if building the link raises.
+    """
     if not product.is_active:
         raise ApiError("product_inactive", "This product is not active", 409)
     if product.kind == "file":
@@ -365,7 +391,16 @@ def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | 
                         status="active", expires_at=now() + timedelta(hours=ttl_h or product.default_ttl_h),
                         max_views=max_views or product.default_max_views, created_by=_user_id())
     item = None
-    if product.kind in ("secret_bundle", "telegram_account", "file"):
+    if stock_item_id is not None:
+        if (order_id is None) == (reissue_from_link_id is None):
+            raise ApiError("reservation_lost", "The stock reservation is no longer available", 409)
+        item = db.session.scalar(db.select(StockItem).where(
+            StockItem.id == stock_item_id, StockItem.product_id == product.id,
+            StockItem.status == "reserved", StockItem.reserved_order_id == order_id,
+            StockItem.reserved_link_id == reissue_from_link_id).with_for_update())
+        if item is None:
+            raise ApiError("reservation_lost", "The stock reservation is no longer available", 409)
+    elif product.kind in ("secret_bundle", "telegram_account", "file"):
         query = db.select(StockItem).where(StockItem.product_id == product.id, StockItem.status == "available")
         if product.bundle_mode == "pool":
             item = db.session.scalar(query.order_by(StockItem.id).limit(1).with_for_update(skip_locked=True))
@@ -373,6 +408,7 @@ def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | 
             item = db.session.scalar(query.order_by(StockItem.id.desc()).limit(1))
         if item is None:
             raise ApiError("out_of_stock", "No stock available for this product", 409)
+    if item is not None:
         link.stock_item_id = item.id
         if product.kind == "file":
             if not item.payload_enc:
@@ -384,16 +420,28 @@ def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | 
             link.file_enc = crypto.encrypt(file_delivery.encode_json(file_payload))
     db.session.add(link)
     db.session.flush()
-    if item is not None and product.bundle_mode == "pool":
+    if stock_item_id is not None:
+        result = db.session.execute(db.update(StockItem).where(
+            StockItem.id == stock_item_id,
+            StockItem.product_id == product.id,
+            StockItem.status == "reserved",
+            StockItem.reserved_order_id == order_id,
+            StockItem.reserved_link_id == reissue_from_link_id,
+        ).values(reserved_link_id=link.id, reserved_order_id=None))
+        if result.rowcount != 1:  # type: ignore[attr-defined]
+            raise ApiError("reservation_lost", "The stock reservation is no longer available", 409)
+    elif item is not None and product.bundle_mode == "pool":
         item.status, item.reserved_link_id = "reserved", link.id
         # Warn when this link took the last one: the next buyer would find an empty shelf.
         if not db.session.scalar(db.select(StockItem.id).where(
                 StockItem.product_id == product.id, StockItem.status == "available").limit(1)):
-            notify.stock_empty(product)
-    audit.record("link.created", "delivery_link", link.id, {"product_id": product.id, "expires_at": link.expires_at.isoformat(),
-                                                            "max_views": link.max_views},
-                 actor_label=actor_label)
-    db.session.commit()
+            notify.stock_empty(product, deferred=deferred)
+    details = {"product_id": product.id, "expires_at": link.expires_at.isoformat(), "max_views": link.max_views}
+    if reissue_from_link_id is not None:
+        order_id = _order_id_for_link(reissue_from_link_id)
+    if order_id is not None:
+        details["order_id"] = order_id
+    audit.record("link.created", "delivery_link", link.id, details, actor_label=actor_label)
     return link, token
 
 
@@ -424,12 +472,28 @@ def _transition(link_id: int, from_status: tuple[str, ...], extra=None, **values
     return result.rowcount == 1  # type: ignore[attr-defined]
 
 
-def _release_item(link: DeliveryLink) -> None:
+def _order_id_for_link(link_id: int) -> int | None:
+    return db.session.scalar(db.select(Order.id).where(Order.delivery_link_id == link_id))
+
+
+def _release_item(link: DeliveryLink) -> bool:
+    """Return False for an order link so its reservation stays available for reissue."""
+    if _order_id_for_link(link.id) is not None:
+        return False
     if link.stock_item_id is None:
-        return
+        return True
     db.session.execute(db.update(StockItem).where(StockItem.id == link.stock_item_id, StockItem.status == "reserved",
                                                   StockItem.reserved_link_id == link.id)
                        .values(status="available", reserved_link_id=None).execution_options(synchronize_session=False))
+    return True
+
+
+def _mark_delivery_lapsed(link_id: int, flag: Literal["delivery_expired", "delivery_revoked"]) -> None:
+    order_id = db.session.scalar(db.update(Order).where(
+        Order.delivery_link_id == link_id, ~Order.flags.contains([flag]),
+    ).values(flags=func.array_append(Order.flags, flag)).returning(Order.id))
+    if order_id is not None:
+        db.session.add(PaymentEvent(order_id=order_id, kind=f"order.{flag}", data={"link_id": link_id}))
 
 
 def claim(link: DeliveryLink) -> str | None:
@@ -572,10 +636,10 @@ def buyer_content(link: DeliveryLink) -> dict[str, Any]:
         return {"telegram": True, "tg_status": tg_status, "tg_code": tg_code,
                 "payload": tg_payload, "results": link_results(link), "purged": False}
     if link.product.kind == "file":
-        payload = link_file_payload(link)
-        metadata = file_delivery.buyer_metadata(payload) if payload else {}
-        return {"payload": metadata, "file_available": bool(payload), "results": link_results(link),
-                "purged": not bool(payload)}
+        file_payload = link_file_payload(link)
+        metadata = file_delivery.buyer_metadata(file_payload) if file_payload else {}
+        return {"payload": metadata, "file_available": bool(file_payload), "results": link_results(link),
+                "purged": not bool(file_payload)}
     payload: dict[str, Any] = {}
     if item is not None and item.payload_enc:
         payload = json.loads(crypto.decrypt(item.payload_enc))
@@ -628,10 +692,13 @@ def action_progress(link: DeliveryLink) -> dict[str, int]:
 
 
 def revoke(link: DeliveryLink) -> None:
+    # Lock the order before changing its link, in the same order as fulfillment and reissue.
+    db.session.scalar(db.select(Order.id).where(Order.delivery_link_id == link.id).with_for_update())
     # token_enc="" : a revoked link can never be used again, so stop keeping its token at all.
     if not _transition(link.id, RELEASABLE, status="revoked", token_enc="", file_enc=""):
         raise ApiError("not_revocable", "Only active links can be revoked", 409)
-    _release_item(link)
+    if not _release_item(link):
+        _mark_delivery_lapsed(link.id, "delivery_revoked")
     audit.record("link.revoked", "delivery_link", link.id)
     db.session.commit()
     db.session.refresh(link)
@@ -650,12 +717,18 @@ def extend(link: DeliveryLink, hours: int) -> None:
 
 # ── Maintenance (scheduled jobs) ─────────────────────────────────────────────
 def expire_due() -> int:
-    links = db.session.scalars(db.select(DeliveryLink).where(DeliveryLink.status == "active",
-                                                             DeliveryLink.expires_at <= now())
+    due = (DeliveryLink.status == "active", DeliveryLink.expires_at <= now())
+    # Skip busy orders first, then lock their links and due links with no order.
+    order_link_ids = db.session.scalars(db.select(DeliveryLink.id).join(Order, Order.delivery_link_id == DeliveryLink.id)
+                                        .where(*due).with_for_update(of=Order, skip_locked=True)).all()
+    belongs_to_order = db.exists().where(Order.delivery_link_id == DeliveryLink.id)
+    links = db.session.scalars(db.select(DeliveryLink).where(
+        *due, or_(~belongs_to_order, DeliveryLink.id.in_(order_link_ids)))
                                .with_for_update(skip_locked=True)).all()
     for link in links:
         if _transition(link.id, RELEASABLE, status="expired", token_enc="", file_enc=""):
-            _release_item(link)
+            if not _release_item(link):
+                _mark_delivery_lapsed(link.id, "delivery_expired")
             audit.record("link.expired", "delivery_link", link.id, actor_label="system")
     db.session.commit()
     return len(links)

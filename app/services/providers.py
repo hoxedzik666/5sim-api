@@ -19,6 +19,7 @@ from app.models import Integration
 #: in `integrations._before_save`, which is the single save path for the panel form and for
 #: `POST /api/v1/integrations` alike. The UI shows the count; it is not the only guard.
 MAX_PER_PROVIDER = 3
+MONEROPAY_ID = "moneropay"
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,11 @@ CATALOG: dict[str, Provider] = {
         needs_secret=False, can_send_test=False, steps=2,
         defaults={"auth_type": "none", "base_url": "https://api.coingecko.com/api/v3",
                   "health_path": "/simple/price"},
+    ),
+    MONEROPAY_ID: Provider(
+        id=MONEROPAY_ID, icon="bi-wallet2", fields=("name", "project_id"),
+        needs_secret=False, can_send_test=False, steps=0,
+        defaults={"base_url": "", "health_path": "", "auth_type": "none", "auth_header": ""},
     ),
 }
 

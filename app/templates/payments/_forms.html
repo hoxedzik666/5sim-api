@@ -1,0 +1,24 @@
+{#- Step-up field for one admin form. Each form gets its own id; the code goes only in the POST body. -#}
+{% macro step_up(prefix, errors, active) %}
+{% set err = errors.get("step_up_code") if active else None %}
+<div class="field{% if err %} has-error{% endif %}" data-field="step_up_code">
+  <label for="{{ prefix }}-step-up">{{ t("payments.step_up_label") }} <span class="req" aria-hidden="true">*</span></label>
+  <input class="input" id="{{ prefix }}-step-up" name="step_up_code" type="text" required autocomplete="one-time-code"
+         inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocapitalize="off" spellcheck="false"
+         aria-describedby="{{ prefix }}-step-up-help{% if err %} {{ prefix }}-step-up-error{% endif %}"{% if err %} aria-invalid="true"{% endif %}>
+  <div class="help" id="{{ prefix }}-step-up-help">{{ t("payments.step_up_help") }}</div>
+  {% if err %}<div class="error" id="{{ prefix }}-step-up-error">{{ t_or("error." ~ err, t("payments.error_generic")) }}</div>{% endif %}
+</div>
+{% endmacro %}
+
+{#- Form-level refusal (state changed, second person required, ...), shown inside the form it concerns. -#}
+{% macro form_refusal(errors, active) %}
+{% if active and errors.get("form") %}
+<p class="inline-hint is-error" role="alert"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i><span class="hint-body">{{ t_or("error." ~ errors.get("form"), t("payments.error_generic")) }}</span></p>
+{% endif %}
+{% endmacro %}
+
+{#- Field error under a named input, only for the form that was submitted. -#}
+{% macro field_error(errors, name, active, id) %}
+{% if active and errors.get(name) %}<div class="error" id="{{ id }}">{{ t_or("error." ~ errors.get(name), t("payments.error_generic")) }}</div>{% endif %}
+{% endmacro %}

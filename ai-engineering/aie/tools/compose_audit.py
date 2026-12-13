@@ -1,7 +1,9 @@
 """``aie compose audit``: static security and operability review of Docker Compose files.
 
-Works without a Docker daemon (PyYAML, merge keys resolved). With ``--validate`` and Docker present it
-also runs ``docker compose -f FILE config --quiet`` for the engine's own schema check.
+Works without a Docker daemon (PyYAML, merge keys resolved, Compose's ``!reset``/``!override`` tags
+read as plain values). A file with a top-level ``include:`` has its included Compose files audited too
+(paths inside the repository only; ``env_file`` entries are never opened). With ``--validate`` and
+Docker present it also runs ``docker compose -f FILE config --quiet`` for the engine's own schema check.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ..common import AieError, Report, emit, load_yaml, redact, resolve_input, run, which
+from ..common import REPO_ROOT, AieError, Report, emit, is_sensitive_path, read_text, redact, resolve_input, run, which
 
 DATA_IMAGES = ("postgres", "mysql", "mariadb", "redis", "mongo", "elasticsearch", "opensearch", "rabbitmq",
                "memcached", "clickhouse", "influxdb", "valkey")
@@ -70,11 +72,96 @@ def _dockerfile_has_healthcheck(base: Path, service: dict[str, Any]) -> bool:
         return False
 
 
-def audit(path: Path) -> Report:
-    data = load_yaml(path)
+def _compose_loader() -> Any:
+    try:
+        import yaml
+    except ImportError as exc:  # pragma: no cover - environment problem
+        raise AieError("PyYAML is required: pip install -r ai-engineering/requirements.txt") from exc
+
+    class ComposeLoader(yaml.SafeLoader):
+        """SafeLoader plus Compose's merge tags; the tagged node is read as its plain value."""
+
+    def plain(loader: Any, node: Any) -> Any:
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node, deep=True)
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        return loader.construct_scalar(node)
+
+    for tag in ("!reset", "!override"):
+        ComposeLoader.add_constructor(tag, plain)
+    return yaml, ComposeLoader
+
+
+def load_compose(path: Path) -> Any:
+    yaml, loader = _compose_loader()
+    try:
+        return yaml.load(read_text(path), Loader=loader)  # noqa: S506 - SafeLoader subclass
+    except yaml.YAMLError as exc:
+        raise AieError(f"{path}: invalid YAML: {exc}") from exc
+
+
+def _include_paths(include: Any) -> list[str]:
+    """Compose `include:` entries: "file.yml" or {path: "file.yml" | [files...], project_directory, env_file}."""
+    out: list[str] = []
+    for item in include if isinstance(include, list) else []:
+        paths = item.get("path") if isinstance(item, dict) else item
+        for p in paths if isinstance(paths, list) else [paths]:
+            if isinstance(p, str) and p.strip():
+                out.append(p)
+    return out
+
+
+def _rel(p: Path) -> str:
+    try:
+        return str(p.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(p)
+
+
+def includes(path: Path, data: Any, rep: Report) -> list[Path]:
+    """Resolve the files a Compose file includes. Unfollowable entries become findings or notes, not errors."""
+    out: list[Path] = []
+    for raw in _include_paths(data.get("include") if isinstance(data, dict) else None):
+        if "$" in raw:
+            rep.notes.append(f"include {raw}: contains a variable, not followed")
+            continue
+        p = (path.parent / raw).resolve()
+        if REPO_ROOT not in p.parents or is_sensitive_path(p):
+            rep.notes.append(f"include {raw}: outside the repository or a sensitive path, not followed")
+        elif not p.is_file():
+            rep.add("include-missing", "high", f"included file {raw} does not exist: the stack cannot start",
+                    "include", "fix the path in include:")
+        else:
+            out.append(p)
+    return out
+
+
+def audit(path: Path, *, follow_includes: bool = True, _seen: frozenset[Path] = frozenset()) -> Report:
+    data = load_compose(path)
     rep = Report("compose audit", str(path))
-    if not isinstance(data, dict) or not isinstance(data.get("services"), dict):
-        raise AieError(f"{path}: not a Compose file (no 'services' mapping)")
+    has_services = isinstance(data, dict) and isinstance(data.get("services"), dict)
+    has_include = isinstance(data, dict) and data.get("include") is not None
+    if not has_services and not has_include:
+        raise AieError(f"{path}: not a Compose file (no 'services' mapping and no 'include')")
+    included = includes(path, data, rep)
+    rep.data["includes"] = [_rel(p) for p in included]
+    if not has_services:
+        rep.notes.append(f"include-only file: no services of its own; includes {', '.join(rep.data['includes']) or 'nothing followable'}"
+                         + ("" if follow_includes else " (audited separately)"))
+    if follow_includes:
+        seen = _seen | {path.resolve()}
+        for inc in included:
+            if inc in seen:
+                rep.notes.append(f"include {_rel(inc)}: already included (cycle), not followed again")
+                continue
+            sub = audit(inc, follow_includes=True, _seen=seen)
+            for f in sub.findings:
+                rep.add(f.rule, f.severity, f.message, f"{_rel(inc)}:{f.location}" if f.location else _rel(inc), f.hint)
+            rep.notes.extend(f"{_rel(inc)}: {n}" for n in sub.notes)
+            rep.data.setdefault("included_topology", {})[_rel(inc)] = sub.data.get("topology")
+    if not has_services:
+        return rep
     base = path.parent
     is_overlay = all(not (s or {}).get("image") and not (s or {}).get("build") for s in data["services"].values())
     topology: dict[str, Any] = {"services": {}, "networks": sorted((data.get("networks") or {}).keys()),

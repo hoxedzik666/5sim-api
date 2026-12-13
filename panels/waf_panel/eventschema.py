@@ -97,8 +97,60 @@ def _clamp_ts(ts: float, now: datetime) -> datetime:
     return when
 
 
+# Bearer-token routes (XMR spec 05 sections 2.2/2.3). The gateway already masks them
+# (waf/lua/waf/event.lua path_only, waf/lua/waf/payload_cache.lua redact); this is defence in depth so an
+# unmasked event never lands in the database. Keep in sync with those two files and with
+# ai-engineering/aie/common.py SECRET_PATTERNS (shared vectors in the tests).
+TOKEN_ROUTES = {
+    "d": {"/claim", "/status", "/start-handoff", "/session", "/key.asc"},
+    "o": {"/refund-address", "/cancel"},
+}
+DECODE_PASSES = 3  # the WAF's maximum URL decode depth
+XMR_MIN_RUN = 90  # Monero addresses are 95 or 106 base58 characters
+_ROUTE = re.compile(r"/([dDoO])/[^/]+(.*)", re.S)
+_PCT = re.compile(r"%([0-9A-Fa-f]{2})")
+_SLASHES = re.compile(r"//+")
+_ENC_LETTER = {"64": "d", "44": "d", "6f": "o", "4f": "o"}
+# '/' or %2F, the route letter or %64 %44 %6F %4F, '/' or %2F, then the token; every '%' may be followed
+# by "25" repeats (multi-encoding). Possessive so a "25" run belongs to exactly one '%'.
+_ROUTE_ANYWHERE = re.compile(
+    rb"(?:/|%(?:25)*+2[fF])(?:([dDoO])|%(?:25)*+(6[4fF]|4[4fF]))(?:/|%(?:25)*+2[fF])[^/?#\s\"'<>]+")
+_XMR_RUN = re.compile(rb"(?<![A-Za-z0-9])[A-Za-z0-9]{%d,}" % XMR_MIN_RUN)
+MAX_EXCERPT_BYTES = 256
+
+
+def mask_token_path(path: str) -> str:
+    """Mask /d/<token> and /o/<token> like the gateway's path_only: the raw path and up to DECODE_PASSES
+    percent-decoded readings, repeated slashes merged; only the prefix's allowed suffix is kept."""
+    candidate = path
+    for _ in range(DECODE_PASSES + 1):
+        m = _ROUTE.fullmatch(_SLASHES.sub("/", candidate))
+        if m:
+            prefix, suffix = m.group(1).lower(), m.group(2)
+            return f"/{prefix}/[REDACTED]" + (suffix if suffix in TOKEN_ROUTES[prefix] else "")
+        decoded = _PCT.sub(lambda h: chr(int(h.group(1), 16)), candidate)
+        if decoded == candidate:
+            break
+        candidate = decoded
+    return path
+
+
+def _redact_bytes(data: bytes) -> bytes:
+    def route(m: re.Match[bytes]) -> bytes:
+        letter = m.group(1).decode().lower() if m.group(1) else _ENC_LETTER[m.group(2).decode().lower()]
+        return f"/{letter}/[REDACTED]".encode()
+
+    return _XMR_RUN.sub(b"[REDACTED_XMR]", _ROUTE_ANYWHERE.sub(route, data))
+
+
+def redact_excerpt(text: str) -> str:
+    """Token routes anywhere (also percent-encoded) and alphanumeric runs of XMR_MIN_RUN+ characters, as
+    the gateway's payload cache does before an excerpt is stored."""
+    return _redact_bytes(text.encode("utf-8", "surrogatepass")).decode("utf-8", "surrogatepass")
+
+
 def _safe_path(path: str) -> str:
-    return _CTRL.sub(lambda m: f"\\x{ord(m.group()):02x}", path)[:600]
+    return _CTRL.sub(lambda m: f"\\x{ord(m.group()):02x}", mask_token_path(path))[:600]
 
 
 def parse_event(raw: Any, now: datetime) -> tuple[dict[str, Any] | None, str | None]:
@@ -220,14 +272,15 @@ def parse_payload(raw: Any, now: datetime) -> tuple[dict[str, Any] | None, str |
                 decoded = base64.b64decode(ex, validate=True)
             except (binascii.Error, ValueError):
                 return None, "excerpt"
-            if len(decoded) > 256 or b"\x00" in decoded:
+            if len(decoded) > MAX_EXCERPT_BYTES or b"\x00" in decoded:
                 return None, "excerpt"
-            row["excerpt_b64"] = ex
+            # Redact first, then cut (a mask can be longer than what it replaces), like the gateway.
+            row["excerpt_b64"] = base64.b64encode(_redact_bytes(decoded)[:MAX_EXCERPT_BYTES]).decode("ascii")
         disp = p.get("display")
         if disp is not None:
             if not isinstance(disp, str) or len(disp) > 2048 or "\x00" in disp:
                 return None, "display"
-            row["display"] = disp
+            row["display"] = redact_excerpt(disp)
     ips = p.get("ips", [])
     if not isinstance(ips, list) or len(ips) > 10:
         return None, "ips"

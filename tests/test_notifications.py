@@ -94,6 +94,86 @@ def test_one_alert_per_source_until_it_is_resolved(app):
     assert [row[3] for row in _alerts(app)] == ["resolved", "open"]
 
 
+def test_notify_later_deferred_does_not_commit(app, monkeypatch):
+    from app.jobs import core
+    from app.models import Job
+    from app.services import notify
+
+    with app.test_request_context():
+        alert = notify.open_alert("stock", 1, "Out of stock", "")
+        assert alert is not None
+        deferred = []
+
+        def unexpected(*args):
+            pytest.fail("deferred notification must leave commit and push to the caller")
+
+        monkeypatch.setattr(db.session, "commit", unexpected)
+        monkeypatch.setattr(core, "push", unexpected)
+        notify.notify_later(alert, deferred=deferred)
+        notify.notify_later(alert, deferred=deferred)
+        assert len(deferred) == 1
+        assert deferred[0].params == {"alert_id": alert.id}
+        assert db.session.get(Job, deferred[0].id) is deferred[0]
+
+
+def test_push_deferred_swallows_queue_down(monkeypatch):
+    from app.common.errors import ApiError
+    from app.jobs import core
+    from app.models import Job
+    from app.services import notify
+
+    jobs = [Job(id=1), Job(id=2)]
+    pushed = []
+
+    def push(job):
+        pushed.append(job)
+        if job is jobs[0]:
+            raise ApiError("queue_unavailable", "Queue unavailable", 503)
+
+    monkeypatch.setattr(core, "push", push)
+    notify.push_deferred(iter(jobs))
+    assert pushed == jobs
+
+
+def test_job_failed_order_fulfill_is_critical(app):
+    from app.models import Job
+    from app.services import notify
+
+    with app.test_request_context():
+        notify.job_failed(Job(id=17, type="order.fulfill", error="reservation_lost", attempts=1))
+    assert [(row[0], row[1], row[2]) for row in _alerts(app)] == [("job", 17, "critical")]
+
+
+def test_new_payment_events_carry_no_address_or_token(app):
+    from app.models import Order, PaymentInvoice, PaymentRefund
+    from app.services import notify
+
+    address = "4" + "A" * 94
+    tx_hash = "b" * 64
+    token = "C9tV5_returned-only-to-customer"
+    order = Order(id=12, public_ref="HB-12345678", access_token_hash=token, refund_address_enc=address)
+    invoice = PaymentInvoice(id=23, order_id=12, address=address, external_id=address)
+    refund = PaymentRefund(id=34, order_id=12, destination_address_enc=address, tx_hash=tx_hash, reason=token)
+    deferred = []
+
+    with app.test_request_context():
+        notify.order_needs_review(order, "reservation_lost", deferred=deferred)
+        notify.payment_anomaly(invoice, f"/o/{token} {address} {tx_hash}", deferred=deferred)
+        notify.refund_approved(refund, deferred=deferred)
+        notify.policy_changed(["payments.witness_required", f"payments.{token}", tx_hash], deferred=deferred)
+        assert len(deferred) == 4
+        db.session.commit()
+
+    rows = _alerts(app)
+    assert [row[2] for row in rows] == ["critical", "critical", "warning", "critical"]
+    serialized = json.dumps(rows)
+    assert "HB-12345678" in serialized
+    assert "reservation_lost" in serialized
+    assert "payments.witness_required" in serialized
+    for secret in (address, tx_hash, token):
+        assert secret not in serialized
+
+
 # ── event sources ────────────────────────────────────────────────────────────
 def test_a_delivery_opens_an_info_notification(app):
     from app.services import delivery

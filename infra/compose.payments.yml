@@ -1,0 +1,305 @@
+# Stagenet only. Use scripts/compose-payments.sh with explicit configuration.
+# All services are opt-in. The base owns data-hub-pay and its db/redis membership.
+x-pay-hardening: &pay-hardening
+  init: true
+  restart: unless-stopped
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  logging:
+    driver: journald
+    options: {tag: "{{.Name}}"}
+  labels: {platform.plane: application, platform.app: payments}
+
+x-internal: &internal
+  driver: bridge
+  internal: true
+  enable_ipv6: false
+
+x-egress: &egress
+  driver: bridge
+  internal: false
+  enable_ipv6: false
+
+services:
+  tor:
+    <<: *pay-hardening
+    profiles: [payments-infra, payments-app]
+    image: local/xmr-tor:${XMR_TOR_TAG:-0.4.9.18}
+    user: "10004:10004"
+    volumes: [tor_data:/var/lib/tor]
+    networks:
+      tor_wallet: {ipv4_address: 172.30.33.10}
+      tor_worker: {ipv4_address: 172.30.36.10}
+      tor_egress: {}
+    healthcheck:
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - 'exec 3<>/dev/tcp/172.30.33.10/9050; exec 4<>/dev/tcp/172.30.36.10/9050'
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 128m, pids: 64}
+
+  monero-wallet-rpc:
+    <<: *pay-hardening
+    profiles: [payments-infra, payments-app]
+    image: local/xmr-wallet-rpc:${XMR_WALLET_TAG:-v0.18.5.5}
+    user: "10002:10002"
+    restart: "on-failure:5"
+    stop_grace_period: 60s
+    environment:
+      MONERO_NETWORK: stagenet
+      MONERO_NODES_FILE: /etc/monero/nodes.json
+      MONERO_WALLET_FILE: ${XMR_WALLET_FILE:-merchant}
+      WALLET_RPC_BIND_IP: 172.30.31.10
+      WALLET_TOR_PROXY: 172.30.33.10:9050
+    configs:
+      - source: monero_nodes
+        target: /etc/monero/nodes.json
+    secrets: [xmr_wallet_rpc_password, xmr_wallet_password, monero_node_primary]
+    volumes: [wallet_data:/wallet]
+    networks:
+      wallet: {ipv4_address: 172.30.31.10}
+      tor_wallet: {ipv4_address: 172.30.33.20}
+      monero: {ipv4_address: 172.30.34.20}
+    depends_on:
+      tor: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, /usr/local/bin/wallet-health]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 768m, pids: 128}
+        reservations: {memory: 256m}
+
+  moneropay:
+    <<: *pay-hardening
+    profiles: [payments-infra, payments-app]
+    image: local/xmr-moneropay:${XMR_MONEROPAY_TAG:-v2.8.1}
+    user: "10003:10003"
+    # The RPC password is read from the secret config file, never from argv or the environment.
+    command:
+      - -config=/run/secrets/moneropay_config
+      - -bind=172.30.30.10:5000
+      - -rpc-address=http://monero-wallet-rpc:18083/json_rpc
+      - -rpc-username=moneropay
+      - -sqlite=/data/moneropay.db
+    secrets: [moneropay_config]
+    volumes: [moneropay_data:/data]
+    networks:
+      payments: {ipv4_address: 172.30.30.10}
+      wallet: {ipv4_address: 172.30.31.20}
+    depends_on:
+      monero-wallet-rpc: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --output, /dev/null, "http://172.30.30.10:5000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 128m, pids: 64}
+
+  worker-payments:
+    <<: *pay-hardening
+    profiles: [payments-app]
+    image: operations-hub:${HUB_TAG:?set HUB_TAG to the released image tag}
+    user: "10001:10001"
+    command: [flask, jobs, worker, --queue, payments]
+    env_file:
+      - path: ${XMR_WORKER_PAYMENTS_ENV_FILE:?set the absolute worker role env file path}
+        format: raw
+    environment:
+      FLASK_ENV: production
+      POSTGRES_HOST: db
+      REDIS_HOST: redis
+      PAYMENTS_ENABLED: ${XMR_PAYMENTS_ENABLED:-false}
+      MONERO_NETWORK: stagenet
+      MONEROPAY_URL: http://moneropay:5000
+      MONERO_NODES_FILE: /etc/monero/nodes.json
+      MONERO_TOR_SOCKS: socks5h://172.30.36.10:9050
+    configs:
+      - source: monero_nodes
+        target: /etc/monero/nodes.json
+    secrets: [monero_node_primary, monero_node_witness_1, monero_node_witness_2]
+    networks: [data-hub-pay, payments, tor_worker]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      moneropay: {condition: service_healthy}
+    healthcheck:
+      disable: true  # Worker has no listener. Payment jobs report node observations.
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 384m, pids: 128}
+
+  bot:
+    <<: *pay-hardening
+    profiles: [payments-bot]
+    image: operations-hub:${HUB_TAG:?set HUB_TAG to the released image tag}
+    user: "10001:10001"
+    command: [flask, bot, run]
+    stop_grace_period: 20s
+    env_file:
+      - path: ${XMR_BOT_ENV_FILE:-/run/5sim-payments/bot.conf}
+        format: raw
+    environment:
+      HUB_ROLE: bot
+      FLASK_ENV: production
+      POSTGRES_HOST: db
+      REDIS_HOST: redis
+      PAYMENTS_ENABLED: ${XMR_PAYMENTS_ENABLED:-false}
+      MONERO_NETWORK: stagenet
+    networks: [data-hub-pay, egress-bot]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          from datetime import datetime, timezone
+          from sqlalchemy.exc import SQLAlchemyError
+          from app import create_app
+          from app.extensions import db
+          from app.models import AppSetting, BotRunnerState
+
+          try:
+              with create_app().app_context():
+                  enabled = db.session.get(AppSetting, "bot.enabled")
+                  if enabled is None or enabled.value is not True:
+                      raise SystemExit(0)
+                  state = db.session.get(BotRunnerState, 1)
+                  if state is None or state.heartbeat_at is None:
+                      raise SystemExit(1)
+                  age = (datetime.now(timezone.utc) - state.heartbeat_at).total_seconds()
+                  raise SystemExit(0 if 0 <= age < 180 else 1)
+          except (RuntimeError, SQLAlchemyError):
+              raise SystemExit(1) from None
+      interval: 30s
+      timeout: 20s  # create_app() alone takes about 5 s under the 0.25 CPU limit
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 256m, pids: 128}
+
+  monerod:
+    <<: *pay-hardening
+    profiles: [own-node]
+    image: local/xmr-monerod:${XMR_WALLET_TAG:-v0.18.5.5}
+    user: "10005:10005"
+    stop_grace_period: 60s
+    command:
+      - --stagenet
+      - --prune-blockchain
+      - --restricted-rpc
+      - --rpc-bind-ip
+      - 172.30.34.10
+      - --rpc-bind-port
+      - "18081"
+      - --confirm-external-bind
+      - --no-igd
+      - --log-level
+      - "0"
+    volumes: [monerod_data:/data]
+    networks:
+      monero: {ipv4_address: 172.30.34.10}
+      monero_p2p: {}
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --output, /dev/null, "http://172.30.34.10:18081/get_info"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 3g, pids: 256}
+
+configs:
+  monero_nodes:
+    file: ${XMR_NODES_HOST_FILE:?set the absolute stagenet nodes file path}
+
+secrets:
+  moneropay_config:
+    file: ${XMR_SECRETS_DIR:?set the absolute payments secrets directory}/moneropay.conf
+  xmr_wallet_rpc_password:
+    file: ${XMR_SECRETS_DIR:?set the absolute payments secrets directory}/xmr_wallet_rpc_password
+  xmr_wallet_password:
+    file: ${XMR_SECRETS_DIR:?set the absolute payments secrets directory}/xmr_wallet_password
+  monero_node_primary:
+    file: ${XMR_PRIMARY_SECRET_FILE:?set the absolute primary credential file path}
+  monero_node_witness_1:
+    file: ${XMR_WITNESS_1_SECRET_FILE:?set the absolute first witness credential file path}
+  monero_node_witness_2:
+    file: ${XMR_WITNESS_2_SECRET_FILE:?set the absolute second witness credential file path}
+
+volumes:
+  tor_data: {}
+  wallet_data: {external: true, name: xmr_wallet_stagenet}
+  moneropay_data: {external: true, name: xmr_moneropay_stagenet}
+  monerod_data: {name: xmr_monerod_stagenet}
+
+networks:
+  egress-bot:
+    <<: *egress
+    driver_opts:
+      com.docker.network.bridge.name: br-hub-bot
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config: [{subnet: 172.30.28.0/24}]
+  payments:
+    <<: *internal
+    driver_opts: {com.docker.network.bridge.name: br-xmr-pay}
+    ipam:
+      config: [{subnet: 172.30.30.0/24, ip_range: 172.30.30.128/25}]
+  wallet:
+    <<: *internal
+    driver_opts: {com.docker.network.bridge.name: br-xmr-wal}
+    ipam:
+      config: [{subnet: 172.30.31.0/24, ip_range: 172.30.31.128/25}]
+  tor_egress:
+    <<: *egress
+    driver_opts:
+      com.docker.network.bridge.name: br-xmr-toregr
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config: [{subnet: 172.30.32.0/24}]
+  tor_wallet:
+    <<: *internal
+    driver_opts: {com.docker.network.bridge.name: br-xmr-torwal}
+    ipam:
+      config: [{subnet: 172.30.33.0/24, ip_range: 172.30.33.128/25}]
+  monero:
+    <<: *internal
+    driver_opts: {com.docker.network.bridge.name: br-xmr-node}
+    ipam:
+      config: [{subnet: 172.30.34.0/24, ip_range: 172.30.34.128/25}]
+  monero_p2p:
+    <<: *egress
+    driver_opts:
+      com.docker.network.bridge.name: br-xmr-p2p
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config: [{subnet: 172.30.35.0/24}]
+  tor_worker:
+    <<: *internal
+    driver_opts: {com.docker.network.bridge.name: br-xmr-torwrk}
+    ipam:
+      config: [{subnet: 172.30.36.0/24, ip_range: 172.30.36.128/25}]

@@ -233,6 +233,73 @@ def test_redaction_leaves_config_values_alone():
     assert "server_tokens off" in out and '"max_tokens": 100' in out and "true" in out
 
 
+# XMR checkout (spec 05 sections 2.2/2.3). The vectors mirror waf/tests/test_payload_cache.lua so aie's
+# redactor and the WAF payload cache (waf/lua/waf/payload_cache.lua) mask the same things.
+XMR95 = ("4Fixture" + "XmrAddr0" * 12)[:95]
+XMR106 = ("4Fixture" + "XmrIntg0" * 13)[:106]
+
+
+def test_redaction_masks_order_tokens_like_delivery_links():
+    cases = [
+        ("GET /o/AbC123_-xyz/cancel", "GET /o/[REDACTED]/cancel"),
+        ("../o/tok3n?x", "../o/[REDACTED]?x"),
+        ("/O/UpperTok9", "/o/[REDACTED]"),
+        ("/o/tokA/refund-address", "/o/[REDACTED]/refund-address"),
+        ("/o/tokB/whatever", "/o/[REDACTED]/whatever"),
+        ("a /d/x1 b /o/y2/cancel c", "a /d/[REDACTED] b /o/[REDACTED]/cancel c"),
+        ("%2F%6f%2Fz3", "/o/[REDACTED]"),
+        ("/%6F/encTokL/cancel", "/o/[REDACTED]/cancel"),
+        ("/d/[REDACTED]/claim", "/d/[REDACTED]/claim"),
+    ]
+    for raw, want in cases:
+        assert redact(raw) == want, raw
+
+
+def test_redaction_masks_percent_encoded_token_routes():
+    for raw, tok in (("/o%2FencTokA/cancel", "encTokA"), ("/o%2fencTokB", "encTokB"), ("%2Fo%2FencTokC", "encTokC"),
+                     ("/%6F/encTokD", "encTokD"), ("/%4f/encTokE", "encTokE"), ("/%6F%2FencTokF", "encTokF"),
+                     ("/%256F%252FencTokG", "encTokG"), ("%252F%25256F%25252FencTokH", "encTokH"),
+                     ("/%64/encTokI/claim", "encTokI"), ("/d%2FencTokJ", "encTokJ"), ("/%44/encTokK", "encTokK")):
+        out = redact(raw)
+        assert tok not in out and "[REDACTED]" in out, (raw, out)
+
+
+def test_redaction_keeps_non_token_routes():
+    for s in ("/o", "/o/", "/ox/abc", "/oo/abc", "/order/abc", "/%6F", "/%6Fx/abc", "and/or", "%2F%2F", "/%6G/abc",
+              "%25", "", "/", "%"):
+        assert redact(s) == s, s
+
+
+def test_redaction_masks_monero_length_runs():
+    assert len(XMR95) == 95 and len(XMR106) == 106
+    assert redact(XMR95) == "[REDACTED_XMR]" and redact(XMR106) == "[REDACTED_XMR]"
+    assert redact(XMR95.lower()) == "[REDACTED_XMR]"
+    assert redact("address=" + XMR95 + "&x=<script>") == "address=[REDACTED_XMR]&x=<script>"
+    assert redact("monero:" + XMR106 + "?tx_amount=1") == "monero:[REDACTED_XMR]?tx_amount=1"
+    assert redact("a" * 90) == "[REDACTED_XMR]"
+    # below the threshold, and runs split by a non-alphanumeric character, are kept (a tx hash is 64 hex)
+    for s in ("a" * 89, "f" * 64, "a" * 60 + "_" + "b" * 60, "a" * 60 + "-" + "b" * 60):
+        assert redact(s) == s, s
+
+
+def test_fixture_validator_accepts_only_synthetic_order_links_and_marked_addresses():
+    def flagged(**req):
+        return waf_cli._looks_like_credential({"method": "GET", "uri": "/", "headers": {"user-agent": "x"}, **req})
+
+    assert not flagged(uri="/o/fixture-order-Z/refund-address")
+    assert not flagged(uri="/d/fixture-link-1/claim")
+    assert flagged(uri="/o/RealLookingTok3n/cancel")
+    assert flagged(uri="/d/RealLookingTok3n")
+    for addr in (XMR95, XMR106, "5Fixture" + "a" * 87, "7Fixture" + "b" * 98, "8Fixture" + "c" * 98):
+        assert not flagged(body="address=" + addr), addr
+        assert not flagged(args={"address": addr}), addr
+    unmarked95 = ("4" + "AdGzNx7q" * 12)[:95]
+    unmarked106 = ("4" + "BqHyMw8r" * 14)[:106]
+    for addr in (unmarked95, unmarked106, "x" + XMR95[:94], "9Fixture" + "a" * 87, "4fixture" + "a" * 87):
+        assert flagged(body="address=" + addr), addr
+        assert flagged(args={"address": addr}), addr
+
+
 def test_output_escapes_terminal_control_characters(capsys):
     from aie.common import emit
     emit("evil \x1b[2J\x07 line")
@@ -519,6 +586,53 @@ def test_compose_audit_flags_variable_ports_on_all_interfaces(tmp_path):
     exposed = [x for x in rep.findings if "8080" in (x.message + x.location)]
     assert exposed, [(x.rule, x.message) for x in rep.findings]
     assert not any("127.0.0.1" in x.message and x.rule.startswith("port") for x in rep.findings)
+
+
+def test_compose_audit_follows_includes_and_reads_merge_tags():
+    # Includes are followed only inside the repository, so the scratch files live there.
+    work = Path(tempfile.mkdtemp(prefix=".eval-compose-", dir=REPO / "ai-engineering" / "evaluations"))
+    try:
+        (work / "sub").mkdir()
+        (work / "sub/base.yml").write_text(
+            "services:\n  bad:\n    image: x:1\n    volumes: ['/var/run/docker.sock:/var/run/docker.sock:ro']\n",
+            encoding="utf-8")
+        (work / "sub/local.yml").write_text(
+            "services:\n  bad:\n    ports: !override ['127.0.0.1:1:1']\n    secrets: !reset []\nsecrets:\n  s: !reset {}\n",
+            encoding="utf-8")
+        root = work / "compose.yml"
+        root.write_text("name: t\ninclude:\n  - path: [sub/base.yml, sub/local.yml]\n    env_file: [.env]\n"
+                        "  - sub/missing.yml\n  - ${X}/y.yml\n", encoding="utf-8")
+        rep = compose_audit.audit(root)
+        assert any(f.rule == "docker-socket" and f.location.endswith("sub/base.yml:services.bad") for f in rep.findings)
+        assert any(f.rule == "include-missing" and f.severity == "high" for f in rep.findings)
+        assert any("include-only" in n for n in rep.notes) and any("variable" in n for n in rep.notes)
+        assert len(rep.data["includes"]) == 2
+        # config audit mode: the root only notes its includes; each included file is reported by itself.
+        alone = compose_audit.audit(root, follow_includes=False)
+        assert {f.rule for f in alone.findings} == {"include-missing"}
+        local = compose_audit.audit(work / "sub/local.yml")  # !reset/!override parse as plain values
+        assert local.data["topology"]["services"]["bad"]["ports"] == ["127.0.0.1:1:1"], local.data
+        assert not any(f.rule == "port-all-interfaces" for f in local.findings)
+        # include cycle terminates
+        (work / "a.yml").write_text("include: [b.yml]\n", encoding="utf-8")
+        (work / "b.yml").write_text("include: [a.yml]\nservices:\n  s:\n    image: x:1\n", encoding="utf-8")
+        assert any("cycle" in n for n in compose_audit.audit(work / "a.yml").notes)
+        (work / "none.yml").write_text("volumes: {}\n", encoding="utf-8")
+        with pytest.raises(AieError, match="not a Compose file"):
+            compose_audit.audit(work / "none.yml")
+    finally:
+        shutil.rmtree(work)
+
+
+def test_config_audit_reports_every_compose_file_once():
+    from aie.tools import config_audit
+
+    targets = [r.target for r in config_audit.run_all() if r.tool == "compose audit"]
+    assert len(targets) == len(set(targets)), targets
+    for rel in config_audit.COMPOSE:
+        if (REPO / rel).exists():
+            assert str((REPO / rel).resolve()) in targets, rel
+    assert str((REPO / "infra/compose.yml").resolve()) in targets
 
 
 def test_fp_report_refuses_attack_fixtures():

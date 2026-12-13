@@ -78,8 +78,10 @@ function T.excerpt_redacts_before_truncating(t)
 end
 
 function T.excerpt_truncates_on_utf8_boundary(t)
-  local e = pc.excerpt(string.rep("a", 255) .. "\226\130\172tail")
-  t.eq(e, string.rep("a", 255))
+  -- 255 bytes that are not one alphanumeric run (runs of XMR_MIN_RUN+ are masked as [REDACTED_XMR])
+  local head = string.rep("ab ", 85)
+  local e = pc.excerpt(head .. "\226\130\172tail")
+  t.eq(e, head)
   e = pc.excerpt(string.rep("\226\130\172", 100))
   t.eq(#e, 255); t.eq(e, string.rep("\226\130\172", 85))
   t.eq(pc.excerpt(nil), ""); t.eq(pc.excerpt(123), "123"); t.eq(pc.excerpt({}), "")
@@ -239,6 +241,91 @@ function T.redaction_low_findings(t)
   absent(t, pc.excerpt("x 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw y"), "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "bare bot token")
   t.eq(pc.excerpt("compass=north&passport=x"), "compass=north&passport=x")
   t.eq(pc.excerpt("time 20261207:12"), "time 20261207:12")
+end
+
+-- XMR checkout (spec 05 section 2.3): order tokens and refund addresses never reach the cache.
+function T.order_token_is_redacted_like_delivery(t)
+  local cases = {
+    { "GET /o/AbC123_-xyz/cancel", "GET /o/[REDACTED]/cancel" },
+    { "../o/tok3n?x", "../o/[REDACTED]?x" },
+    { "/O/UpperTok9", "/o/[REDACTED]" },
+    { "/o/tokA/refund-address", "/o/[REDACTED]/refund-address" },
+    { "/o/tokB/whatever", "/o/[REDACTED]/whatever" },
+  }
+  for _, c in ipairs(cases) do t.eq(pc.excerpt(c[1]), c[2], c[1]) end
+end
+
+function T.encoded_token_routes_are_redacted(t)
+  -- a rule without urldecode in its transforms passes the raw (encoded) value
+  local cases = {
+    { "/o%2FencTokA/cancel", "encTokA" }, { "/o%2fencTokB", "encTokB" }, { "%2Fo%2FencTokC", "encTokC" },
+    { "/%6F/encTokD", "encTokD" }, { "/%4f/encTokE", "encTokE" }, { "/%6F%2FencTokF", "encTokF" },
+    { "/%256F%252FencTokG", "encTokG" }, { "%252F%25256F%25252FencTokH", "encTokH" },
+    { "/%64/encTokI/claim", "encTokI" }, { "/d%2FencTokJ", "encTokJ" }, { "/%44/encTokK", "encTokK" },
+  }
+  for _, c in ipairs(cases) do
+    local e = pc.excerpt(c[1])
+    absent(t, e, c[2], c[1]); t.ok(e:find("[REDACTED]", 1, true), "masked: " .. e)
+  end
+  t.eq(pc.excerpt("/%6F/encTokL/cancel"), "/o/[REDACTED]/cancel")
+end
+
+function T.redact_token_routes_direct(t)
+  t.eq(pc.redact_token_routes("a /d/x1 b /o/y2/cancel c"), "a /d/[REDACTED] b /o/[REDACTED]/cancel c")
+  t.eq(pc.redact_token_routes("%2F%6f%2Fz3"), "/o/[REDACTED]")
+  t.eq(pc.redact_token_routes(""), ""); t.eq(pc.redact_token_routes("no route"), "no route")
+  t.eq(pc.redact_token_routes("%"), "%"); t.eq(pc.redact_token_routes("/"), "/"); t.eq(pc.redact_token_routes("/o"), "/o")
+end
+
+function T.non_token_routes_are_kept(t)
+  for _, s in ipairs({ "/o", "/o/", "/ox/abc", "/oo/abc", "/order/abc", "/%6F", "/%6Fx/abc", "and/or",
+                       "%2F%2F", "/%6G/abc", "%25" }) do
+    t.eq(pc.excerpt(s), s, s)
+  end
+end
+
+-- Synthetic, marker-carrying strings with the length of a standard (95) and an integrated (106) address.
+local XMR95 = ("4Fixture" .. string.rep("XmrAddr0", 12)):sub(1, 95)
+local XMR106 = ("4Fixture" .. string.rep("XmrIntg0", 13)):sub(1, 106)
+function T.monero_addresses_are_redacted_by_length(t)
+  t.eq(#XMR95, 95); t.eq(#XMR106, 106)
+  t.eq(pc.excerpt(XMR95), "[REDACTED_XMR]")
+  t.eq(pc.excerpt(XMR106), "[REDACTED_XMR]")
+  t.eq(pc.excerpt(XMR95:lower()), "[REDACTED_XMR]", "after the lowercase transform")
+  t.eq(pc.excerpt("address=" .. XMR95 .. "&x=<script>"), "address=[REDACTED_XMR]&x=<script>", "attack evidence kept")
+  t.eq(pc.excerpt("monero:" .. XMR106 .. "?tx_amount=1"), "monero:[REDACTED_XMR]?tx_amount=1")
+  t.eq(pc.excerpt(string.rep("a", 90)), "[REDACTED_XMR]", "90 is the threshold")
+end
+
+function T.alnum_runs_below_threshold_are_kept(t)
+  local r89 = string.rep("b", 89)
+  t.eq(pc.excerpt(r89), r89)
+  t.eq(pc.excerpt(r89 .. "-" .. r89), r89 .. "-" .. r89, "runs are counted separately")
+  local txhash = string.rep("0123456789abcdef", 4)
+  t.eq(pc.excerpt("tx=" .. txhash), "tx=" .. txhash, "64-hex tx hash is not an address")
+end
+
+function T.refund_address_never_stored(t)
+  local st = store()
+  local m = { id = "WAF-2605", category = "xss", target = "body", stage = "validated" }
+  local id = assert(pc.record(st, m, "csrf=x&address=" .. XMR95 .. "<script>", { app = "hub", client_ip = "203.0.113.7" }, 1))
+  local raw = st.data["p:" .. id]
+  absent(t, raw, XMR95:sub(2, 40), "stored entry")
+  local e = entry(st, id)
+  t.ok(e.display:find("[REDACTED_XMR]", 1, true)); t.ok(e.display:find("<script>", 1, true))
+  local id2 = assert(pc.record(st, { id = "WAF-2608", category = "scanner", target = "uri", stage = "validated" },
+                               "/o/fixture-order-Z/refund-address", { app = "hub" }, 1))
+  absent(t, st.data["p:" .. id2], "fixture-order-Z", "stored uri entry")
+end
+
+function T.token_and_address_redaction_is_bounded(t)
+  local started = os.clock()
+  local hostile = string.rep("%25%25/%6F/", 2000) .. string.rep("z", 100000)
+  local e = pc.excerpt(hostile)
+  local e2 = pc.excerpt(string.rep("/o/", 5000))
+  local e3 = pc.excerpt(string.rep("a b ", 5000))
+  t.ok(os.clock() - started < 0.5, "bounded work")
+  t.ok(#e <= 256 and #e2 <= 256 and #e3 <= 256)
 end
 
 function T.fingerprint_collision_is_not_merged(t)

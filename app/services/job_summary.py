@@ -15,12 +15,16 @@ from app.extensions import db
 from app.models import DeliveryLink, Integration, Job, NotificationChannel, Product
 
 #: Housekeeping the scheduler runs on its own; hidden from the job list unless asked for.
-SYSTEM_TYPES = frozenset({"maintenance.prune", "links.expire", "stock.purge", "price.refresh"})
+SYSTEM_TYPES = frozenset({"maintenance.prune", "links.expire", "stock.purge", "price.refresh",
+                          "payments.reconcile", "payments.node_probe"})
 
 #: Filter groups for the job list, in display order. A type missing here lands in "system".
 GROUPS: dict[str, tuple[str, ...]] = {
     "sales": ("delivery.action", "tg_handoff", "tg_cleanup"),
     "telegram": ("tg_generator", "tg_manual_login", "tg_import_session"),
+    "payments": ("payments.open_invoice", "payments.check_invoice", "payments.cancel_invoice",
+                 "payments.witness_check", "payments.settle_manually", "payments.provider_test", "order.fulfill",
+                 "bot.notify", "payments.reconcile", "payments.node_probe"),
     "integrations": ("integration.test", "integration.send_test", "channel.test", "alert.notify"),
     "system": ("maintenance.prune", "links.expire", "stock.purge", "price.refresh", "backup.create"),
 }
@@ -143,6 +147,13 @@ def _describe(job: Job, names: dict[str, dict[int, Any]]) -> Description | None:
             return Description("channel_test", {"channel": channel})
         case "alert.notify":
             return Description("alert_notify", {"alert": _ref(params.get("alert_id"))})
+        case "payments.open_invoice" | "order.fulfill" | "bot.notify":
+            return Description(job.type.replace(".", "_"), {"order": _ref(params.get("order_id"))})
+        case ("payments.check_invoice" | "payments.cancel_invoice" | "payments.witness_check"
+              | "payments.settle_manually"):
+            return Description(job.type.replace(".", "_"), {"invoice": _ref(params.get("invoice_id"))})
+        case "payments.reconcile" | "payments.node_probe" | "payments.provider_test":
+            return Description(job.type.replace(".", "_"), {})
         case "maintenance.prune" | "links.expire" | "stock.purge" | "price.refresh" | "backup.create":
             return Description(job.type.replace(".", "_"), {})
     return None

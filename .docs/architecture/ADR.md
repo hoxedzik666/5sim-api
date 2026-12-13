@@ -432,3 +432,40 @@ place to compose a business landing page: the shop showed a fixed catalogue with
 **Consequences.** One command plus the browser replaces most of the runbook; the PKI passphrases and
 the Cloudflare token are still typed by the owner. Pages cannot embed images or custom scripts in v1.
 Published pages are indexable and cached for 60 s, unlike the rest of the shop.
+
+---
+
+## ADR-020: Monero payments and a Telegram merchant bot (2026-12-13)
+
+**Status:** Accepted (design rev 3); implementation in progress per
+`docs/superpowers/plans/2026-12-13-xmr-payment-gateway.md`.
+
+**Context.** The hub could deliver and price goods but not take payment: an operator or a script
+called `create_link` after checking a payment by hand. The owner asked for automatic XMR payments,
+sold through a Telegram merchant bot (and later the web shop), without running an own Monero node for
+now. XMRBazaar publishes no API (changelog 2026-05-15: "not launched yet").
+Design: `docs/superpowers/specs/2026-12-12-xmr-payment-gateway-design.md` (§21 overrides earlier
+sections) and `docs/superpowers/specs/xmr/01…06`.
+
+**Decision.**
+- A `payments` module inside the monolith plus a third process role `HUB_ROLE=bot` (Telegram long
+  polling, private chats only, no public endpoint). The bot never calls the payment provider.
+- MoneroPay (SQLite) in front of `monero-wallet-rpc` with a **view-only** wallet: the server holds no
+  spend key. Refunds are sent by hand from a separate wallet, approved by a second admin with step-up MFA.
+- No own node yet: the wallet uses public `.onion` nodes over Tor with `--untrusted-daemon`. Every counted
+  transaction is confirmed on an independent witness node of another operator before delivery; without a
+  witness there is no automatic delivery. An own `monerod` later is a compose profile plus a node-file entry.
+- Only jobs on the `payments` queue (`worker-payments`, no direct egress, Tor only) talk to MoneroPay and
+  nodes. `web`, `shop`, `bot`, `worker` and `scheduler` are not on the payment networks.
+- Amounts in piconero (`BIGINT`), rate and amount frozen on the invoice; 10 confirmations; append-only
+  double-entry ledger with idempotency keys enforced by the database; the `jobs` table is the outbox for
+  fulfilment, with a sweeper. Lock order: `orders` before `payment_invoices`.
+- Rejected: block-explorer view-key APIs and XMR Checkout SaaS (the private view key would leave the
+  server), BTCPay (duplicates the panel), aiogram (async inside a sync app).
+- XMRBazaar stays a manual channel: a disabled connector and manually entered orders; no scraping.
+
+**Consequences.** New tables (migration `0014`), a Tor client and three new containers on the payment
+host, one new dependency (`PySocks`). Before the web checkout the WAF must mask `/o/<token>` and open
+`/checkout/` and `/o/` in `waf/apps/apps.json`. The limiter fix (fixed window, commit `67bdccc`) was a
+prerequisite found during design. Open item V-1 (does `wallet2` verify tx hashes itself?) decides whether
+a second view-only wallet is required as the witness before mainnet.

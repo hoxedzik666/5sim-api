@@ -3,8 +3,10 @@
 --
 --   fnv1a(s)        -> number            FNV-1a 32-bit over the first MAX_FP_INPUT bytes (nil for non-strings)
 --   fingerprint(s)  -> "8 hex chars"     hex of fnv1a; identical under LuaJIT and Lua 5.1
---   excerpt(s)      -> string            REDACT FIRST (credential shapes as in aie, /d/<token>), then
---                                        truncate to EXCERPT_LEN bytes on a UTF-8 boundary
+--   excerpt(s)      -> string            REDACT FIRST (credential shapes as in aie, /d/<token> and
+--                                        /o/<token> also percent-encoded, alphanumeric runs of
+--                                        XMR_MIN_RUN+ chars = Monero addresses), then truncate to
+--                                        EXCERPT_LEN bytes on a UTF-8 boundary
 --   display(s)      -> string            printable form: C0/C1 controls, DEL, bidi controls, zero-width
 --                                        characters and invalid UTF-8 escaped as \u{XXXX} / \x{HH}
 --   base64(s)       -> string            standard base64 with padding
@@ -44,6 +46,9 @@ M.EXCERPT_LEN = 256
 M.MAX_INPUT = 8192          -- values are already capped at normalize.MAX_LEN; redaction never sees more
 M.MAX_FP_INPUT = 8192
 M.MAX_IPS = 10
+-- Monero addresses are 95 (standard/subaddress) or 106 (integrated) base58 characters; any alphanumeric
+-- run this long is masked as [REDACTED_XMR] (refund addresses are never cached, spec 05 section 2.3).
+M.XMR_MIN_RUN = 90
 M.MAX_IP_LEN = 64
 M.DEFAULT_TTL = 30 * 86400
 M.KEY_PREFIX = "p:"
@@ -262,6 +267,72 @@ local function long_token(min_digits_tail)
   end
 end
 
+-- Bearer-token routes /d/<token> and /o/<token> anywhere in the value, also percent-encoded: '/' as %2F,
+-- the letter as %64 %44 %6F %4F, each '%' optionally followed by "25" repeats (multi-encoding). A rule
+-- whose transforms do not URL-decode passes the raw form here. Every match becomes "/<d|o>/[REDACTED]";
+-- the token run ([^/?#, whitespace, quotes, <>]+) may swallow an encoded suffix (more masking, never less).
+-- Linear: candidates are '/' and '%' only, and a "25" run belongs to exactly one '%'.
+local ROUTE_LETTER = { d = "d", D = "d", o = "o", O = "o" }
+local ENC_LETTER = { ["64"] = "d", ["44"] = "d", ["6f"] = "o", ["4f"] = "o" }
+local TOKEN_RUN = "^[^/%?#%s\"'<>]+"
+
+local function pct_at(s, i)          -- s[i] == '%': index after the escape and its lowercased hex, or nil
+  local j = i + 1
+  while sub(s, j, j + 1) == "25" do j = j + 2 end
+  local hex = sub(s, j, j + 1)
+  if not smatch(hex, "^%x%x$") then return nil end
+  return j + 2, lower(hex)
+end
+
+local function sep_at(s, i)
+  local c = byte(s, i)
+  if c == 47 then return i + 1 end                                   -- '/'
+  if c == 37 then
+    local e, hex = pct_at(s, i)
+    if e and hex == "2f" then return e end
+  end
+  return nil
+end
+
+local function letter_at(s, i)
+  local c = sub(s, i, i)
+  local l = ROUTE_LETTER[c]
+  if l then return i + 1, l end
+  if c == "%" then
+    local e, hex = pct_at(s, i)
+    if e and ENC_LETTER[hex] then return e, ENC_LETTER[hex] end
+  end
+  return nil
+end
+
+local function redact_token_routes(s)
+  local out, last, pos, n = nil, 1, 1, #s
+  while pos <= n do
+    local i = find(s, "[/%%]", pos)
+    if not i then break end
+    local te, letter
+    local a = sep_at(s, i)
+    local b
+    if a then b, letter = letter_at(s, a) end
+    local c = b and sep_at(s, b)
+    if c then te = select(2, find(s, TOKEN_RUN, c)) end
+    if te then
+      out = out or {}
+      out[#out + 1] = sub(s, last, i - 1); out[#out + 1] = "/" .. letter .. "/" .. REDACTED
+      last, pos = te + 1, te + 1
+    else
+      pos = i + 1
+    end
+  end
+  if not out then return s end
+  out[#out + 1] = sub(s, last)
+  return concat(out)
+end
+M.redact_token_routes = redact_token_routes
+
+-- Frontier + XMR_MIN_RUN classes: a match is tried only at the start of an alphanumeric run (linear).
+local XMR_RUN = "%f[%w]" .. string.rep("%w", M.XMR_MIN_RUN) .. "%w*"
+
 local function redact(s)
   for i = 1, #HEADER_LINES do s = gsub(s, HEADER_LINES[i], "%1: " .. REDACTED) end
   s = redact_kv(s)
@@ -278,8 +349,9 @@ local function redact(s)
     return m
   end)
   s = gsub(s, "(://[^:/@%s]+:)[^@%s/]+@", "%1" .. REDACTED .. "@")
-  s = gsub(s, "/[Dd]/[^/%?#%s\"'<>]+", "/d/" .. REDACTED)
+  s = redact_token_routes(s)
   s = gsub(s, JWT, "[REDACTED_JWT]")
+  s = gsub(s, XMR_RUN, "[REDACTED_XMR]")
   return s
 end
 

@@ -1,0 +1,27 @@
+## Tor client for XMR payments (spec 04 2.3, 03 3.3). Client only: no relay, no exit, no ControlPort.
+## Listens only on the two internal client networks; never on tor_egress. The addresses are the fixed
+## IPs that the payments overlay gives the tor service (tor_wallet .33.10, tor_worker .36.10).
+## Mounted read-only at /etc/tor/torrc (dev: torrc.dev over it). Parsed by: tor --verify-config.
+
+## tor_wallet: monero-wallet-rpc -> active primary node, .onion only (no exits, no DNS, no IP targets).
+SocksPort 172.30.33.10:9050 OnionTrafficOnly
+## tor_worker: worker-payments node probe + witness (.onion, and TLS witnesses through exits).
+## IsolateSOCKSAuth is on by default: a random SOCKS user per job gives a separate circuit.
+SocksPort 172.30.36.10:9050
+SocksPolicy accept 172.30.33.0/24
+SocksPolicy accept 172.30.36.0/24
+SocksPolicy reject *
+## Refuse SOCKS requests that carry only an IP address: names (and .onion) are resolved by Tor (socks5h),
+## so a client that resolved locally (DNS leak) fails instead of silently working.
+SafeSocks 1
+
+ClientOnly 1
+ExitRelay 0
+ORPort 0
+DirPort 0
+ControlPort 0
+ExitPolicy reject *:*
+
+DataDirectory /var/lib/tor
+AvoidDiskWrites 1
+Log notice stdout

@@ -19,9 +19,13 @@ where there is no browser locale.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
+from contextlib import suppress
+
 from app.common import audit
+from app.common.errors import ApiError
 from app.extensions import db
-from app.models import Alert, DeliveryLink, Integration, Job, Product
+from app.models import Alert, DeliveryLink, Integration, Job, Order, PaymentInvoice, PaymentRefund, Product
 
 #: Events at or above this severity are also sent to channels; below it they are feed-only.
 NOTIFY_FROM = "warning"
@@ -30,6 +34,13 @@ SEVERITY_ORDER = {"info": 0, "warning": 1, "critical": 2}
 #: Jobs whose failure must not open an alert, because the alert would try to notify through the
 #: very path that just failed and fail again — an endless loop of notifications about notifications.
 NO_ALERT_JOB_TYPES = frozenset({"alert.notify", "channel.test"})
+CRITICAL_JOB_TYPES = frozenset({"delivery.action", "order.fulfill"})
+
+# Only internal codes may appear in alerts. A provider response or free-form reason is never rendered.
+_PAYMENT_REASONS = frozenset({
+    "contract", "double_spend", "late", "mismatch", "node_degraded", "out_of_stock", "product_inactive",
+    "regression", "reservation_lost", "underpaid", "unlock_time", "witness_conflict", "witness_pending",
+})
 
 
 # ── primitives ───────────────────────────────────────────────────────────────
@@ -66,24 +77,38 @@ def resolve_alerts(source_type: str, source_id: int | None) -> int:
     return len(alerts)
 
 
-def notify_later(alert: Alert) -> None:
-    """Queue delivery to the channels. Idempotent per alert and severity, so a retry cannot double-send."""
+def notify_later(alert: Alert, *, deferred: list[Job] | None = None) -> None:
+    """Create a job once per alert and severity. A supplied list leaves the transaction to the caller."""
     from app.jobs.core import create_job, push
 
     job, created = create_job("alert.notify", {"alert_id": alert.id},
                               idempotency_key=f"notify:{alert.id}:{alert.severity}")
+    if deferred is not None:
+        if created:
+            deferred.append(job)
+        return
     db.session.commit()
     if created:
         push(job)
 
 
-def emit(source_type: str, source_id: int | None, title: str, message: str, severity: str) -> Alert | None:
+def push_deferred(jobs: Iterable[Job]) -> None:
+    """Push after commit. The queue persists its own failure without undoing the caller's work."""
+    from app.jobs.core import push
+
+    for job in jobs:
+        with suppress(ApiError):
+            push(job)
+
+
+def emit(source_type: str, source_id: int | None, title: str, message: str, severity: str,
+         *, deferred: list[Job] | None = None) -> Alert | None:
     """Record the event in the feed and, when it is severe enough, queue the outside message."""
     alert = open_alert(source_type, source_id, title, message, severity)
     if alert is None:
         return None
     if SEVERITY_ORDER.get(severity, 1) >= SEVERITY_ORDER[NOTIFY_FROM]:
-        notify_later(alert)
+        notify_later(alert, deferred=deferred)
     return alert
 
 
@@ -95,11 +120,11 @@ def delivery_delivered(link: DeliveryLink) -> None:
          "info")
 
 
-def stock_empty(product: Product) -> None:
+def stock_empty(product: Product, *, deferred: list[Job] | None = None) -> None:
     """The last available item of a product just went out. The next buyer would see nothing."""
     emit("stock", product.id, f"Out of stock: {product.name}",
          f"Product {product.name!r} (#{product.id}) has no available items left. "
-         f"Add stock before creating another link.", "warning")
+         f"Add stock before creating another link.", "warning", deferred=deferred)
 
 
 def stock_refilled(product: Product) -> None:
@@ -107,11 +132,10 @@ def stock_refilled(product: Product) -> None:
 
 
 def job_failed(job: Job) -> None:
-    """A background job used up its attempts. A failed post-delivery action is the serious case:
-    the buyer has their goods but the owner's own system was never told."""
+    """Alert when a background job exhausts its attempts."""
     if job.type in NO_ALERT_JOB_TYPES:
         return
-    severity = "critical" if job.type == "delivery.action" else "warning"
+    severity = "critical" if job.type in CRITICAL_JOB_TYPES else "warning"
     title = ("Post-delivery action failed" if job.type == "delivery.action"
              else f"Job failed: {job.type}")
     # `job.error` is already redacted by `jobs.core._safe_error`.
@@ -127,3 +151,28 @@ def integration_test_failed(integration: Integration, message: str) -> None:
 
 def integration_test_ok(integration: Integration) -> None:
     resolve_alerts("integration", integration.id)
+
+
+def order_needs_review(order: Order, reason: str, *, deferred: list[Job]) -> None:
+    code = reason if reason in _PAYMENT_REASONS else "unknown"
+    emit("order_needs_review", order.id, "Order needs review",
+         f"Order {order.public_ref} needs review ({code}).", "critical", deferred=deferred)
+
+
+def payment_anomaly(invoice: PaymentInvoice, reason: str, *, deferred: list[Job]) -> None:
+    code = reason if reason in _PAYMENT_REASONS else "unknown"
+    emit("payment_anomaly", invoice.id, "Payment anomaly",
+         f"Invoice #{invoice.id} needs review ({code}).", "critical", deferred=deferred)
+
+
+def refund_approved(refund: PaymentRefund, *, deferred: list[Job]) -> None:
+    emit("refund_approved", refund.id, "Refund approved",
+         f"Refund #{refund.id} for order #{refund.order_id} was approved.", "warning", deferred=deferred)
+
+
+def policy_changed(fields: list[str], *, deferred: list[Job]) -> None:
+    from app.services.payments.policy import FIELDS
+
+    names = ", ".join(sorted(set(fields).intersection(FIELDS)))
+    message = f"Updated settings: {names}." if names else "Payment policy settings were updated."
+    emit("payment_policy", None, "Payment policy updated", message, "critical", deferred=deferred)
