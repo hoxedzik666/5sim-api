@@ -87,7 +87,7 @@ def encrypt_for_recipient(data: bytes, public_key: str) -> tuple[bytes, str]:
                 passphrase_write = -1
                 symmetric = subprocess.run(  # noqa: S603 - fixed GnuPG binary, argv list, no shell; file bytes go on stdin
                     [binary, "--no-options", "--no-tty", "--batch", "--yes", "--no-auto-key-retrieve",
-                     "--pinentry-mode", "loopback", "--passphrase-fd", str(passphrase_read),
+                     "--pinentry-mode", "loopback", "--no-symkey-cache", "--passphrase-fd", str(passphrase_read),
                      "--homedir", home, "--armor", "--cipher-algo", "AES256", "--output", "-", "--symmetric"],
                     input=data,
                     capture_output=True,

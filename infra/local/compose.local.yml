@@ -1,0 +1,136 @@
+# Permanent LOCAL overlay of infrastructure v2 - the installed stack on this machine, NOT the test
+# overlay (infra/test/compose.test.yml). Loaded by the root docker-compose.yml with `include`, merged
+# after infra/compose.yml exactly like a second -f file; relative paths resolve from infra/.
+#
+# What it replaces for a local install, and nothing else (every hardening property of infra/compose.yml
+# stays: read_only, cap_drop ALL, no-new-privileges, limits, network segmentation, socket only via
+# socket-proxy, journald logging):
+#  - cloudflared    -> disabled (profile `tunnel`): no Cloudflare tunnel on this machine
+#  - waf-gateway    -> published on 127.0.0.1:${SHOP_PORT}: the shop THROUGH the WAF (WAF_MODE, default
+#                      monitor). Docker's userland proxy presents the browser as the edge bridge gateway
+#                      (172.30.0.1), not as cloudflared (172.30.0.10), so events are written as
+#                      `ip_untrusted` (no per-client scoring); production publishes nothing here
+#  - mgmt-gateway   -> published on 127.0.0.1:443 instead of the WireGuard address, with a generated
+#                      copy of mgmt/nginx.conf (one extra `allow 172.30.7.1;` per server: the userland
+#                      proxy source) and the local PKI. mTLS stays REQUIRED. The port must stay 443:
+#                      the panels' same-origin check (PANEL_BASE_URL) and the hub's CSRF referer check
+#                      compare origins without a port
+#  - db, redis      -> passwords from the root .env via interpolation (POSTGRES_PASSWORD, REDIS_PASSWORD):
+#                      the existing database already has that password and the app uses it. Unlike
+#                      infra/compose.yml they are therefore in these two containers' Env (as in the v1 stack)
+#  - other secrets, PKI, gateway keys, apps.json, mgmt nginx.conf -> $PLATFORM_LOCAL_DIR, created once by
+#                      infra/local/bootstrap.sh (outside the repository, 0700)
+#  - /var/lib/platform/status -> named volume host_status (no WireGuard/backup timers locally: infra-admin
+#                      shows these host files as missing)
+#  - build:         -> on migrate for the hub image (waf-gateway and panels-migrate already have one), so
+#                      `docker compose build` builds operations-hub, waf-gateway and platform-panels once
+#  - web            -> TRUSTED_PROXIES=1 (one hop: mgmt-gateway), whatever .env says
+#  - shop           -> SESSION_COOKIE_SECURE=${SHOP_SESSION_COOKIE_SECURE:-false}: the local shop is plain
+#                      HTTP on 127.0.0.1, where a Secure session cookie is never sent back (forms fail)
+# Bind mounts from $PLATFORM_LOCAL_DIR use create_host_path: false, so a missing file fails the start
+# instead of Docker creating root-owned directories in the home directory.
+
+services:
+  cloudflared:
+    profiles: ["tunnel"]               # never started locally; kept so the topology stays one file
+
+  waf-gateway:
+    ports:
+      - "127.0.0.1:${SHOP_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${PLATFORM_LOCAL_DIR:?run infra/local/bootstrap.sh first}/gw-keys
+        target: /etc/openresty/waf/keys
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${PLATFORM_LOCAL_DIR:?run infra/local/bootstrap.sh first}/apps.json
+        target: /etc/openresty/waf/apps/apps.json
+        read_only: true
+        bind: {create_host_path: false}
+
+  migrate:
+    build:
+      context: ..                         # repository root; the root Dockerfile builds the hub image
+      dockerfile: Dockerfile
+
+  shop:
+    environment:
+      SESSION_COOKIE_SECURE: ${SHOP_SESSION_COOKIE_SECURE:-false}
+
+  web:
+    environment:
+      TRUSTED_PROXIES: "1"                # behind mgmt-gateway only (admin-hub); it overwrites X-Forwarded-*
+
+  db:
+    environment: !override
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in the root .env}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in the root .env}
+      # Used by the image entrypoint only when the data directory is empty (never on the existing volume).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the root .env}
+    secrets: !reset []
+
+  redis:
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is empty or missing in the root .env - the platform hub Redis requires a password (python3 scripts/setup_env.py --profile production fills it)}
+    secrets: !reset []
+    # requirepass goes into a config file on tmpfs (not argv). maxmemory 200mb + noeviction as in
+    # infra/compose.yml; the monitoring ACL user is not created (monitoring overlay out of scope).
+    command: !override ["sh", "-c", "umask 077; [ -n \"$$REDIS_PASSWORD\" ] || { echo 'REDIS_PASSWORD is required' >&2; exit 1; }; printf 'requirepass %s\\nmaxmemory 200mb\\nmaxmemory-policy noeviction\\n' \"$$REDIS_PASSWORD\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+
+  infra-status:
+    volumes:
+      - host_status:/host-status:ro
+
+  mgmt-gateway:
+    ports: !override
+      - "127.0.0.1:443:8443"
+    volumes:
+      - type: bind
+        source: ${PLATFORM_LOCAL_DIR:?run infra/local/bootstrap.sh first}/mgmt-nginx.conf
+        target: /usr/local/openresty/nginx/conf/nginx.conf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${PLATFORM_LOCAL_DIR:?run infra/local/bootstrap.sh first}/tls
+        target: /etc/openresty/mgmt-tls
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${PLATFORM_LOCAL_DIR:?run infra/local/bootstrap.sh first}/gw-keys
+        target: /etc/openresty/waf/keys
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${PLATFORM_LOCAL_DIR:?run infra/local/bootstrap.sh first}/apps.json
+        target: /etc/openresty/waf/apps/apps.json
+        read_only: true
+        bind: {create_host_path: false}
+
+# Every file secret from $PLATFORM_LOCAL_DIR/secrets (0444 files in a 0700 directory). The hub DB and
+# Redis passwords are not file secrets locally (see db/redis above).
+secrets:
+  tunnel_token: {file: "${PLATFORM_LOCAL_DIR:?run infra/local/bootstrap.sh first}/secrets/tunnel_token"}   # placeholder; cloudflared is disabled
+  hub_db_password: !reset {}
+  hub_redis_password: !reset {}
+  waf_db_password: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_db_password"}
+  waf_panel_db_password: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_panel_db_password"}
+  waf_publisher_db_password: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_publisher_db_password"}
+  event_sink_db_password: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/event_sink_db_password"}
+  infra_admin_db_password: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/infra_admin_db_password"}
+  waf_redis_gateway_password: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_redis_gateway_password"}
+  waf_redis_mgmtgw_password: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_redis_mgmtgw_password"}
+  waf_redis_publisher_password: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_redis_publisher_password"}
+  waf_redis_panel_password: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_redis_panel_password"}
+  waf_redis_sink_password: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_redis_sink_password"}
+  waf_config_signing_key: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_config_signing_key"}
+  waf_panel_secret_key: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_panel_secret_key"}
+  waf_panel_fernet_key: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/waf_panel_fernet_key"}
+  infra_admin_secret_key: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/infra_admin_secret_key"}
+  infra_admin_fernet_key: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/infra_admin_fernet_key"}
+  infra_status_token: {file: "${PLATFORM_LOCAL_DIR:?}/secrets/infra_status_token"}
+
+volumes:
+  host_status: {}                        # platform_host_status; empty locally (read-only in infra-status)

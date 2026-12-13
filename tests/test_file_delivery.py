@@ -126,6 +126,11 @@ def test_file_download_requires_claim_cookie_and_returns_only_pgp_ciphertext(app
         "file": (BytesIO(b"original release bytes"), "release.zip"),
     }, content_type="multipart/form-data")
     assert uploaded.status_code == 302
+    stock_id = uploaded.headers["Location"].rstrip("/").rsplit("/", 1)[-1]
+    revealed = admin.post(f"/stock/{stock_id}/reveal")
+    assert revealed.status_code == 200
+    assert b"Metadane pliku" in revealed.data and b"release.zip" in revealed.data
+    assert b"original release bytes" not in revealed.data
 
     link_id, token = new_link(admin, product_id, recipient_public_key="buyer-a")
     buyer = buyer_client(app)

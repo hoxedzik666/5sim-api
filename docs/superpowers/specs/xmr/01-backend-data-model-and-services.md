@@ -5,17 +5,21 @@
 > Nic tu nie zmienia mastera po cichu: każda różnica jest w §7 „Rozbieżności”.
 >
 > **Decyzja właściciela 2026-12-13:** na razie bez własnego `monerod`; `monero-wallet-rpc` (view-only) za
-> MoneroPay łączy się ze zdalnymi węzłami. Dostęp do węzłów projektuje osobny inżynier — ten dokument go
-> **nie** projektuje. Skutki dla modelu danych: tylko §3.3 (źródło `expires_at_height`) i §7 R-4.
+> MoneroPay łączy się ze zdalnymi węzłami. Dostęp do węzłów projektuje `03-monero-node-access.md` — ten
+> dokument go **nie** projektuje; dostarcza tylko tabele i wejścia, których 03 potrzebuje (§1, §2, §3.3).
 >
 > Zakres: Python w `app/` (`models.py`, `services/`, `common/auth.py`, `jobs/`), `migrations/versions/`, `tests/`.
 > Poza zakresem: szablony, i18n (tylko lista kluczy błędów), Docker, bot (`app/bot/*`) poza tym, czego
 > potrzebuje warstwa usług, adapter HTTP MoneroPay (tylko kontrakt, z którego korzystamy).
 >
-> Konwencja cytowań: `plik:linia` według drzewa roboczego z 2026-12-13. Pliki z **niezacommitowanymi
-> zmianami właściciela** (`app/models.py`, `app/modules/delivery.py`, `app/services/file_delivery.py`,
-> `app/jobs/core.py`, `app/jobs/rq_safety.py`) są oznaczone „(WIP)” — numery linii mogą się przesunąć.
+> Konwencja cytowań: `plik:linia` według commita `1727b13` (2026-12-13 03:36) — po nim praca nad `file`
+> (`0013`), `rq_safety.py` i zmiany w `delivery.py`/`core.py` są już w repozytorium. Linie sprawdzone
+> ponownie po tym commicie. Nadal niezacommitowane (oznaczone „(WIP)”): `app/services/file_delivery.py`.
 > **[Z]** = założenie, niezweryfikowane w kodzie lub w dokumentacji zewnętrznej.
+>
+> **Zgodność z `03-monero-node-access.md` (świadek):** model danych z §4.10 tamtego dokumentu
+> (`payment_witness_checks`, kolumny `witness_*` w `payment_transactions`, nowe flagi faktury) jest tu
+> wpięty do `0014` (§1, §2), a `evaluate()` przyjmuje `WitnessEvidence` i `NodeHealth` (§3.3). Różnice — §7 D-23…D-27.
 
 ---
 
@@ -32,21 +36,22 @@
 | F-7 | Alembic uruchamia **wszystkie** oczekujące migracje w jednej transakcji (brak `transaction_per_migration`) | `migrations/env.py:98-106` |
 | F-8 | Testy czyszczą bazę `TRUNCATE <wszystkie tabele> RESTART IDENTITY CASCADE` przed każdym testem | `tests/conftest.py:59-66` |
 | F-9 | Test round-trip migracji schodzi do `0006` i wraca — przejdzie przez downgrade `0014` | `tests/test_i18n_and_migrations.py:136-175` |
-| F-10 | `create_link` commituje (`:355`), wybiera tylko `status == 'available'` (`:336`), w `pool` rezerwuje `FOR UPDATE SKIP LOCKED` (`:338`), przy ostatnim egzemplarzu woła `notify.stock_empty` (`:349-351`) | `app/services/delivery.py:324-356` |
+| F-10 | `create_link` commituje (`:396`), wybiera tylko `status == 'available'` (`:369`), w `pool` rezerwuje `FOR UPDATE SKIP LOCKED` (`:371`), przy ostatnim egzemplarzu woła `notify.stock_empty` (`:389-392`); dla `file` szyfruje plik GnuPG-iem **wewnątrz** tej transakcji (`:377-384`) | `app/services/delivery.py:352-397` |
 | F-11 | `notify_later` robi `create_job` → **`db.session.commit()`** → `push` (bez tłumienia błędu) | `app/services/notify.py:69-77` (commit `:75`) |
 | F-12 | `emit` → `open_alert` (flush + audyt, bez commita) → `notify_later` tylko dla `severity >= warning` | `app/services/notify.py:36-53`, `:80-87` |
-| F-13 | `push` przy błędzie kolejki ustawia `failed` + **commit** + rzuca `ApiError(503)` | `app/jobs/core.py:99-115` (WIP) |
-| F-14 | `_run`: przy wyjątku `rollback()` (`:199`), retry z backoffem 10/60/300 s przez `push(delay_s=…)` bez zmiany `queued_at` (`:205-210`), po wyczerpaniu `failed` + `_alert_on_failure` | `app/jobs/core.py:179-215` (WIP) |
-| F-15 | `create_job` używa `begin_nested()` (SAVEPOINT) | `app/jobs/core.py:88-95` (WIP) |
+| F-13 | `push` przy błędzie kolejki ustawia `failed` + **commit** + rzuca `ApiError(503)` | `app/jobs/core.py:99-115` |
+| F-14 | `_run`: przy wyjątku `rollback()` (`:199`), retry z backoffem 10/60/300 s przez `push(delay_s=…)` bez zmiany `queued_at` (`:205-210`), po wyczerpaniu `failed` + `_alert_on_failure` | `app/jobs/core.py:179-215` |
+| F-15 | `create_job` używa `begin_nested()` (SAVEPOINT) | `app/jobs/core.py:88-95` |
 | F-16 | `maintenance.prune` **usuwa** zakończone joby starsze niż `retention.jobs_days` | `app/jobs/handlers.py:166-183` |
 | F-17 | `platform_reset` usuwa produkty, stock, linki, joby, integracje i użytkowników | `app/services/platform_reset.py:60-72`, `:123-154` |
-| F-18 | `delete_product` kasuje linki i stock `db.delete(...)` przez `execute` (błąd FK poleci w `execute`, nie w commicie CRUD) | `app/services/delivery.py:283-315`, `app/common/crud.py:167-176` |
+| F-18 | `delete_product` kasuje linki i stock `db.delete(...)` przez `execute` (`:334`, `:336`) — błąd FK poleci w `execute`, nie w commicie CRUD | `app/services/delivery.py:311-343`, `app/common/crud.py:167-176` |
 | F-19 | `audit._scrub` **wyrzuca** klucze pasujące do `hash|token|code|auth|…` — `tx_hash` w szczegółach audytu zniknie | `app/common/audit.py:10`, `:14-25` |
-| F-20 | `price.refresh` zapisuje tylko bieżący kurs `{"rate","fetched_at"}`, bez poprzedniego | `app/jobs/handlers.py:304-339` |
+| F-20 | `price.refresh` zapisuje tylko bieżący kurs `{"rate","fetched_at"}` (`:337`), bez poprzedniego | `app/jobs/handlers.py:308-345` |
 | F-21 | `SETTINGS_SCHEMA` to allow-lista strony Ustawień; klucze spoza niej nie są nadpisywane | `app/modules/admin.py:24-55`, `:295-315` |
 | F-22 | Wzorzec step-up już istnieje: reset platformy sprawdza najpierw resztę formularza, potem `totp_match_step` + `mark_step`, i commituje zużyty krok przed akcją | `app/modules/admin.py:404-431`, `:463` |
-| F-23 | Moduł panelu (WIP) woła `delivery.create_link(..., recipient_public_key=…)` i `delivery.add_file_stock`, których usługa jeszcze nie ma | `app/modules/delivery.py:461-468` (WIP), `app/services/delivery.py:324` |
-| F-24 | Kolejka RQ jest właśnie utwardzana (JSON + allow-lista callable) — praca w toku | `app/jobs/rq_safety.py` (WIP, untracked) |
+| F-23 | `create_link` przyjmuje `recipient_public_key`; dla `file` klucz jest **obowiązkowy** (`validate_recipient_public_key` → `required`), szyfrowanie to podproces `gpg` z timeoutem 10 s | `app/services/delivery.py:352-361`, `app/services/file_delivery.py:19`, `:43-56`, `:58-` (WIP) |
+| F-24 | Kolejka RQ utwardzona (JSON + allow-lista callable) | `app/jobs/rq_safety.py`, `app/jobs/core.py:51-58` (commit `1727b13`) |
+| F-28 | Migracja `0013` istnieje; jej downgrade odmawia, gdy są produkty `file` | `migrations/versions/0013_file_product.py:12-13`, `:27-30` |
 | F-25 | Postgres 16 (`pg_current_xact_id()`, `gen_random_uuid()` wbudowane) | `docker-compose.yml:99` |
 | F-26 | Sterownik `psycopg2`: SQLSTATE klasy `23` → `sqlalchemy.exc.IntegrityError` | `requirements.txt:7` |
 | F-27 | Brak biblioteki Keccak-256 w zależnościach (`cryptography` ma tylko SHA3, nie Keccak) | `requirements.txt` |
@@ -165,7 +170,9 @@ class PaymentInvoice(TimestampMixin, Model):
                         name="ck_payment_invoices_address_set"),
         CheckConstraint("address IS NULL OR address ~ '^[1-9A-HJ-NP-Za-km-z]{95,106}$'",
                         name="ck_payment_invoices_address_format"),
-        CheckConstraint("flags <@ ARRAY['overpaid', 'late']::varchar[]", name="ck_payment_invoices_flags"),
+        # witness_pending / witness_conflict / node_degraded: 03-monero-node-access.md §4.10.
+        CheckConstraint("flags <@ ARRAY['overpaid', 'late', 'witness_pending', 'witness_conflict', "
+                        "'node_degraded']::varchar[]", name="ck_payment_invoices_flags"),
         UniqueConstraint("provider", "external_id", name="uq_payment_invoices_provider_external"),
         # Jedno zamówienie = jedna żywa faktura (master §5, P-9).
         Index("uq_payment_invoices_order_live", "order_id", unique=True, postgresql_where=text("status <> 'failed'")),
@@ -192,7 +199,7 @@ class PaymentInvoice(TimestampMixin, Model):
     status: Mapped[str] = mapped_column(String(20), default="created")
     flags: Mapped[list[str]] = mapped_column(ARRAY(String(20)), default=list, server_default=text("'{}'"))
     #: Kod powodu dla kolejki manual review (mismatch, regression, double_spend, unlock_time, contract, late,
-    #: underpaid). Dodatek względem mastera — panel nie musi czytać ostatniego zdarzenia.
+    #: underpaid, witness_conflict). Dodatek względem mastera — panel nie musi czytać ostatniego zdarzenia.
     review_reason: Mapped[str | None] = mapped_column(String(30))
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_provider_error: Mapped[str] = mapped_column(String(60), default="", server_default="")  # tylko kod
@@ -224,6 +231,62 @@ class PaymentTransaction(Model):
     double_spend_seen: Mapped[bool] = mapped_column(Boolean, default=False)
     first_seen_at: Mapped[datetime] = _now_col()
     last_seen_at: Mapped[datetime] = _now_col()
+    # Świadek (03 §4.10): ustawiane RAZ, tylko NULL → wartość (trigger §2.4d), tylko przy werdykcie `agree`.
+    # Informacyjne dla panelu; o potwierdzeniu decyduje świeży dowód z payment_witness_checks (§3.3).
+    witness_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    witness_check_id: Mapped[int | None] = mapped_column(ForeignKey("payment_witness_checks.id", ondelete="RESTRICT"))
+    witness_block_hash: Mapped[str | None] = mapped_column(String(64))
+
+
+class PaymentWitnessCheck(Model):
+    """Jedno sprawdzenie świadka (03 §4.10). Append-only (trigger §2.4a) — dowód rozliczenia, bez retencji.
+    `txs` to allow-lista budowana w kodzie: [{tx_hash, primary_height, witness_height, witness_confirmations,
+    block_hash, verdict, reason}] — nigdy surowa odpowiedź węzła."""
+    __tablename__ = "payment_witness_checks"
+    __table_args__ = (
+        Index("ix_payment_witness_checks_invoice_created", "invoice_id", "created_at"),
+        CheckConstraint("transport IN ('tor', 'tls', 'docker')", name="ck_payment_witness_checks_transport"),
+        CheckConstraint("method IN ('block_inclusion', 'get_transactions')", name="ck_payment_witness_checks_method"),
+        CheckConstraint("verdict IN ('agree', 'inconclusive', 'conflict')", name="ck_payment_witness_checks_verdict"),
+        CheckConstraint("reason ~ '^[a-z_]{1,32}$'", name="ck_payment_witness_checks_reason"),
+        CheckConstraint("witness_top_hash IS NULL OR witness_top_hash ~ '^[0-9a-f]{64}$'",
+                        name="ck_payment_witness_checks_top_hash"),
+        CheckConstraint("jsonb_typeof(txs) = 'array'", name="ck_payment_witness_checks_txs"),
+    )
+    id: Mapped[int] = mapped_column(PK, primary_key=True)
+    invoice_id: Mapped[int] = mapped_column(ForeignKey("payment_invoices.id", ondelete="RESTRICT"))
+    node_id: Mapped[str] = mapped_column(String(40))
+    operator: Mapped[str] = mapped_column(String(80))
+    transport: Mapped[str] = mapped_column(String(10))
+    method: Mapped[str] = mapped_column(String(20))
+    verdict: Mapped[str] = mapped_column(String(12))
+    reason: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    witness_height: Mapped[int | None] = mapped_column(BigInteger)
+    witness_top_hash: Mapped[str | None] = mapped_column(String(64))
+    txs: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = _now_col()
+
+
+class MoneroNodeObservation(Model):
+    """Wynik sondy `payments.node_probe` (03 §5.1). Dane operacyjne: NIE append-only, prune po 14 dniach."""
+    __tablename__ = "monero_node_observations"
+    __table_args__ = (
+        Index("ix_monero_node_observations_node_time", "node_id", "observed_at"),
+        CheckConstraint("top_block_hash IS NULL OR top_block_hash ~ '^[0-9a-f]{64}$'",
+                        name="ck_monero_node_observations_hash"),
+    )
+    id: Mapped[int] = mapped_column(PK, primary_key=True)
+    node_id: Mapped[str] = mapped_column(String(40))
+    observed_at: Mapped[datetime] = _now_col()
+    ok: Mapped[bool] = mapped_column(Boolean)
+    reason: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    height: Mapped[int | None] = mapped_column(BigInteger)
+    top_block_hash: Mapped[str | None] = mapped_column(String(64))
+    synchronized: Mapped[bool | None] = mapped_column(Boolean)
+    untrusted: Mapped[bool | None] = mapped_column(Boolean)
+    restricted: Mapped[bool | None] = mapped_column(Boolean)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
 
 
 class PaymentEvent(Model):
@@ -343,7 +406,7 @@ class StockItem(TimestampMixin, Model):
     ...
     #: Jedyne źródło prawdy rezerwacji dla zamówienia (master §5). `use_alter` przerywa cykl
     #: orders → delivery_links → stock_items → orders, inaczej `db.metadata.sorted_tables`
-    #: (używane w tests/conftest.py:62) zgłasza SAWarning o nierozwiązywalnym cyklu.
+    #: (używane w tests/conftest.py:64) zgłasza SAWarning o nierozwiązywalnym cyklu.
     reserved_order_id: Mapped[int | None] = mapped_column(
         ForeignKey("orders.id", ondelete="RESTRICT", use_alter=True, name="fk_stock_items_reserved_order_id"))
 ```
@@ -355,8 +418,14 @@ przed `Order`; `Order` po `DeliveryLink` (FK po nazwie tabeli i tak działa, ale
 
 ## 2. Migracja `0014_payments` (`down_revision = '0013'`)
 
-`0013` to migracja właściciela dla pracy w toku (`Product.kind` + `'file'`, `DeliveryLink.file_enc`,
-`app/models.py:240`, `:307`, WIP) — faza 0.5 mastera. `0014` nie dotyka tych kolumn.
+`0013` (`migrations/versions/0013_file_product.py`, F-28) dodała `Product.kind = 'file'` i
+`DeliveryLink.file_enc` (`app/models.py:240`, `:307`) — faza 0.5 mastera jest wykonana. `0014` nie dotyka tych
+kolumn. Downgrade przez `0014` → `0013` → `0012` zadziała w teście round-trip (F-9) tylko przy pustych
+tabelach płatności i braku produktów `file` (obie migracje odmawiają przy danych).
+
+Zakres `0014` obejmuje też tabele świadka z 03 §4.10 (`payment_witness_checks`, `witness_*` w
+`payment_transactions`) i `monero_node_observations` z 03 §5.1 — 03 dopuszcza to „jeśli zaakceptowane przed
+fazą 1”. Jeśli właściciel nie zaakceptuje 03 przed fazą 1, te elementy wypadają do `0015` bez zmian w reszcie.
 
 ### 2.1 Kolejność operacji
 
@@ -370,8 +439,10 @@ upgrade():
                           jobs SET NULL; UNIQUE public_ref, access_token_hash, delivery_link_id,
                           (channel, external_ref); CHECK-i; indeksy)
   5. stock_items: FK + CHECK-i jako NOT VALID, potem VALIDATE, potem unikalny indeks częściowy (§2.2)
-  6. CREATE TABLE payment_invoices, payment_transactions, payment_events,
-                  ledger_journals, ledger_entries, payment_refunds (+ indeksy, w tej kolejności — FK)
+  6. CREATE TABLE payment_invoices, payment_witness_checks, payment_transactions, payment_events,
+                  ledger_journals, ledger_entries, payment_refunds (+ indeksy, w tej kolejności — FK;
+                  payment_transactions.witness_check_id wskazuje na payment_witness_checks)
+  6a. CREATE TABLE monero_node_observations (03 §5.1; bez FK, bez triggerów)
   7. funkcje i triggery (§2.4)
   8. op.execute("SET LOCAL lock_timeout = DEFAULT")       # kolejne migracje w tej samej transakcji (F-7)
 ```
@@ -446,7 +517,7 @@ op.create_table("ledger_journals",
 
 ### 2.4 Funkcje i triggery (dokładny PL/pgSQL)
 
-**(a) Append-only: `payment_events`, `ledger_journals`, `ledger_entries`** — wzorowane na
+**(a) Append-only: `payment_events`, `payment_witness_checks`, `ledger_journals`, `ledger_entries`** — wzorowane na
 `audit_events_append_only` (`0001_initial_schema.py:315-334`), ale bez wyjątku na `SET NULL` (wszystkie FK
 w tych tabelach to `RESTRICT`, §1) i z blokadą `TRUNCATE`. Komunikat zawiera `append-only` jak w istniejącym
 teście (`tests/test_i18n_and_migrations.py:73-77`).
@@ -459,7 +530,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- dla każdej z trzech tabel (<t> = payment_events | ledger_journals | ledger_entries):
+-- dla każdej z czterech tabel
+-- (<t> = payment_events | payment_witness_checks | ledger_journals | ledger_entries):
 CREATE TRIGGER <t>_append_only
     BEFORE UPDATE OR DELETE ON <t>
     FOR EACH ROW EXECUTE FUNCTION payments_append_only();
@@ -585,6 +657,35 @@ CREATE TRIGGER payment_invoices_immutable
 
 Celowo `BEFORE UPDATE` bez `OF kolumny`: działa niezależnie od tego, które kolumny ORM wpisze do `SET`.
 
+**(d) `payment_transactions`: kolumny świadka ustawiane raz (03 §4.10)**
+
+```sql
+CREATE OR REPLACE FUNCTION payment_transactions_witness_once() RETURNS trigger AS $$
+BEGIN
+    IF (OLD.witness_verified_at IS NOT NULL AND NEW.witness_verified_at IS DISTINCT FROM OLD.witness_verified_at)
+       OR (OLD.witness_check_id IS NOT NULL AND NEW.witness_check_id IS DISTINCT FROM OLD.witness_check_id)
+       OR (OLD.witness_block_hash IS NOT NULL AND NEW.witness_block_hash IS DISTINCT FROM OLD.witness_block_hash) THEN
+        RAISE EXCEPTION 'payment_transactions witness columns are set once (tx row %)', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.provider IS DISTINCT FROM OLD.provider OR NEW.tx_hash IS DISTINCT FROM OLD.tx_hash
+       OR NEW.address IS DISTINCT FROM OLD.address OR NEW.invoice_id IS DISTINCT FROM OLD.invoice_id
+       OR NEW.amount_atomic IS DISTINCT FROM OLD.amount_atomic THEN
+        RAISE EXCEPTION 'payment_transactions identity and amount are immutable (tx row %)', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER payment_transactions_witness_once
+    BEFORE UPDATE ON payment_transactions
+    FOR EACH ROW EXECUTE FUNCTION payment_transactions_witness_once();
+```
+
+Druga część (tożsamość i kwota tx) to dodatek w duchu D-4: zmiana kwoty i tak oznacza regresję (§3.3 p. 5),
+więc kod jej nie zapisuje; baza to wymusza.
+
 ### 2.5 Downgrade (odmawia przy danych)
 
 ```python
@@ -598,8 +699,9 @@ def downgrade():
                            "export the payment tables, then remove them deliberately; this migration will not.")
     op.execute("SET LOCAL lock_timeout = '5s'")
     # 1. triggery i funkcje (DROP TRIGGER IF EXISTS … ON …; DROP FUNCTION IF EXISTS …)
-    # 2. DROP TABLE payment_refunds, ledger_entries, ledger_journals, payment_events,
-    #    payment_transactions, payment_invoices  (odwrotnie do FK; DROP nie odpala triggerów TRUNCATE)
+    # 2. DROP TABLE monero_node_observations, payment_refunds, ledger_entries, ledger_journals, payment_events,
+    #    payment_transactions, payment_witness_checks, payment_invoices
+    #    (odwrotnie do FK; DROP nie odpala triggerów TRUNCATE)
     # 3. stock_items: DROP INDEX uq_stock_items_reserved_order; DROP CONSTRAINT ck_stock_order_reserved_status,
     #    ck_stock_single_reservation, fk_stock_items_reserved_order_id; DROP COLUMN reserved_order_id
     # 4. DROP TABLE orders, bot_updates, bot_customers
@@ -622,7 +724,7 @@ Przed **jakimkolwiek** downgrade na produkcji: `bash scripts/backup.sh` (master 
    `SELECT … FROM orders … FOR UPDATE`, potem fakturę `FOR UPDATE` (Rozbieżność D-10).
 2. **Wzorzec commit/push:** usługa zbiera joby w `deferred: list[Job]` (tworzone `create_job` bez commita,
    `app/jobs/core.py:75-96`), robi **jeden** `db.session.commit()`, a potem `notify.push_deferred(deferred)`,
-   które tłumi `ApiError` z `push` (jak `claim`, `app/services/delivery.py:434-437`). Zgubiony push odzyskuje
+   które tłumi `ApiError` z `push` (jak `claim`, `app/services/delivery.py:474-478`). Zgubiony push odzyskuje
    sweeper (§3.4 `sweep_fulfillment`).
 3. **CAS statusów:** `UPDATE … WHERE id = :id AND status = :from` + `rowcount == 1`, zawsze w transakcji, która
    wcześniej zrobiła `FOR UPDATE` na tym wierszu; każda para `(from, to)` musi być w tabeli przejść, inaczej
@@ -654,6 +756,13 @@ class Policy:
     max_reserved_pct_per_product: int    # 50
     order_link_ttl_h: int                # 720
     sell_telegram_accounts: bool         # False (D-3)
+    # Świadek i zdrowie węzłów — 03-monero-node-access.md §7.4 (zmiana: admin + step-up MFA):
+    witness_required: bool               # True (False tylko przy węźle głównym operator=self, 03 §4.7)
+    witness_min_agree: int               # 1
+    witness_max_age: timedelta           # 300 s
+    witness_retry: timedelta             # 120 s
+    witness_pending_alert: timedelta     # 15 min
+    expiry_requires_healthy: timedelta   # 300 s
 
 @dataclass(frozen=True)
 class Rate:
@@ -669,11 +778,16 @@ def update(changes: dict[str, Any], *, actor: User) -> Policy:
     {"fields": sorted(changes)})`, `notify.emit(... 'critical' …, deferred=…)`. Bez commita.
     Wołający: widok z `require("payments.configure")` PO `verify_step_up` (§5.2)."""
 
+def node_health(now: datetime) -> NodeHealth:
+    """`NodeHealth` (03 §7.2) z `app_settings['payments.node_state']` (pisze go sonda z 03 §5.1).
+    Nigdy nie rzuca. Brak wiersza albo stan starszy niż 3 min → status 'unknown', intake_paused=True
+    (fail-closed: bez wiedzy o węźle nie przyjmujemy nowych pieniędzy)."""
+
 def payments_enabled() -> bool:            # Config.PAYMENTS_ENABLED (env) — nie app_settings
 def ensure_enabled() -> None:              # PaymentsDisabled
 
 def current_rate(policy: Policy, now: datetime) -> Rate:
-    """Kurs z `app_settings['price.xmr_usd']` (`app/jobs/handlers.py:300-339`).
+    """Kurs z `app_settings['price.xmr_usd']` (`app/jobs/handlers.py:305-345`).
     RateUnavailable('missing' | 'stale' | 'held'): brak, starszy niż max_rate_age, albo wstrzymany
     po skoku > max_rate_jump_pct do ręcznego potwierdzenia (wymaga zmiany price.refresh, §7 D-11)."""
 
@@ -758,13 +872,18 @@ class Decision:
     ledger_ops: tuple[LedgerOp, ...]
     order_effect: Literal["paid", "cancelled", "manual_review"] | None
     release_reservation: bool
-    alerts: tuple[str, ...]                  # kody: double_spend, regression, mismatch, contract, late, unlock_time
+    alerts: tuple[str, ...]                  # kody: double_spend, regression, mismatch, contract, late,
+                                             # unlock_time, witness_conflict
     amount_received_atomic: int
     amount_confirmed_atomic: int
+    needs_witness: bool                      # 03 §7.3: są tx liczone wg węzła głównego bez świeżego `agree`
+    witness_tx_hashes: tuple[str, ...]       # które tx sprawdzić (wejście joba payments.witness_check)
 
 def evaluate(invoice: InvoiceSnapshot, state: ProviderInvoiceState | None, policy: Policy,
-             now: datetime) -> Decision:
-    """Bez bazy, bez zegara (now z parametru), bez I/O. state=None = tylko sprawdzenie wygaśnięcia."""
+             evidence: WitnessEvidence | None, health: NodeHealth, now: datetime) -> Decision:
+    """Bez bazy, bez zegara (now z parametru), bez I/O. state=None = tylko sprawdzenie wygaśnięcia.
+    `WitnessEvidence` i `NodeHealth` to typy z `app/services/payments/chain/` (03 §7.2), budowane przez
+    orchestrator z `payment_witness_checks` i `app_settings['payments.node_state']` przed wywołaniem."""
 ```
 
 Algorytm (master §7.1 + doprecyzowania):
@@ -773,10 +892,19 @@ Algorytm (master §7.1 + doprecyzowania):
 2. Deduplikacja po `(tx_hash, address)`; dwa różne wpisy z tym samym kluczem → `manual_review(contract)`.
 3. Jakakolwiek tx z `double_spend_seen` → `manual_review(double_spend)`.
 4. Jakakolwiek tx z `unlock_time > 0` → `manual_review(unlock_time)` — przy 0 konf., niezależnie od polityki.
-5. Monotoniczność względem `known_txs`: tx zniknęła, spadły `confirmations`, zmieniła się `amount_atomic`
-   albo `height` → `manual_review(regression)`; wiersz NIE jest nadpisywany (zostaje ostatni dobry stan).
-6. `received` = Σ wszystkich tx; `confirmed` = Σ tx z `confirmations ≥ required` **i** `locked == false`.
-   Pole `complete` dostawcy ignorowane.
+4a. (03 §7.3) Jakakolwiek tx z werdyktem świadka `conflict` → `manual_review(witness_conflict)`, flaga
+   `witness_conflict`, alert krytyczny — twarde, jak `double_spend_seen`.
+4b. (03 §7.3) `health.status == 'forked'` → żadnego przejścia do `confirmed` w tej obserwacji (pozostałe
+   kroki działają), flaga `node_degraded`.
+5. Monotoniczność względem `known_txs`: tx zniknęła, spadły `confirmations` albo zmieniła się `amount_atomic`
+   → `manual_review(regression)`. Zmiana `height` jest regresją **tylko dla tx już policzonej** (jest w
+   `receipts_posted`); dla tx poniżej `required` to zwykły krótki reorg — wiersz się aktualizuje, a dowód
+   świadka dla starej wysokości przestaje być świeży (03 §4.8). Przy regresji wiersz NIE jest nadpisywany.
+6. `received` = Σ wszystkich tx; `confirmed` = Σ tx z `confirmations ≥ required` **i** `locked == false`
+   **i** (gdy `policy.witness_required`) świeży dowód: `evidence.txs[tx].verdict == 'agree'`,
+   `primary_height == tx.height`, `now − evidence.checked_at ≤ witness_max_age`. Tx spełniające wszystko
+   poza dowodem trafiają do `witness_tx_hashes`, `needs_witness=True`, flaga `witness_pending`
+   (faktura zostaje w `confirming`). Pole `complete` dostawcy ignorowane.
 7. Spóźnienie tx (Rozbieżność D-14): tx jest **na czas**, gdy `height ≤ expires_at_height` (jeśli oba znane),
    albo `block_timestamp ≤ expires_at`, albo `first_seen_at ≤ expires_at + 120 s` (widzieliśmy ją w mempoolu
    przed terminem; 120 s = 4 cykle pollingu). Inaczej spóźniona.
@@ -796,9 +924,11 @@ Algorytm (master §7.1 + doprecyzowania):
 `INVOICE_TRANSITIONS` i `ORDER_TRANSITIONS` żyją w `orchestrator.py` / `orders.py`; test sprawdza, że
 każda `Decision.path` z macierzy testowej składa się wyłącznie z dozwolonych krawędzi.
 
-Źródło `expires_at_height` **[Z]**: wymaga bieżącej wysokości łańcucha w chwili otwarcia faktury. Kontrakt
-`GET /health` MoneroPay z master §1.4 nie podaje wysokości; dostęp do węzła projektuje inny inżynier
-(decyzja 2026-12-13). Do czasu ustalenia źródła `expires_at_height` zostaje NULL i działa reguła czasowa z p. 7.
+Źródło `expires_at_height` (propozycja, D-26): `open_invoice` bierze najnowszą wysokość aktywnego węzła
+głównego z `monero_node_observations` (03 §5.1; `ok`, `synchronized`, `untrusted = false`, nie starszą niż
+3 min) i ustawia `expires_at_height = h + ceil(invoice_ttl / 120 s)`; bez takiej obserwacji — NULL i reguła
+czasowa z p. 7. Wysokość pochodzi z węzła głównego, któremu nie ufamy w pełni — dlatego to tylko jeden z
+trzech warunków „na czas”, a spóźnienie zawsze kończy się `manual_review`, nigdy automatyczną stratą.
 
 ### 3.4 `app/services/payments/orchestrator.py`
 
@@ -809,7 +939,8 @@ def open_invoice(order_id: int, *, lock: Literal["wait", "nowait"] = "nowait") -
     """Idempotentne. TX: order FOR UPDATE [NOWAIT] (status musi być awaiting_payment) → żywa faktura
     FOR UPDATE. Jest i nie 'created' → zwróć ją (bez HTTP, bez commita). Brak → INSERT 'created'
     (requote, gdy kurs starszy niż max_rate_age). Potem provider.create_invoice(amount, reference=public_ref)
-    pod blokadą; sukces → CAS created→pending + external_id/address + event; błąd → CAS created→failed
+    pod blokadą; sukces → CAS created→pending + external_id/address + expires_at_height (§3.3) + event;
+    błąd → CAS created→failed
     + last_provider_error + event. COMMIT (jeden). Błąd dostawcy → ProviderUnavailable po commicie.
     Osierocony subaddress po timeoucie jest nieszkodliwy (nikt go nie zobaczył)."""
 
@@ -821,11 +952,18 @@ def refresh_invoice(invoice_id: int, *, lock: Literal["wait", "nowait", "skip"] 
         state = provider.get_invoice(external_id)                 # PO założeniu blokady
           ProviderUnavailable → last_checked_at, last_provider_error; COMMIT; 'provider_error'
           ProviderContractError → decision = manual_review(contract)
-        decision = verification.evaluate(snapshot, state, policy, now)
+        evidence = witness_store.latest_evidence(invoice_id, max_age=policy.witness_max_age)  # odczyt DB (03 §4.8)
+        health = policy.node_health(now)                                                      # odczyt DB
+        decision = verification.evaluate(snapshot, state, policy, evidence, health, now)
         _apply(decision, deferred)                                # upsert tx, CAS-y, events, ledger,
                                                                   # orders.apply_invoice_outcome(...)
+        decision.needs_witness → create_job("payments.witness_check", {"invoice_id": id},
+            idempotency_key=f"payments.witness:{id}:{now_ts // witness_retry_s}") do deferred (03 §4.8);
+            flaga witness_pending dłużej niż witness_pending_alert → notify (warning, deferred)
         last_checked_at = now
-    COMMIT → notify.push_deferred(deferred)"""
+    COMMIT → notify.push_deferred(deferred)
+    Sieć świadka NIGDY tutaj (pod blokadą) — tylko w jobie payments.witness_check (03 §4.8), który po
+    zapisie dowodu wywołuje ponownie payments.check_invoice."""
 
 def _apply(invoice: PaymentInvoice, order: Order, decision: Decision, deferred: list[Job]) -> None:
     """Upsert tx: INSERT … ON CONFLICT (provider, tx_hash, address) DO UPDATE SET confirmations, height,
@@ -833,7 +971,9 @@ def _apply(invoice: PaymentInvoice, order: Order, decision: Decision, deferred: 
     CAS po kolei dla decision.path; ledger.post dla każdej operacji; alerty przez notify.*(…, deferred)."""
 
 def expire_due(now: datetime, *, batch: int = 50) -> int:
-    """Faktury 'created'/'pending' z expires_at < now (SKIP LOCKED po zamówieniu). 'pending' → evaluate(state=None)
+    """Wstrzymane w całości, gdy węzeł główny nie jest 'healthy' nieprzerwanie od expiry_requires_healthy
+    (03 §5.4) — ukrycie lub opóźnienie wpłaty nie może zamienić płatności w terminie w `expired`.
+    Faktury 'created'/'pending' z expires_at < now (SKIP LOCKED po zamówieniu). 'pending' → evaluate(state=None)
     → expired + order cancelled + zwolnienie rezerwacji (orders.release_reservation). 'created' starsza niż
     expires_at (provider nie odpowiedział, adresu nikt nie widział) → 'failed' (D-15). Commit per faktura."""
 
@@ -860,7 +1000,8 @@ def settle_manually(invoice_id: int, *, actor: User, comment: str) -> None:
     """Admin (payments.settle), PO step-up. Pod blokadą: świeże get_invoice + evaluate; tylko z
     underpaid/manual_review; confirmed ≥ expected − tolerance → ledger `manual:{inv}:{n}` (suspense→revenue,
     kwota = suspense_credit), CAS → confirmed, order manual_review/cancelled→paid, create_job order.fulfill.
-    confirmed < expected → LimitExceeded('second_person_required') — patrz Rozbieżność D-17. Komentarz
+    Także wyjście awaryjne przy długim `witness_pending` (03 §4.5): powód `witness_unavailable` w
+    payment_events. confirmed < expected → LimitExceeded('second_person_required') — patrz D-17. Komentarz
     wymagany (≥ 10 znaków), trafia do payment_events.data (nie do audytu w całości)."""
 
 def reject_review(invoice_id: int, *, actor: User, comment: str) -> None:
@@ -884,6 +1025,8 @@ def place(product_id: int, *, channel: str, bot_customer_id: int | None = None,
     """Zamówienie + rezerwacja + faktura 'created'. JEDEN commit; HTTP do dostawcy NIE tutaj.
     TX:
       policy.ensure_enabled(); pol = policy.load()
+      policy.node_health(now).intake_paused → LimitExceeded('intake_paused') → 503 „płatności chwilowo
+        niedostępne” (03 §5.4)
       bot_customers FOR UPDATE (serializuje limity jednego klienta); blocked → LimitExceeded('blocked')
       SELECT pg_advisory_xact_lock(<PAYMENTS_LOCK>, product_id)   -- serializuje rezerwacje produktu
       product = products FOR SHARE; policy.sellable(...) → ApiError 409 z kodem
@@ -990,15 +1133,20 @@ def reveal_destination(refund_id: int, *, actor: User) -> str:
 `payments.check_invoice:{inv}:{ts // 15}` — „Odśwież status” co najwyżej raz na 15 s),
 `@handler("order.fulfill", timeout=60, max_attempts=5)`. `notify.job_failed` (`app/services/notify.py:114`)
 ma traktować `order.fulfill` jako `critical`, jak `delivery.action`. `maintenance.prune` (`handlers.py:166`)
-dostaje retencję `bot_updates` (7 dni). `SYSTEM_JOBS` (`app/jobs/scheduler.py:16-17`) — `payments.reconcile`
-co 30 s i `price.refresh` co 300 s **tylko przy `PAYMENTS_ENABLED`** (tuple jest dziś statyczny).
+dostaje retencję `bot_updates` (7 dni) i `monero_node_observations` (14 dni, 03 §5.1); tabele append-only
+(`payment_events`, `payment_witness_checks`, ledger) nigdy nie są przycinane. `SYSTEM_JOBS`
+(`app/jobs/scheduler.py:16-17`) — `payments.reconcile` co 30 s, `payments.node_probe` co 60 s (03 §5.1) i
+`price.refresh` co 300 s **tylko przy `PAYMENTS_ENABLED`** (tuple jest dziś statyczny).
+Handlery `payments.witness_check` i `payments.node_probe` (kolejka `payments`) projektuje 03 §4.8/§5.1;
+ten dokument dostarcza im tylko tabele (§1) i wejście (`Decision.witness_tx_hashes`).
 
 ---
 
 ## 4. Refaktor `delivery.py` / `notify.py` i miejsca wywołań
 
-**Warunek wstępny:** właściciel kończy pracę nad `file` (F-23, faza 0.5). `create_link` dostanie wtedy
-`recipient_public_key` — refaktor poniżej przenosi ten parametr do `_build_link` bez zmiany semantyki.
+**Warunek wstępny spełniony:** praca nad `file` jest w commicie `1727b13` (`0013`, F-28) i `create_link`
+już przyjmuje `recipient_public_key` (F-23). Refaktor poniżej przenosi ten parametr i gałąź `file`
+(`app/services/delivery.py:358-361`, `:377-384`) do `_build_link` bez zmiany semantyki.
 
 ### 4.1 `app/services/notify.py` (additive)
 
@@ -1012,7 +1160,7 @@ def stock_empty(product: Product, *, deferred: list[Job] | None = None) -> None
 
 def push_deferred(jobs: Iterable[Job]) -> None:
     """Po commicie wołającego: push każdego joba; ApiError (kolejka niedostępna) tłumione — job ma już
-    status failed i widać go na przeglądzie (ten sam kontrakt co claim, delivery.py:434-437)."""
+    status failed i widać go na przeglądzie (ten sam kontrakt co claim, delivery.py:474-478)."""
 
 # nowe zdarzenia (tylko metadane: public_ref, id faktury, kod powodu — nigdy adres, pełny tx_hash, token):
 def order_needs_review(order: Order, reason: str, *, deferred: list[Job]) -> None      # critical
@@ -1030,8 +1178,10 @@ def _build_link(product: Product, *, deferred: list[Job], stock_item_id: int | N
                 order_id: int | None = None, reissue_from_link_id: int | None = None,
                 ttl_h: int | None = None, max_views: int | None = None, note: str = "",
                 actor_label: str | None = None, recipient_public_key: str = "") -> tuple[DeliveryLink, str]:
-    """Wszystko, co dziś robi create_link (:324-356), BEZ commita.
+    """Wszystko, co dziś robi create_link (:352-397), BEZ commita.
     - product inactive → ApiError('product_inactive', 409)            (bez zmian)
+    - `file`: walidacja recipient_public_key (wymagany) i szyfrowanie gpg wybranego egzemplarza do
+      link.file_enc (:358-361, :377-384)                              (bez zmian; patrz uwaga niżej)
     - stock_item_id is None → dotychczasowy wybór: available, pool FOR UPDATE SKIP LOCKED / shared najnowszy;
       brak → ApiError('out_of_stock', 409); pool: reserved + reserved_link_id; ostatni → notify.stock_empty(product,
       deferred=deferred)                                               (bez zmian poza deferred)
@@ -1055,8 +1205,13 @@ def create_link(product, *, ttl_h=None, max_views=None, note="", actor_label=Non
 **Jedyna obserwowalna zmiana zachowania `create_link` (świadoma, do testu):** dziś przy ostatnim egzemplarzu
 `notify_later` commituje link **w środku** funkcji (`notify.py:75`), a gdy kolejka leży, `push` rzuca
 `ApiError(503)` (`core.py:115`) — link jest już zapisany, ale wołający dostaje 503, token przepada, a audyt
-`link.created` (`delivery.py:352`) nie zostaje zapisany. Po zmianie: jeden commit z linkiem, rezerwacją,
+`link.created` (`delivery.py:393-395`) nie zostaje zapisany. Po zmianie: jeden commit z linkiem, rezerwacją,
 alertem i audytem; błąd kolejki tylko oznacza job alertu jako `failed`. To jest poprawka błędu, nie regresja.
+
+Uwaga o `file`: szyfrowanie `gpg` (do 10 s, `app/services/file_delivery.py:19`) biegnie dziś wewnątrz
+transakcji trzymającej `FOR UPDATE` na egzemplarzu — tak zostaje w `create_link`. Dla zamówień `file` jest i
+tak niesprzedawalny (D-7); gdyby wszedł, `orders.fulfill` trzymałby blokadę zamówienia przez czas `gpg` —
+do oceny wtedy (np. szyfrowanie przed transakcją na odszyfrowanej kopii z krótkiej transakcji odczytu).
 
 ### 4.3 `_release_item`, `revoke`, `expire_due` świadome zamówień
 
@@ -1069,49 +1224,49 @@ def _release_item(link: DeliveryLink) -> bool:
     z reserved_link_id = ten link, żeby operator mógł wydać go ponownie (orders.reissue_link)."""
 ```
 
-- `revoke` (`:564-571`): po CAS → `if not _release_item(link): orders.mark_delivery_lapsed(link.id, "delivery_revoked")`.
+- `revoke` (`:630-637`): po CAS → `if not _release_item(link): orders.mark_delivery_lapsed(link.id, "delivery_revoked")`.
   Import `orders` lokalnie w funkcji (unikamy cyklu `orders` ↔ `delivery`), albo `mark_delivery_lapsed`
   wykonane SQL-em w `delivery.py` — decyzja implementacyjna, wynik ten sam.
-- `expire_due` (`:586-595`): to samo z `"delivery_expired"`. Token nadal czyszczony (`token_enc=""`).
-- `delete_product` (`:283-315`): przed czymkolwiek `if exists(orders where product_id)` → `rollback()` +
-  `ApiError("product_has_orders", "…", 409)`. Bez tego `db.delete(DeliveryLink)` (`:306`) wywaliłby FK
-  `RESTRICT` w `execute`, poza `_commit_or_conflict` (F-18) → 500. `product_delete_impact` (`:266-280`)
-  dostaje licznik `orders`, a moduł `_product_delete` (`app/modules/delivery.py:67-83`, WIP — edytuje
-  właściciel albo po jego zgodzie) sprawdza go przed pytaniem o potwierdzenie.
+- `expire_due` (`:652-661`): to samo z `"delivery_expired"`. Token i plik nadal czyszczone (`token_enc=""`, `file_enc=""`).
+- `delete_product` (`:311-343`): przed czymkolwiek `if exists(orders where product_id)` → `rollback()` +
+  `ApiError("product_has_orders", "…", 409)`. Bez tego `db.delete(DeliveryLink)` (`:334`) wywaliłby FK
+  `RESTRICT` w `execute`, poza `_commit_or_conflict` (F-18) → 500. `product_delete_impact` (`:294-308`)
+  dostaje licznik `orders`, a moduł `_product_delete` (`app/modules/delivery.py:67-83`) sprawdza go przed
+  pytaniem o potwierdzenie.
 
 ### 4.4 Inne miejsca, które `0014` łamie, jeśli ich nie poprawić
 
 | Miejsce | Problem | Zmiana |
 |---|---|---|
 | `platform_reset.busy_reason` (`app/services/platform_reset.py:101`) | reset usuwa produkty/stock/joby/integracje/użytkowników (F-17) → FK `RESTRICT` z tabel płatności → błąd w połowie | nowy powód `reset_payments_present`, gdy istnieje jakiekolwiek `orders` (dane finansowe zostają, jak `audit_events`); klucz i18n `error.reset_payments_present` |
-| `maintenance.prune` (`app/jobs/handlers.py:171`) | usuwa joby wskazywane przez `orders.fulfill_job_id` | rozwiązane `ON DELETE SET NULL` (§1); sweeper traktuje NULL jak brak joba |
-| usuwanie integracji (`app/common/crud.py:167-176`) | `payment_invoices.integration_id RESTRICT` | CRUD mapuje `IntegrityError` na 409 `conflict` (`crud.py:112-119`) — działa; ładniejszy komunikat opcjonalnie w `_before_delete` (`app/modules/integrations.py:120`) |
+| `maintenance.prune` (`app/jobs/handlers.py:171-173`) | usuwa joby wskazywane przez `orders.fulfill_job_id` | rozwiązane `ON DELETE SET NULL` (§1); sweeper traktuje NULL jak brak joba |
+| usuwanie integracji (`app/common/crud.py:167-176`) | `payment_invoices.integration_id RESTRICT` | CRUD mapuje `IntegrityError` na 409 `conflict` (`crud.py:112-119`) — działa; ładniejszy komunikat opcjonalnie w `_before_delete` (`app/modules/integrations.py:121`) |
 | `tests/conftest.py:59-66` | `TRUNCATE` odbije się od `BEFORE TRUNCATE` | §4.7 |
 
 ### 4.5 Miejsca wywołań, które MUSZĄ zachować dzisiejsze zachowanie
 
-`create_link` (sygnatura publiczna bez zmian poza dodaniem `recipient_public_key` przez właściciela):
+`create_link` (sygnatura publiczna bez zmian, łącznie z `recipient_public_key`):
 
 | Wywołanie | Plik:linia |
 |---|---|
-| `_new_link` → UI `links_new` i API `POST /api/v1/links` | `app/modules/delivery.py:461-468`, `:494-506`, `:556-559` (WIP) |
-| `POST /api/v1/external/links` (komentarz „One transaction: create_link commits…” pozostaje prawdziwy) | `app/modules/api_tokens.py:251-262` |
+| `_new_link` → UI `links_new` i API `POST /api/v1/links` | `app/modules/delivery.py:483-490`, `:509-526`, `:582-586` |
+| `POST /api/v1/external/links` (komentarz „One transaction: create_link commits…” pozostaje prawdziwy) | `app/modules/api_tokens.py:271-282` |
 | testy bezpośrednie | `tests/test_notifications.py:109`, `:132`, `:257` |
-| testy przez HTTP | `tests/test_delivery.py`, `tests/test_api_tokens.py`, `tests/test_shop.py`, `tests/test_telegram.py`, `tests/test_warehouse.py` |
+| testy przez HTTP | `tests/test_delivery.py`, `tests/test_api_tokens.py`, `tests/test_file_delivery.py` (WIP), `tests/test_shop.py`, `tests/test_telegram.py`, `tests/test_warehouse.py` |
 
 Funkcje `notify` z domyślnym `deferred=None` (bez zmiany zachowania):
 
 | Wywołanie | Plik:linia | Uwagi |
 |---|---|---|
-| `notify.stock_empty` | `app/services/delivery.py:351` | przenosi się do `_build_link` z `deferred` (jedyna zmiana, §4.2) |
-| `notify.stock_refilled` | `app/services/delivery.py:95`, `:124` | bez commita już dziś |
-| `notify.delivery_delivered` | `app/services/delivery.py:423` (w `claim`) | `info` → `notify_later` się nie odpala |
-| `notify.job_failed` | `app/jobs/core.py:227` (WIP) | commit w `notify_later` + commit w `_alert_on_failure` — zostaje |
+| `notify.stock_empty` | `app/services/delivery.py:392` | przenosi się do `_build_link` z `deferred` (jedyna zmiana, §4.2) |
+| `notify.stock_refilled` | `app/services/delivery.py:95`, `:116`, `:145` | bez commita już dziś |
+| `notify.delivery_delivered` | `app/services/delivery.py:464` (w `claim`) | `info` → `notify_later` się nie odpala |
+| `notify.job_failed` | `app/jobs/core.py:227` | commit w `notify_later` + commit w `_alert_on_failure` — zostaje |
 | `notify.integration_test_ok/failed` | `app/jobs/handlers.py:49`, `:51` | commit w `notify_later` przed commitem handlera — zostaje |
 | reeksport `open_alert`, `resolve_alerts`, `notify_later` | `app/jobs/handlers.py:22-24`, import w `app/modules/operations.py:14` | sygnatury tylko rozszerzone o kwarg |
 | `notify.emit`, `open_alert`, `resolve_alerts` w testach | `tests/test_notifications.py:70`, `:74`, `:85-91`, `:329`, `:384-385`, `:405`, `:422`, `:434`, `:467-468`, `:487-489` | — |
 
-`_release_item`: `delete_product` (`:301`), `revoke` (`:568`), `expire_due` (`:592`) — dla linków spoza
+`_release_item`: `delete_product` (`:329`), `revoke` (`:634`), `expire_due` (`:658`) — dla linków spoza
 zamówień zachowanie identyczne.
 
 ### 4.6 Transakcja `order.fulfill` krok po kroku (kontrola „jednego commita”)
@@ -1132,7 +1287,7 @@ COMMIT                                       -- jedyny after_commit
 push(bot.notify); push(odroczone alerty)     -- po commicie
 ```
 
-`_run` (`app/jobs/core.py:194-197`, WIP) commituje potem własny status joba — to osobna, późniejsza
+`_run` (`app/jobs/core.py:194-197`) commituje potem własny status joba — to osobna, późniejsza
 transakcja wołającego; test liczy commity wewnątrz `orders.fulfill` (§6.6).
 
 ### 4.7 `tests/conftest.py`
@@ -1234,7 +1389,10 @@ Konto z kreatora (`actor_label="setup"`, `app/modules/setup.py:373`) nie ma twó
 | `test_live_invoice_unique_per_order_but_failed_allowed` | druga żywa faktura → błąd; po `failed` nowa przechodzi |
 | `test_invoice_provider_and_integration_immutable` | UPDATE `provider`/`integration_id` → błąd z komunikatem triggera |
 | `test_invoice_terms_and_address_frozen_once_set` | zmiana kwoty/kursu/`address` po ustawieniu → błąd; pierwsze ustawienie `address` OK |
-| `test_append_only_tables_refuse_update_delete_truncate` (parametryzowany: `payment_events`, `ledger_journals`, `ledger_entries`) | UPDATE, DELETE, TRUNCATE → `append-only` |
+| `test_append_only_tables_refuse_update_delete_truncate` (parametryzowany: `payment_events`, `payment_witness_checks`, `ledger_journals`, `ledger_entries`) | UPDATE, DELETE, TRUNCATE → `append-only` |
+| `test_tx_witness_columns_set_once` | NULL → wartość przechodzi; zmiana ustawionej → błąd; zmiana `amount_atomic`/`tx_hash` → błąd |
+| `test_invoice_flags_allow_witness_values` | `witness_pending`, `witness_conflict`, `node_degraded` przechodzą; nieznana flaga → `IntegrityError` |
+| `test_witness_check_txs_must_be_array` | `txs = '{}'::jsonb` → `IntegrityError` |
 | `test_ledger_unbalanced_journal_fails_at_commit` | INSERT +5/−4 przechodzi, `commit()` → `IntegrityError` |
 | `test_ledger_single_entry_and_empty_journal_fail` | 1 wpis / 0 wpisów → błąd przy commit |
 | `test_ledger_cannot_append_to_old_journal` | dziennik z poprzedniej transakcji + para +x/−x → błąd przy INSERT |
@@ -1251,7 +1409,8 @@ Konto z kreatora (`actor_label="setup"`, `app/modules/setup.py:373`) nie ma twó
 | `test_quote_atomic_rejects_bad_input` | 0, ujemne, NaN, Inf, `float`, `bool` → `ValueError` |
 | `test_quote_atomic_keeps_global_decimal_context` | `getcontext().prec` i zaokrąglanie bez zmian po wywołaniu |
 | `test_format_xmr_twelve_places` | 1 → `0.000000000001`, 10^12 → `1.000000000000`, brak notacji `E` |
-| `test_load_defaults_and_clamps` | brak kluczy → wartości z §3.1; `confirmations_required=0` → 1 |
+| `test_load_defaults_and_clamps` | brak kluczy → wartości z §3.1 (także `witness_*`); `confirmations_required=0` → 1 |
+| `test_node_health_missing_or_stale_is_paused` | brak `payments.node_state` lub starszy niż 3 min → `unknown`, `intake_paused=True` |
 | `test_current_rate_missing_stale_held` | trzy kody `RateUnavailable` |
 | `test_update_policy_audits_and_alerts_critical` | audyt z listą pól, alert `critical`, brak commita w funkcji |
 | `test_settings_schema_has_no_payment_keys` | żaden klucz `SETTINGS_SCHEMA` nie zaczyna się od `payments.` |
@@ -1288,6 +1447,15 @@ Konto z kreatora (`actor_label="setup"`, `app/modules/setup.py:373`) nie ma twó
 | `test_tolerance_write_off` | tolerancja > 0: `settle` z `write_off`, suma 0 |
 | `test_extra_payment_after_confirmed` | `receipt` + `extra`, status bez zmian |
 | `test_every_decision_path_uses_allowed_edges` | wszystkie powyższe ścieżki ⊂ `INVOICE_TRANSITIONS` |
+| `test_no_evidence_stays_confirming_and_requests_witness` | `witness_required`, brak dowodu → `confirming`, `needs_witness`, flaga `witness_pending`, brak `receipt`/`settle` |
+| `test_stale_or_wrong_height_evidence_ignored` | dowód starszy niż `witness_max_age` albo `primary_height ≠ tx.height` → jak brak dowodu |
+| `test_one_of_two_txs_without_agree_not_counted` | liczy się tylko tx z `agree` |
+| `test_witness_conflict_reviews` | `conflict` → `manual_review(witness_conflict)`, alert |
+| `test_forked_blocks_confirmation_only` | `health.status='forked'` → brak `confirmed`, flaga `node_degraded`, `detected` nadal działa |
+| `test_height_change_before_counted_is_not_regression` / `test_height_change_after_counted_is_regression` | reguła §3.3 p. 5 |
+| `test_witness_not_required_counts_without_evidence` | `witness_required=False` (węzeł `self`) → zachowanie z master §7.1 |
+
+Testy `witness.judge`, `node_health.assess` i fałszywego `monerod` — 03 §8 (nie powtarzane tutaj).
 
 ### 6.5 `tests/test_payments_transitions.py`
 `test_invoice_transitions_match_spec`, `test_order_transitions_match_spec` (dokładne zbiory),
@@ -1297,7 +1465,7 @@ Konto z kreatora (`actor_label="setup"`, `app/modules/setup.py:373`) nie ma twó
 | Test | Sprawdza |
 |---|---|
 | `test_place_reserves_item_and_creates_created_invoice` | egzemplarz `reserved` z `reserved_order_id`, faktura `created`, kwota z kursu |
-| `test_place_refusals` (parametryzowany) | out_of_stock, inactive, hidden, unpriced, stale rate, limity klienta/produktu/globalny |
+| `test_place_refusals` (parametryzowany) | out_of_stock, inactive, hidden, unpriced, stale rate, limity klienta/produktu/globalny, `intake_paused` |
 | `test_place_last_item_single_commit_and_deferred_alert` | listener `after_commit` = 1; job `alert.notify` wypchnięty po commicie |
 | `test_place_concurrent_last_item` | dwa wątki, jeden egzemplarz → dokładnie jedno zamówienie |
 | `test_public_ref_format_and_token_hash_only` | regex `public_ref`; w bazie tylko SHA-256 tokenu `/o/` |
@@ -1324,6 +1492,9 @@ Konto z kreatora (`actor_label="setup"`, `app/modules/setup.py:373`) nie ma twó
 | `test_parallel_refresh_two_threads` | jeden dziennik `settle`, jeden job fulfill |
 | `test_contract_error_reviews_and_alerts` / `test_provider_unavailable_keeps_status` | — |
 | `test_expire_only_created_pending_without_tx` | `detected` nie wygasa; `created` → `failed` |
+| `test_expiry_held_while_node_unhealthy` | węzeł `lagging` albo `healthy` krócej niż `expiry_requires_healthy` → `pending` zostaje |
+| `test_refresh_enqueues_witness_check_once_per_window` | `needs_witness` → jeden job `payments.witness:{id}:{okno}`; drugi refresh w tym oknie nie dubluje |
+| `test_open_invoice_sets_expires_at_height_from_fresh_observation` | świeża obserwacja → `h + ceil(ttl/120 s)`; brak/stara → NULL |
 | `test_expiry_cancels_order_and_releases` | — |
 | `test_reconcile_orders_by_last_checked_and_batches` | `LIMIT`, `NULLS FIRST` |
 | `test_sweeper_repushes_never_started_job` / `test_sweeper_skips_job_in_backoff` | D-16 |
@@ -1382,7 +1553,7 @@ Konto z kreatora (`actor_label="setup"`, `app/modules/setup.py:373`) nie ma twó
 | D-4 | §4.2/§5: trigger tylko na `provider`/`integration_id` | też `order_id`, kwota, cena, kurs, konf., `address`/`external_id` po ustawieniu | te same argumenty insiderskie (S-3) dotyczą kwoty i adresu |
 | D-5 | §10: `users.created_by` | sprawdzanie łańcuchowo przez `audit_events` `user.created` | kolumny nie ma (F-4); audyt jest append-only i działa wstecz; kolumna wymagałaby backfillu i jest edytowalna. Uwaga: reguła jednopoziomowa jest łatwa do obejścia (A zakłada B, B zakłada C) — stąd łańcuch |
 | D-6 | §10: „Adres zwrotu podaje klient… → wniosek w panelu” | klient zapisuje adres na zamówieniu; wniosek (`requested_by`) zawsze składa operator | gdyby klient tworzył `payment_refunds`, `requested_by` byłby NULL i zasada dwóch osób znika |
-| D-7 | §8.1: bot sprzedaje produkty `bot_visible` | `file` niesprzedawalny w MVP | praca w toku wymaga `recipient_public_key` przy tworzeniu linku (F-23, `.docs/handoff/claude-ux-review-2026-12-12.md:7-11`); bot nie ma klucza PGP klienta. Decyzja właściciela po domknięciu `file` |
+| D-7 | §8.1: bot sprzedaje produkty `bot_visible` | `file` niesprzedawalny w MVP | `create_link` wymaga `recipient_public_key` dla `file` (F-23, `app/services/file_delivery.py:47-48`); bot nie ma klucza PGP klienta, a `gpg` w transakcji fulfillmentu trzymałby blokadę do 10 s (§4.2). Wariant „hasło losowe zamiast klucza” jest wciąż dyskusją (`.docs/handoff/claude-ux-review-2026-12-12.md:11-12`) — decyzja właściciela |
 | D-8 | §5: append-only tylko events/ledger | dodatkowo zakaz DELETE/TRUNCATE na `orders`, `payment_invoices`, `payment_transactions`, `payment_refunds` | to dane finansowe; żadna ścieżka aplikacji ich nie kasuje; reset platformy i tak odmawia (§4.4) |
 | D-9 | §5: „NOT VALID, potem VALIDATE, z `lock_timeout`” | wykonane, ale w jednej transakcji nie skraca blokady | F-7; przy 8 wierszach bez znaczenia; przy dużej tabeli `VALIDATE` musiałoby pójść do osobnej rewizji z `transaction_per_migration=True` lub `autocommit_block()` |
 | D-10 | §7.3: „`SELECT invoice FOR UPDATE`” | najpierw `orders`, potem faktura | jedna globalna kolejność blokad; `fulfill`, anulowanie i rozliczenie blokują zamówienie — odwrotna kolejność w `check_invoice` dawałaby deadlocki |
@@ -1395,17 +1566,28 @@ Konto z kreatora (`actor_label="setup"`, `app/modules/setup.py:373`) nie ma twó
 | D-17 | §12: rozliczenie niedopłaty „druga osoba (jak przy zwrotach)” | w MVP tylko rozliczenie pełnej kwoty; niedopłata → odrzucenie albo osobna tabela zatwierdzeń później | master nie ma struktury na oczekujące zatwierdzenie rozliczenia; budowanie jej z `payment_events` byłoby kruche |
 | D-18 | §10: walidacja checksum base58 | wymaga Keccak-256 | brak w zależnościach (F-27); `hashlib.sha3_256` to inny algorytm. Decyzja: `pycryptodome` (nowa zależność) albo własna Keccak-f[1600] (~60 linii + wektory testowe). Rekomenduję własną implementację z wektorami z dokumentacji Monero — bez nowej zależności |
 | D-19 | §5: „`refund_liability` ≥ suma wniosków `approved` + `sent`” | ≥ suma `requested` + `approved` | dziennik `refund_sent` już zmniejsza zobowiązanie; liczenie `sent` drugi raz dawałoby fałszywe naruszenie |
-| D-20 | §1.3 p. 8, §19 R-12: „RQ używa pickle” | w toku jest utwardzenie (`app/jobs/rq_safety.py`, JSON + allow-lista) | stan drzewa 2026-12-13 (F-24); po commicie właściciela R-12 do aktualizacji w masterze |
-| D-21 | §1.3 p. 7 | — | potwierdzam: `0013` musi być gotowa przed `0014`; dodatkowo `create_link` dostanie `recipient_public_key`, więc refaktor §4 idzie **po** jej zmianach w `app/services/delivery.py` |
+| D-20 | §1.3 p. 8, §19 R-12: „RQ używa pickle” | część „pickle” R-12 jest nieaktualna | `app/jobs/rq_safety.py` (JSON + allow-lista callable) jest w commicie `1727b13` (F-24); w R-12 zostaje sieć `internal` |
+| D-21 | §1.3 p. 7: „`0013` nie istnieje” | `0013` istnieje (F-28) | faza 0.5 wykonana; refaktor §4 startuje od obecnego `create_link` z gałęzią `file` |
 | D-22 | brak | `platform_reset` musi odmawiać przy zamówieniach | F-17; bez tego reset kończy się błędem FK w połowie (cała transakcja wycofana, ale komunikat byłby 500) |
+
+**Względem `03-monero-node-access.md`** (dokument 03 nie został zmieniony):
+
+| # | 03 | Ten dokument | Dlaczego |
+|---|---|---|---|
+| D-23 | §4.8: „`check_invoice` bez zmian: `FOR UPDATE` faktury” | blokada zamówienia, potem faktury | ta sama globalna kolejność blokad co D-10; nie zmienia przepływu 03 (świadek i tak działa bez blokad) |
+| D-24 | §4.8: reorg (zmiana wysokości) unieważnia dowód → nowe sprawdzenie | zgoda dla tx jeszcze niepoliczonej; dla tx już policzonej (po `receipt`) → `manual_review(regression)` | po zaksięgowaniu wpłaty i ewentualnej dostawie automatyczne „odliczenie” jest niemożliwe (ledger append-only, dostawa nieodwracalna) — potrzebna decyzja człowieka. Wcześniejsza wersja tego dokumentu traktowała **każdą** zmianę wysokości jako regresję — to było za ostre (krótkie reorgi przy 1–2 konf. są normalne) i zostało poprawione |
+| D-25 | §4.10: dowód w `payment_witness_checks` + `witness_*` w `payment_transactions` | przyjęte w całości; dodatkowo CHECK-i formatu (`reason`, `witness_top_hash`, `jsonb_typeof(txs)`) i niezmienność `tx_hash`/`amount_atomic`/`invoice_id` w tym samym triggerze set-once | spójność z D-4; zmiana kwoty tx i tak jest regresją, baza ma to wymuszać |
+| D-26 | §7.1: `wallet_height` z `/health` „jeśli jest” | `expires_at_height` z `monero_node_observations` (węzeł główny, świeża obserwacja) | 03 dostarcza wysokość przez sondę; to zamyka otwarte pytanie z §3.3. Źródło to węzeł główny (niezaufany) — dlatego wysokość jest tylko jednym z warunków „na czas” (D-14) |
+| D-27 | §5.1: stan zbiorczy w `app_settings['payments.node_state']` | czytany przez `policy.node_health()` fail-closed (brak/stary → pauza) | 03 nie mówi, co zrobić, gdy sonda nigdy nie zapisała stanu; bez tej reguły świeża instalacja przyjmowałaby płatności bez żadnej wiedzy o węźle |
 
 ---
 
 ## 8. Założenia, otwarte pytania, czego nie zweryfikowano
 
-- **[Z] Źródło wysokości łańcucha** dla `expires_at_height` — do ustalenia z projektem dostępu do węzłów;
-  do tego czasu reguła czasowa (D-14). Brak własnego `monerod` zwiększa wagę kontroli monotoniczności
-  (§3.3 p. 5) — zdalny węzeł może pokazać inny stan; to nie zmienia schematu.
+- **Wysokość łańcucha** dla `expires_at_height` — propozycja D-26 (z sondy 03); wymaga akceptacji autora 03.
+  Brak własnego `monerod` jest obsłużony przez świadka (03) — schemat z §1 już go zawiera.
+- **[Z]** Wymagany świadek (`witness_required=true`) oznacza, że bez działającej puli świadków **żadne**
+  zamówienie nie zostanie dostarczone automatycznie (03 §4.5) — to świadoma decyzja 03, nie tego dokumentu.
 - **[Z] Kontrakt MoneroPay** (pola, łączenie wyjść tej samej tx na jeden subaddress) — z master §1.4; od
   wyniku fazy 3 zależy, czy klucz `uq_payment_tx_provider_hash_address` potrzebuje indeksu wyjścia.
 - **[Z]** Użytkownik bazy testowej jest właścicielem tabel (potrzebne do `DISABLE TRIGGER USER`, §4.7).

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prove a backup can be restored: load it into a throwaway database, check it, drop the copy.
 # Never touches the live database.
-#   bash scripts/restore_test.sh                    # newest backups/hub_*.dump, scratch db in five_sim_api_db
+#   bash scripts/restore_test.sh                    # newest backups/hub_*.dump, scratch db in platform-db-1
 #   bash scripts/restore_test.sh backups/hub_X.dump
 #   TARGET=waf DB_CONTAINER=platform-waf-db-1 bash scripts/restore_test.sh   # WAF panel database (v2)
 #   RESTORE_IN=throwaway bash scripts/restore_test.sh <file>   # separate postgres container, no network,
@@ -22,7 +22,7 @@ cd "$(dirname "$0")/.."
 
 TARGET="${TARGET:-hub}"
 case "$TARGET" in
-  hub) default_container=five_sim_api_db ;;
+  hub) default_container=platform-db-1 ;;   # legacy v1 stack: DB_CONTAINER=five_sim_api_db
   waf) default_container=platform-waf-db-1 ;;
   *) echo "TARGET must be hub or waf" >&2; exit 2 ;;
 esac

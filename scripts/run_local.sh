@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the hub from the local venv against the dev containers (no image build, no Docker Hub needed).
-#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db redis
+# The dev db is its own empty volume (5sim-dev_postgres_data), not the real hub data of the platform stack.
+#   docker compose -f docker-compose.dev.yml up -d
 #   bash scripts/run_local.sh            # web on http://127.0.0.1:5000 + worker + scheduler
 #   bash scripts/run_local.sh web        # web only
 #   bash scripts/run_local.sh shop       # Client Hub only (HUB_ROLE=shop) on http://127.0.0.1:5001

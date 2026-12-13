@@ -1,0 +1,159 @@
+# LEGACY single-node stack (v1, Compose project "5sim-api") - ROLLBACK ONLY. The main stack is
+# infrastructure v2 (root docker-compose.yml, project "platform"). Content unchanged from the former
+# root docker-compose.yml except `name:` and this header. Run it from the repository root with
+# --project-directory so the relative paths (build ., .env, ./sessions) keep resolving from the root:
+#
+#   docker compose --project-directory . -f infra/legacy/docker-compose.v1.yml up -d --build
+#
+# DATA SAFETY: this stack's `db` and the platform stack's `db` use the SAME data volume
+# (5sim-api_postgres_data). Never run both: two PostgreSQL servers on one data directory corrupt it.
+# Rollback = `bash scripts/backup.sh`, `docker compose stop` (platform, repository root), then the
+# command above. Redis is a different volume (5sim-api_redis_data vs platform_redis_data): queued RQ
+# jobs do not move between the stacks.
+# Only the web (panel) and shop ports are published, on 127.0.0.1. Development databases for pytest
+# live in docker-compose.dev.yml (own project and volumes), not here.
+name: 5sim-api
+
+x-app: &app
+  build: .
+  image: operations-hub:latest
+  env_file: .env
+  environment:
+    POSTGRES_HOST: db
+    REDIS_HOST: redis
+    FLASK_ENV: ${FLASK_ENV:-production}
+  restart: unless-stopped
+  networks: [internal]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  migrate:
+    <<: *app
+    command: ["flask", "db", "upgrade"]
+    restart: "no"
+
+  web:
+    <<: *app
+    networks: [internal, egress]
+    ports:
+      - "127.0.0.1:${WEB_PORT:-5000}:5000"
+    volumes:
+      - hub_backups:/app/backups
+      # Encrypted Telegram session backups (ADR-011) land in ./sessions on the host. The container
+      # user is uid 10001: give it write access once with `bash scripts/prepare_sessions_dir.sh`.
+      - ./sessions:/app/sessions
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Client Hub (stage 7, ADR-012): the public shop on its own port, same image, database and Redis.
+  # HUB_ROLE=shop registers the catalogue, contact page and /d/* buyer pages only - no panel, no
+  # /api/v1, no login. Map the shop domain to this port in the reverse proxy; keep the panel (web)
+  # behind the VPN or an allowlist. No volumes: the shop reads no backups and no session files.
+  shop:
+    <<: *app
+    networks: [internal, egress]
+    environment:
+      POSTGRES_HOST: db
+      REDIS_HOST: redis
+      FLASK_ENV: ${FLASK_ENV:-production}
+      HUB_ROLE: shop
+      # The shop sits behind the public reverse proxy (one hop): trust its X-Forwarded-For so the
+      # per-IP limits see buyers, not the proxy. The panel keeps its own TRUSTED_PROXIES from .env.
+      TRUSTED_PROXIES: ${SHOP_TRUSTED_PROXIES:-1}
+    ports:
+      - "127.0.0.1:${SHOP_PORT:-5001}:5000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    networks: [internal, egress]
+    command: ["flask", "jobs", "worker"]
+    volumes:
+      - hub_backups:/app/backups
+      # Encrypted Telegram session backups (ADR-011) land in ./sessions on the host. The container
+      # user is uid 10001: give it write access once with `bash scripts/prepare_sessions_dir.sh`.
+      - ./sessions:/app/sessions
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker-telegram:
+    <<: *app
+    networks: [internal, egress]
+    command: ["flask", "jobs", "worker", "--queue", "telegram"]
+    volumes:
+      - hub_backups:/app/backups
+      # Encrypted Telegram session backups (ADR-011) land in ./sessions on the host. The container
+      # user is uid 10001: give it write access once with `bash scripts/prepare_sessions_dir.sh`.
+      - ./sessions:/app/sessions
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  scheduler:
+    <<: *app
+    command: ["flask", "jobs", "scheduler"]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  db:
+    image: postgres:16-alpine
+    container_name: five_sim_api_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: five_sim_api_redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command: ["sh", "-c", "[ -n \"$$REDIS_PASSWORD\" ] || { echo 'REDIS_PASSWORD is required'; exit 1; }; exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
+    volumes:
+      - redis_data:/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+networks:
+  # Data tier: db and redis live only here. internal: true gives it no route to the internet, so
+  # a compromised database or Redis container cannot call out, and migrate/scheduler have no egress.
+  internal:
+    internal: true
+  # Published ports and outbound calls (webhooks, Telegram, 5SIM, CoinGecko): web, shop and workers.
+  egress:
+
+volumes:
+  postgres_data:
+  redis_data:
+  hub_backups:

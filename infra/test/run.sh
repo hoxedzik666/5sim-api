@@ -148,7 +148,10 @@ dc() {
         -f "$REPO/infra/compose.yml" -f "$REPO/infra/test/compose.test.yml" "${extra[@]}" "$@"
 }
 cname() { printf '%s-%s-1' "$PROJECT" "$1"; }
-rand_hex() { python3 -c "import secrets,sys; print(secrets.token_hex(int(sys.argv[1])), end='')" "${1:-32}"; }
+# Generators shared with the permanent local install (infra/local/bootstrap.sh).
+# shellcheck source=infra/lib/material.sh
+. "$REPO/infra/lib/material.sh" || { echo "run.sh: cannot load infra/lib/material.sh" >&2; exit 2; }
+rand_hex() { mat_rand_hex "${1:-32}"; }
 
 # ═══════════════════════════════════════════════════════════════════════════════════ build
 cmd_build() {
@@ -190,10 +193,9 @@ EOF
 
 # ═══════════════════════════════════════════════════════════════════════════════════ prepare
 write_secret() { # name value  (mode 0444: every container uid that mounts it must read it)
-    printf '%s' "$2" > "$V2TEST_DIR/secrets/$1"
-    chmod 0444 "$V2TEST_DIR/secrets/$1"
+    mat_write_secret "$V2TEST_DIR/secrets" "$1" "$2"
 }
-fernet() { python3 -c "import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode(), end='')"; }
+fernet() { mat_fernet; }
 
 # Every secret file of compose.test.yml; ensure_secrets writes only the missing ones (refresh keeps the
 # existing values, so running containers and stored hashes stay valid).
@@ -202,46 +204,28 @@ SECRET_NAMES=(hub_db_password hub_redis_password waf_db_password waf_panel_db_pa
               waf_redis_gateway_password waf_redis_mgmtgw_password waf_redis_publisher_password waf_redis_panel_password
               waf_redis_sink_password waf_panel_secret_key infra_admin_secret_key infra_status_token)
 ensure_secrets() {
-    local n
-    for n in "${SECRET_NAMES[@]}"; do
-        [[ -s $V2TEST_DIR/secrets/$n ]] || write_secret "$n" "$(rand_hex 32)"
-    done
-    [[ -s $V2TEST_DIR/secrets/waf_panel_fernet_key ]] || write_secret waf_panel_fernet_key "$(fernet)"
-    [[ -s $V2TEST_DIR/secrets/infra_admin_fernet_key ]] || write_secret infra_admin_fernet_key "$(fernet)"
-    [[ -s $V2TEST_DIR/secrets/tunnel_token ]] || write_secret tunnel_token "v2test-unused"
+    mat_ensure_hex_secrets "$V2TEST_DIR/secrets" "${SECRET_NAMES[@]}" || die "secret generation failed"
+    mat_ensure_fernet_secrets "$V2TEST_DIR/secrets" waf_panel_fernet_key infra_admin_fernet_key \
+        || die "Fernet key generation failed"
+    mat_ensure_fixed_secret "$V2TEST_DIR/secrets" tunnel_token "v2test-unused" || die "tunnel_token placeholder failed"
 }
 
 gen_apps_json() {
     # Test app registry: the example registry with PUBLIC_HOST. With V2TEST_BROWSE=1 the shop also
     # answers as shop.localhost (browsers resolve *.localhost to 127.0.0.1 without /etc/hosts), so
     # http://shop.localhost:$BROWSE_PORT/ opens it through the WAF.
-    python3 - "$REPO/waf/apps/apps.example.json" "$V2TEST_DIR/apps.json" "$PUBLIC_HOST" "$BROWSE" <<'PY'
-import json, sys
-doc = json.load(open(sys.argv[1]))
-for app in doc["apps"]:
-    if app["id"] == "hub":
-        app["hosts"] = [sys.argv[3]] + (["shop.localhost"] if sys.argv[4] == "1" else [])
-json.dump(doc, open(sys.argv[2], "w"), indent=1)
-PY
-    chmod 0644 "$V2TEST_DIR/apps.json"
+    local -a hosts=("$PUBLIC_HOST")
+    [[ $BROWSE == 1 ]] && hosts+=(shop.localhost)
+    mat_gen_apps_json "$REPO/waf/apps/apps.example.json" "$V2TEST_DIR/apps.json" "${hosts[@]}" \
+        || die "apps.json generation failed"
 }
 
 gen_mgmt_conf() {
     # mgmt nginx.conf: the real file plus ONE allow line per server for the mgmt-ingress bridge
     # gateway (userland proxy source address). Everything else byte-identical (checked below).
-    python3 - "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" <<'PY2'
-import re, sys
-src = open(sys.argv[1]).read()
-out = re.sub(r"^([ \t]*)allow 10\.66\.0\.0/24;$",
-             lambda m: m.group(0) + "\n" + m.group(1) + "allow 172.30.7.1;   # v2test only: loopback client via the userland proxy",
-             src, flags=re.M)
-open(sys.argv[2], "w").write(out)
-PY2
-    chmod 0644 "$V2TEST_DIR/mgmt-nginx.conf"
-    local wg_allows; wg_allows=$(grep -c -E '^[[:space:]]*allow 10\.66\.0\.0/24;$' "$REPO/infra/mgmt/nginx.conf" || true)
-    [[ $wg_allows -ge 1 ]] || die "mgmt nginx.conf: no WireGuard allow line found"
-    [[ $(diff "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" | grep -c '^>') == "$wg_allows" ]] \
-        || die "mgmt nginx.conf test copy: expected exactly $wg_allows added allow lines (one per server)"
+    # The generator checks the diff: exactly one added allow line per server, nothing else.
+    mat_gen_mgmt_conf "$REPO/infra/mgmt/nginx.conf" "$V2TEST_DIR/mgmt-nginx.conf" 172.30.7.1 \
+        "v2test only: loopback client via the userland proxy" || die "mgmt nginx.conf test copy failed"
 }
 
 # Regenerate what is derived from the repository (apps.json, the mgmt nginx.conf copy) and add missing

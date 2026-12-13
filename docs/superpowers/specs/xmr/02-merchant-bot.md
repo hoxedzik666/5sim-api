@@ -3,11 +3,16 @@
 > **Status: PROJEKT, bez kodu (2026-12-13).** Rozwija §8 projektu nadrzędnego
 > `docs/superpowers/specs/2026-12-12-xmr-payment-gateway-design.md` (rewizja 2; dalej „MS”), z uwzględnieniem
 > §7.3–7.4 (fulfillment, link), §14 (zagrożenia) i §20 (rejestr przeglądu). Żaden plik aplikacji nie został
-> zmieniony, nic nie zainstalowano. Odwołania `plik:linia` dotyczą **drzewa roboczego z 2026-12-13**
-> (część plików ma niezacommitowane zmiany właściciela, np. `app/jobs/core.py`, `app/models.py`).
+> zmieniony, nic nie zainstalowano. Odwołania `plik:linia` dotyczą stanu po commicie `1727b13`
+> (2026-12-13; `app/jobs/rq_safety.py` i sieć `internal: true` są już w repozytorium).
+>
+> **Rewizja 2 (2026-12-13):** uzgodnione z `01-backend-data-model-and-services.md` (dalej „01”: API
+> `orders.place`, `orchestrator.open_invoice/cancel_invoice`, adres zwrotu na zamówieniu, `validate_address`)
+> i `03-monero-node-access.md` (dalej „03”: kolejka `payments` w `worker-payments`, flaga `witness_pending`,
+> pauza przyjmowania); numery linii przeliczone.
 >
 > Poza zakresem: dostęp do węzła Monero (decyzja właściciela 2026-12-13: na razie bez własnego `monerod`;
-> projektuje to kto inny), adapter MoneroPay, ledger, maszyny stanów faktury/zamówienia (MS §5–7).
+> projektuje 03), adapter MoneroPay, ledger, maszyny stanów faktury/zamówienia (MS §5–7, 01).
 > Ten dokument definiuje **kontrakty**, których bot od nich potrzebuje (§11).
 
 ---
@@ -19,10 +24,11 @@
    timeout jako krotka `(connect, read)` i opcjonalny upload multipart (`files=`); błędy zwracają
    `error_code` i `retry_after`.
 3. Jedna instancja: lock w Redis (TTL 60 s, odnawiany co ≤ 20 s, WATCH/MULTI zamiast Lua) **plus** fencing
-   token w Postgresie (`bot_runner_state.fence`) sprawdzany jako pierwsza instrukcja każdej transakcji.
-   Offset w tej samej transakcji co efekty update'u → efekty w bazie dokładnie raz.
-4. Bot **nie rozmawia z MoneroPay** — fakturę otwiera job `payments.open_invoice` w workerze (rozbieżność R-2
-   z MS §13). Bot nie potrzebuje sieci `payments` ani `MONEROPAY_URL`.
+   token w Postgresie (`bot_runner_state.fence`). Offset i `bot_updates` zapisywane w transakcji z warunkiem
+   fence **po** wykonaniu akcji; każda akcja mutująca jest idempotentna (klucz per kliknięcie), więc
+   powtórzony update nie dubluje skutków, a utracony nie gubi kliknięcia (§3.5).
+4. Bot **nie rozmawia z MoneroPay** — `open_invoice` i `cancel_invoice` z 01 wykonują joby na kolejce
+   `payments` (`worker-payments` z 03). Bot: sieci `internal` + `egress`, bez `payments` i `MONEROPAY_URL`.
 5. Komunikaty asynchroniczne: job `bot.notify(order_id, event)`; renderuje zawsze **aktualny stan z bazy**,
    serializowany per zamówienie blokadą doradczą Postgresa. Edycje są ciche (Telegram nie powiadamia
    o edycji), więc zdarzenia wymagające uwagi klienta wysyłają **nową** wiadomość.
@@ -31,6 +37,9 @@
 7. Teksty przez nowy `i18n.t_for(lang, key, **kw)` (dzisiejsze `t()` wymaga kontekstu żądania).
 8. Limity przez `ratelimit.hit` z nowym trybem `fixed=True` (dzisiejsze `hit` przesuwa okno przy każdym
    trafieniu — dla „10 zamówień/h” to blokada na stałe przy regularnym ruchu).
+9. Weryfikacja świadkiem (03): faktura w `confirming` z flagą `witness_pending` → status „czekamy na niezależną
+   weryfikację”, bez obietnicy dostawy; po 15 min komunikat „opóźnione potwierdzenia”. Pauza przyjmowania (03
+   §5.4) → `bot.order.payments_paused`; wstrzymane wygaszanie → status „termin minął, sprawdzam”.
 
 ---
 
@@ -53,7 +62,7 @@ class Config:
     def validate(self) -> None:
         ...  # istniejące kontrole bez zmian
         if self.PAYMENTS_ENABLED or self.HUB_ROLE == "bot":
-            # worker (bot.notify) i bot budują linki bez kontekstu żądania (delivery.py:319-321)
+            # worker (bot.notify) i bot budują linki bez kontekstu żądania (delivery.py:347-349)
             if not self.PUBLIC_BASE_URL:
                 raise RuntimeError("PUBLIC_BASE_URL is required when payments or the bot are enabled")
             if self.APP_ENV == "production" and not self.PUBLIC_BASE_URL.startswith("https://"):
@@ -113,16 +122,21 @@ Wzorzec: grupa `jobs` w `_register_cli` (`app/__init__.py:172-209`) — lazy imp
 
 - `scripts/run_local.sh`: nowy tryb `bash scripts/run_local.sh bot` → `HUB_ROLE=bot exec "$PY" -m flask bot run`
   (wzorem trybu `shop`, `scripts/run_local.sh:19-21`); **nie** w trybie domyślnym `all` (wymaga tokenu).
-- Compose (`docker-compose.payments.yml`, właściciel: infra): usługa `bot`, `command: ["flask","bot","run"]`,
-  `healthcheck: disable: true` jak `worker`/`scheduler` (`docker-compose.yml:69-70,92-93`) — zdrowie mierzy
+- Compose (`docker-compose.payments.yml`, właściciel: infra/04): usługa `bot`, `command: ["flask","bot","run"]`,
+  `networks: [internal, egress]` jak `worker` (`docker-compose.yml:65`; `internal` ma już `internal: true`,
+  ruch wychodzący do Telegrama idzie przez `egress`, `:135-141`), **bez** sieci `payments` i sieci węzłów (03),
+  `healthcheck: disable: true` jak `worker`/`scheduler` (`docker-compose.yml:72-73,96-97`) — zdrowie mierzy
   heartbeat w bazie (§3.7), `stop_grace_period: 20s`.
+- Joby, które bot zleca, wykonują dwa różne workery: `payments.open_invoice`/`payments.cancel_invoice`/
+  `payments.check_invoice` — kolejka `payments` (`worker-payments`, 03; ma dostęp do MoneroPay, **nie ma**
+  egressu), `bot.notify` — kolejka domyślna (`worker`, ma `egress` do Telegrama).
 
 ### 1.5 Minimalne środowisko procesu bota
 
 `POSTGRES_*`, `REDIS_*`, `APP_ENCRYPTION_KEY` (odszyfrowanie tokenu i adresów zwrotu), `PUBLIC_BASE_URL`,
 `HUB_ROLE=bot`, **`FLASK_SECRET_KEY`** (wymagany przez `validate()`, `app/config.py:122-123`; bot nie używa
-sesji ani CSRF, więc dostaje **własną losową wartość**, nie klucz panelu), `PAYMENTS_ENABLED`, sieć Monero
-(§6.3). Bez `MONEROPAY_URL`, SMTP, 5SIM, `TELEGRAM_API_ID/HASH`. Uwaga: `APP_ENCRYPTION_KEY` otwiera też
+sesji ani CSRF, więc dostaje **własną losową wartość**, nie klucz panelu), `PAYMENTS_ENABLED`, sieć adresów
+Monero (`mainnet|stagenet`, do walidacji adresu zwrotu, §4.6). Bez `MONEROPAY_URL`, SMTP, 5SIM, `TELEGRAM_API_ID/HASH`. Uwaga: `APP_ENCRYPTION_KEY` otwiera też
 payloady magazynu — ryzyko B-1 w §13.
 
 ---
@@ -305,7 +319,7 @@ WATCH/MULTI zamiast skryptu Lua — `fakeredis` w testach nie ma `lupa` (sprawdz
 compare-and-set jest ta sama. Błąd Redisa przy `renew` = utrata locka (fail-closed): runner przestaje
 przetwarzać i wraca do `acquire()`.
 
-**Fencing** (MS §8.2, S-12): każda transakcja runnera zaczyna się od
+**Fencing** (MS §8.2, S-12): każda transakcja runnera, która zapisuje offset lub `bot_updates`, zaczyna się od
 
 ```sql
 UPDATE bot_runner_state SET update_offset = :next, heartbeat_at = now() WHERE id = 1 AND fence = :my_fence
@@ -313,9 +327,10 @@ UPDATE bot_runner_state SET update_offset = :next, heartbeat_at = now() WHERE id
 
 `rowcount == 0` → `LostFence`: rollback, porzucenie locka, powrót do `acquire()`. Ta instrukcja bierze blokadę
 wiersza, więc nowy właściciel (który w `acquire()` robi `fence + 1`) czeka na koniec transakcji starego —
-transakcje linearyzują się na tym wierszu; po inkrementacji stary poller nie zapisze już nic. Fencing chroni
-**efekty w bazie**; wysyłek do Telegrama nie da się ogrodzić — w najgorszym razie użytkownik dostanie jedną
-zdublowaną odpowiedź ekranową (bez skutków biznesowych).
+transakcje linearyzują się na tym wierszu; po inkrementacji stary poller nie przesunie już offsetu ani nie
+odnotuje update'u. Serwisy z 01 (`orders.place`, `orders.store_refund_address`, `create_job` + commit) commitują
+same, więc fencing **nie** obejmuje ich zapisów — chroni je idempotencja per kliknięcie (§3.5). Wysyłek do
+Telegrama nie da się ogrodzić — w najgorszym razie użytkownik dostanie jedną zdublowaną odpowiedź ekranową.
 
 ### 3.4 Pętla
 
@@ -346,41 +361,62 @@ def run(self, once=False) -> int:
 `offset=None` przy pierwszym starcie (Telegram oddaje oczekujące ≤ 24 h). `_valid` odrzuca element bez
 całkowitego `update_id`; offset i tak przesuwa się za największy poprawny `update_id` z partii.
 
-### 3.5 Przetwarzanie jednego update'u (dokładnie raz w bazie)
+### 3.5 Przetwarzanie jednego update'u (co najmniej raz + idempotencja = skutki raz)
+
+01 projektuje usługi z **własnym, jednym commitem** (`orders.place`: „JEDEN commit”, `store_refund_address`:
+„Commit”, `orchestrator.*`). Runner nie może więc objąć ich swoją transakcją. Kolejność:
 
 ```python
 def _process(self, upd):
     nxt = upd["update_id"] + 1
+    uid = upd["update_id"]
     try:
-        with tx():                                        # jedna transakcja
+        if _seen(uid):                                    # SELECT 1 FROM bot_updates WHERE update_id = :u
+            outcome = Outcome.empty()
+        else:
+            outcome = router.handle(upd)                  # akcje: usługi 01 (własny commit, idempotentne),
+                                                          # create_job + commit (klucz idempotencji),
+                                                          # zapisy bota (bot_customers, bot_order_messages)
+        with tx():                                        # finalizacja
             self._fence_update(nxt)                       # §3.3, pierwsza instrukcja
-            fresh = db.session.execute(text(
-                "INSERT INTO bot_updates (update_id, received_at) VALUES (:u, now()) "
-                "ON CONFLICT DO NOTHING RETURNING update_id"), {"u": upd["update_id"]}).first()
-            outcome = router.handle(upd) if fresh else Outcome.empty()   # bez commitów w środku
+            _insert_bot_update(uid)                       # ON CONFLICT DO NOTHING
         # COMMIT
     except LostFence:
-        self._lost(); return
+        self._lost(); return                              # akcje (idempotentne) mogły się wykonać — OK
     except (OperationalError, LimiterUnavailable):
-        db.session.rollback(); self.backoff.sleep(); raise _RetryBatch   # offset nie ruszony
+        db.session.rollback(); self.backoff.sleep(); raise _RetryBatch   # offset nie ruszony → powtórka
     except Exception:
         db.session.rollback()
-        log.exception("bot update failed", extra={"update_id": upd["update_id"]})   # bez treści update'u
+        log.exception("bot update failed", extra={"update_id": uid})   # bez treści update'u
         with tx():                                        # trujący update: odnotuj i idź dalej
-            self._fence_update(nxt); _insert_bot_update(upd["update_id"])
+            self._fence_update(nxt); _insert_bot_update(uid)
         outcome = Outcome.error_reply(upd)                # bot.error
     self.offset = nxt
-    self._deliver(outcome)                                # wysyłki + hooki po commicie (§3.6)
+    self._deliver(outcome)                                # wysyłki + hooki + push (§3.6)
 ```
 
-- Router i serwisy wołane z routera **nie commitują** (wymóg dla `orders.*`, `refunds.*`, §11).
-- `Outcome` = lista odpowiedzi (`Reply(method, chat_id, message_id?, Rendered)`), `answer_callback`, joby do
-  `push()` i hooki (`refresh_invoice_message(order_id)`).
-- Kolejność po commicie: `answer_callback` → odpowiedzi ekranowe → hooki → `push(job)` (push **po** edycji
-  ekranu, żeby worker nie wyprzedził runnera — §6.4).
-- Awaria między COMMIT a wysyłką: brak odpowiedzi na to kliknięcie (użytkownik klika ponownie); job
-  `queued` bez pusha podnosi sweeper (§11, rozbieżność R-12).
+**Każda akcja mutująca musi być idempotentna względem powtórzonego update'u** (powtórka zdarza się po awarii
+między akcją a finalizacją albo po utracie fence przez starego pollera):
 
+| Akcja | Klucz idempotencji |
+|---|---|
+| `cfm` (zamówienie) | `orders.external_ref = f"tg:{telegram_user_id}:{message_id}"` + `UNIQUE(channel, external_ref)` (01 `uq_orders_channel_external_ref`) — `place` przy konflikcie zwraca istniejące zamówienie (wymóg wobec 01, §11) |
+| zlecenie `payments.open_invoice` | `payments.open_invoice:{order_id}` |
+| `cny` (anulowanie) | job `payments.cancel_invoice` z kluczem `payments.cancel:{invoice_id}` |
+| `ref` (odśwież) | `payments.check_invoice:{inv}:{ts // 15}` (klucz z 01 §3.7) |
+| `rlk` (link ponownie) | `bot.notify:{o}:link_resend:{ts // 600}` |
+| `rfy` (adres zwrotu) | zapis tej samej wartości jest idempotentny |
+| `lng`, upsert klienta, `bot_order_messages` | `UPSERT`/`ON CONFLICT DO NOTHING` |
+
+- Odczyt `_seen` przed akcją pomija update'y już sfinalizowane; wyścig dwóch pollerów (przy utracie locka)
+  kończy się na idempotencji akcji i na fence w finalizacji.
+- `Outcome` = lista odpowiedzi (`Reply(method, chat_id, message_id?, Rendered)`), `answer_callback`, joby do
+  `push()` (utworzone i zacommitowane w akcji, **jeszcze niewypchnięte**) i hooki
+  (`refresh_invoice_message(order_id)`).
+- Kolejność po finalizacji: `answer_callback` → odpowiedzi ekranowe → hooki → `push(job)` (push **po** edycji
+  ekranu, żeby worker nie wyprzedził runnera — §6.4).
+- Awaria po finalizacji, przed wysyłką: brak odpowiedzi na to kliknięcie (użytkownik klika ponownie — akcja
+  idempotentna); job `queued` bez pusha podnosi sweeper (§11, rozbieżność R-12).
 ### 3.6 Wysyłka odpowiedzi
 
 - `retry_after ≤ 5 s` → jedno ponowienie po odczekaniu; większe → odpowiedź porzucona (log `bot.reply_dropped`);
@@ -451,14 +487,14 @@ pre-regex     := ^v1:([a-z]{2,4}):([A-Za-z0-9-]{1,16})$
 | `rfy` | `REF` | zapisz podany adres zwrotu |
 | `rlk` | `REF` | wyślij link ponownie |
 
-`REF := [A-Z0-9-]{4,16}` (format `public_ref` z MS §5, np. `HB-7KQ2M9`). Prefiks `v1` pozwala zmienić format
+`REF := HB-[0-9A-HJKMNP-TV-Z]{8}` (dokładnie CHECK `ck_orders_public_ref` z 01, np. `HB-7KQ2M9AB`; 11 znaków). Prefiks `v1` pozwala zmienić format
 bez interpretowania starych przycisków: nieznana wersja/akcja/argument → `answer_callback(bot.stale)`.
 `callback_data` to dane od klienta (zmodyfikowany klient może wysłać cokolwiek) — każda akcja ponownie
 sprawdza uprawnienia i stan w bazie.
 
 **Identyfikatory produktów w `callback_data`.** MS §8.2 zabrania sekwencyjnych id — to dotyczy zamówień
 (IDOR). Produkty widoczne w bocie są publiczne; każda akcja `prd/buy/cfm` sprawdza
-`bot_visible ∧ is_active ∧ price_usd IS NOT NULL ∧ kind ∈ BOT_KINDS`, więc ukryty produkt odpowiada
+`policy.sellable(product, pol, channel="telegram") is None` (01 §3.1: aktywny, `bot_visible`, cena > 0, rodzaj sprzedawalny), więc ukryty produkt odpowiada
 `bot.not_found`. Id ujawnia najwyżej liczbę produktów (rozbieżność R-11).
 
 **Własność zamówienia (IDOR):** akcje z `REF`:
@@ -488,12 +524,13 @@ Parser: `^/([a-z]{2,10})(?:@([A-Za-z0-9_]{5,32}))?(?:\s+(\S{1,64}))?$`; sufiks `
 | Menu (`/start`, `home`) | `bot_customers.language`; `app_settings['bot.welcome_pl'/'bot.welcome_en']` (puste → `bot.welcome`); `bot.sales_enabled` | [Katalog `cat:0`] [Moje zamówienia `ords:0`] [Pomoc `hlp:-`] |
 | Katalog (`cat:n`) | `products` z warunkiem §4.1, `ORDER BY name, id`, 8 na stronę; dostępność jak `shop.catalog()` (`app/services/shop.py:35-48`: `STOCKED_KINDS` + istnienie `available`) — tylko tak/nie, nigdy liczba sztuk | 1 produkt = 1 wiersz `prd:<id>`; [‹ `cat:n-1`] [› `cat:n+1`]; [Menu] |
 | Produkt (`prd:id`) | `name`, `shop_description` (escape, ≤ 800 znaków), `price_usd`, `ui_helpers.xmr_price()` (`app/common/ui_helpers.py:231-244`, ≈ 4 miejsca, data kursu), dostępność | [Kup za XMR `buy:id`] (tylko gdy dostępny i `sales_enabled`) [Wstecz `cat:0`] |
-| Podsumowanie (`buy:id`) | jw. + `payments.invoice_ttl_min` | [Potwierdź `cfm:id`] [Anuluj `cat:0`] |
-| Tworzenie (`cfm:id`) | wynik `orders.create_bot_order` (§4.4) | brak (usunięta, by nie klikać dwa razy) |
-| Faktura (edytowana wiadomość podsumowania) | `orders.bot_view(order)` (§11): ref, adres, kwota, `expires_at`, status faktury, konfirmacje | [Odśwież `ref:REF`] [Anuluj `cnl:REF`] — tylko w stanach bez wpłaty; po wpłacie tylko [Odśwież] |
+| Podsumowanie (`buy:id`) | jw. + `policy.invoice_ttl` (01 §3.1) | [Potwierdź `cfm:id`] [Anuluj `cat:0`] |
+| Tworzenie (`cfm:id`) | wynik `orders.place` (01 §3.5; §4.4) | brak (usunięta, by nie klikać dwa razy) |
+| Faktura (edytowana wiadomość podsumowania) | `orders.bot_view(order)` (§11): ref, adres, kwota, `expires_at`, status i flagi faktury (`witness_pending`, `node_degraded` z 03), konfirmacje | [Odśwież `ref:REF`] [Anuluj `cnl:REF`] — tylko `pending` bez tx; po wpłacie tylko [Odśwież] |
 | Anulować? (`cnl:REF`) | status zamówienia | [Tak, anuluj `cny:REF`] [Wróć `ord:REF`] |
+| Anulowanie (`cny:REF`) | job `payments.cancel_invoice` (kolejka `payments`): `orchestrator.cancel_invoice` z 01 sprawdza świeżym `get_invoice`, że nie ma tx — bot nie woła dostawcy | ekran `bot.invoice.cancelling`; wynik przez `bot.notify(cancelled \| cancel_refused)` |
 | Moje zamówienia (`ords:0`) | 10 ostatnich `orders` klienta (`(bot_customer_id, created_at)` — indeks z MS §5) | 1 zamówienie = 1 wiersz `ord:REF`; [Menu] |
-| Zamówienie (`ord:REF`) | `bot_view`; link: `delivery_links.status` (bez tokenu) | wg stanu: [Odśwież] / [Wyślij link ponownie `rlk:REF`] (gdy `fulfilled` i link `active`) / [Podaj adres zwrotu `rfa:REF`] (gdy wolne `refund_liability > 0` i zwrot nie zatwierdzony) |
+| Zamówienie (`ord:REF`) | `bot_view`; link: `delivery_links.status` (bez tokenu) | wg stanu: [Odśwież] / [Wyślij link ponownie `rlk:REF`] (gdy `fulfilled` i link `active`) / [Podaj adres zwrotu `rfa:REF`] (gdy `refund_liability_credit(order) > 0` i brak wniosku zwrotu, §4.5) |
 | Pomoc | `app_settings['bot.support_contact']` (tekst, escape) | [Menu] |
 
 Wszystkie ekrany z callbacków to **edycja** wiadomości, z której kliknięto (bez spamowania czatu);
@@ -501,25 +538,42 @@ komendy wysyłają nową wiadomość.
 
 ### 4.4 Zakup (`buy` → `cfm`)
 
-1. `buy:id`: sprawdzenie produktu; podsumowanie: **wiążąca jest cena USD**; kwota XMR jest „≈” i ustala ją
-   dopiero faktura (kurs i kwota zamrożone na fakturze, MS §4.3) na `invoice_ttl_min` (30 min).
+1. `buy:id`: `policy.sellable(product, pol, channel="telegram")` (01 §3.1) musi zwrócić `None`; podsumowanie:
+   **wiążąca jest cena USD**; kwota XMR jest „≈” i ustala ją dopiero faktura (kurs i kwota zamrożone na
+   fakturze, MS §4.3) na `invoice_ttl` (30 min). Gdy `intake_paused` (03 §5.4) — od razu
+   `bot.order.payments_paused`, bez przycisku [Potwierdź].
 2. `cfm:id`:
    - **Wiek podsumowania:** `now − callback_query.message.date > bot.summary_ttl_s` (domyślnie 600) →
      `bot.summary.expired` + [Katalog]. (Callback nie ma własnej daty — data wiadomości z przyciskiem jest
      jedyną wiarygodną; chroni też przed przetwarzaniem starych kliknięć po przestoju.)
-   - Limity (§7): akcje/min, zamówienia/h — przed zapisem.
-   - `orders.create_bot_order(customer, product_id, external_ref=f"tg:{uid}:{message_id}")` — **bez commita**:
-     `SELECT bot_customers … FOR UPDATE` (serializuje klienta), limit 3 otwartych faktur, globalny
-     `payments.max_open_invoices`, `max_reserved_pct_per_product`, świeżość kursu (`max_rate_age_s`), rezerwacja
-     egzemplarza, `INSERT orders … ON CONFLICT (channel, external_ref) DO NOTHING` (podwójne kliknięcie =
-     to samo zamówienie; `UNIQUE(channel, external_ref)` istnieje w MS §5), `create_job("payments.open_invoice",
-     {"order_id"}, idempotency_key=f"payments.open_invoice:{order_id}")`, wiersz `bot_order_messages`
-     z `invoice_message_id = callback_query.message.message_id`.
-   - Odmowy jako wyjątek `OrderRefused(code)` → ekran: `sold_out` → `bot.order.sold_out`, `open_limit` →
-     `bot.order.limit_open`, `global_limit`/`product_reserved` → `bot.order.busy`, `rate_stale` →
-     `bot.order.rate_unavailable`, `sales_paused` → `bot.paused`.
-   - Po COMMIT: `refresh_invoice_message(order_id)` (pokazuje `bot.order.creating`) → `push(job)`.
-3. Worker: `payments.open_invoice` → faktura `pending` → `bot.notify(order_id, "invoice_ready")`.
+   - Limity Redis (§7): akcje/min, zamówienia/h — przed wywołaniem usługi.
+   - `orders.place(product_id, channel="telegram", bot_customer_id=c.id,
+     external_ref=f"tg:{telegram_user_id}:{message_id}", actor_label=f"bot:{c.id}")` (01 §3.5) — **jeden własny
+     commit**: `bot_customers FOR UPDATE`, limity w DB (3 otwarte faktury klienta, `max_open_invoices`,
+     `max_reserved_pct_per_product`), kurs (`current_rate`), rezerwacja, zamówienie, faktura `created`.
+     Podwójne kliknięcie / powtórzony update → ten sam `external_ref` → to samo zamówienie (§3.5).
+   - Zaraz potem (TX bota): `create_job("payments.open_invoice", {"order_id"},
+     idempotency_key=f"payments.open_invoice:{order_id}")` (handler `queue="payments"`, treść =
+     `orchestrator.open_invoice(order_id, lock="wait")` z 01 §3.4) i `INSERT bot_order_messages (order_id,
+     chat_id, invoice_message_id = callback_query.message.message_id) ON CONFLICT DO NOTHING`; COMMIT.
+   - Mapowanie wyjątków 01 (§3.0 p. 5, §3.5) na ekrany:
+
+| Wyjątek / kod | Ekran |
+|---|---|
+| `PaymentsDisabled` | `bot.paused` |
+| pauza przyjmowania (03 §5.4, kod `intake_paused`) | `bot.order.payments_paused` |
+| `ApiError 409 out_of_stock` | `bot.order.sold_out` |
+| `ApiError 409` z `sellable` (`inactive`, `hidden`, `unpriced`, `kind_not_sellable`) | `bot.not_found` |
+| `LimitExceeded` — limit klienta (otwarte faktury) | `bot.order.limit_open` |
+| `LimitExceeded` — limit globalny lub rezerwacji produktu | `bot.order.busy` |
+| `LimitExceeded('blocked')` | nie wystąpi: upsert klienta zdejmuje `blocked` przy każdym update'cie (§3.8) |
+| `RateUnavailable` / `ApiError 503 rate_unavailable` | `bot.order.rate_unavailable` |
+
+   - Po finalizacji: `refresh_invoice_message(order_id)` (pokazuje `bot.order.creating`) → `push(job)`.
+3. `worker-payments`: `payments.open_invoice` → faktura `pending` → `bot.notify(order_id, "invoice_ready")`
+   (kolejka domyślna); `ProviderUnavailable` → retry joba (3 próby, backoff `core.py:18`), po wyczerpaniu
+   faktura `failed` i `bot.notify(invoice_failed)` — wymóg wobec 01 (§11), bo `open_invoice` sam nie zleca
+   powiadomień.
 
 ### 4.5 Krok rozmowy: adres zwrotu
 
@@ -528,49 +582,43 @@ Stan w Redis: `bot:{ns}:conv:{uid}` = JSON `{"step": "refund_addr" | "refund_con
 Redis trzyma tylko stan UI.
 
 ```
-rfa:REF   → właściciel? wolne refund_liability > 0? zwrot nie approved/sent?
+rfa:REF   → właściciel? refund_liability_credit(order) > 0? brak wniosku zwrotu (requested/approved/sent)?
             → SET conv {step: refund_addr, ref} EX 600 → bot.refund.ask (z nazwą sieci)
 tekst     → conv.step == refund_addr:
               limit bot:{ns}:rfa:{uid} 5/3600 (fixed) → przekroczony: bot.refund.too_many, DEL conv
-              addr = text.strip(); validate_address(addr, network)  (§4.6)
+              addr = text.strip(); refunds.validate_address(addr, network=net)  (01 §3.6, §4.6)
               niepoprawny → bot.refund.invalid (conv zostaje)
               addr ∈ payment_invoices.address → bot.refund.own_address
               ok → SET conv {step: refund_confirm, ref, addr_enc: crypto.encrypt(addr)} EX 600
                    → bot.refund.confirm (pełny adres w <code> do sprawdzenia znak po znaku)
                      [Zapisz rfy:REF] [Wpisz inny rfa:REF]
 rfy:REF   → conv.step == refund_confirm i conv.ref == REF (inaczej bot.refund.expired)
-            → refunds.submit_customer_address(order, crypto.decrypt(addr_enc), source="customer_bot")  (bez commita)
+            → orders.store_refund_address(order_id, crypto.decrypt(addr_enc), source="customer_bot")  (01 §3.5, własny commit)
             → DEL conv → bot.refund.saved
 /cancel   → DEL conv → bot.refund.cancelled
 ```
 
 Adres nigdy w logach, `jobs`, audycie (audyt: `{"order_id", "source"}`), ani w `callback_data`.
+Zgodnie z 01 (D-6) klient **nie** tworzy wniosku `payment_refunds` — zapisuje adres na zamówieniu
+(`orders.refund_address_enc`), a wniosek składa operator (zasada dwóch osób). Zmiana adresu jest dozwolona,
+dopóki nie istnieje żaden wniosek zwrotu dla zamówienia; potem `bot.refund.locked` (wniosek ma już kopię adresu).
 
-### 4.6 Walidacja adresu Monero — `app/services/payments/address.py`
+### 4.6 Walidacja adresu Monero
 
-Współdzielona z checkoutem web (`/o/`) i panelem; tu specyfikacja, bo bot jej potrzebuje pierwszy.
+Funkcja należy do 01: `refunds.validate_address(address, *, network: "mainnet"|"stagenet") -> str`
+(`app/services/payments/refunds.py`, 01 §3.6) — rzuca `ValueError` z kodem `invalid_length | invalid_chars |
+wrong_network | bad_checksum`; adresy **integrated są odrzucane**. Bot mapuje każdy kod na `bot.refund.invalid`
+(bez ujawniania, który warunek zawiódł) i dodatkowo odrzuca adres równy któremukolwiek
+`payment_invoices.address` (`bot.refund.own_address`).
 
-- Alfabet base58 Monero `123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`, kodowanie blokowe:
-  8 bajtów ↔ 11 znaków, ostatni blok wg tabeli `[0, 2, 3, 5, 6, 7, 9, 10, 11]`.
-- Długość: 95 znaków (standard, subaddress: 1 + 32 + 32 + 4 = 69 B) albo 106 (integrated: +8 B payment id = 77 B).
-- Prefiks (varint, 1 bajt) musi należeć do skonfigurowanej sieci:
-
-| Sieć | standard | integrated | subaddress |
-|---|---|---|---|
-| mainnet | 18 | 19 | 42 |
-| stagenet | 24 | 25 | 36 |
-| testnet | 53 | 54 | 63 |
-
-- Checksum = pierwsze 4 bajty **Keccak-256** (oryginalny Keccak, **nie** SHA3-256 z `hashlib` — inny padding)
-  z `prefiks ‖ spend ‖ view [‖ payment_id]`; porównanie `hmac.compare_digest`.
-- Keccak-256: stdlib go nie ma, w `.venv` brak `pycryptodome`/`pysha3` (sprawdzone). Rekomendacja: ~40 linii
-  czystego Pythona (Keccak-f[1600], rate 136, padding `0x01…0x80`) z wektorami testowymi
-  (`keccak256(b"") = c5d24601…5d85a470`). Alternatywa: zależność `pycryptodome` (`Crypto.Hash.keccak`) —
-  decyzja właściciela **D-10**.
-- Sieć: z konfiguracji płatności (dokument węzła/płatności; zakładam `current_app.config["MONERO_NETWORK"]`
-  ∈ `mainnet|stagenet|testnet`). Bot pokazuje nazwę sieci w prośbie o adres.
-- Wynik: `AddressCheck(ok: bool, kind: "standard"|"subaddress"|"integrated"|None, reason: str)`; `reason` to kod
-  (`length`, `charset`, `network`, `checksum`), nigdy fragment adresu.
+Uwagi dla implementacji (zgodne z 01 D-18):
+- base58 Monero: alfabet bez `0 O I l`, bloki 8 B ↔ 11 znaków, ostatni blok wg `[0, 2, 3, 5, 6, 7, 9, 10, 11]`;
+  adres standard/subaddress = 69 B = 95 znaków.
+- Prefiksy: mainnet standard 18, subaddress 42; stagenet standard 24, subaddress 36.
+- Checksum = pierwsze 4 bajty **Keccak-256** (oryginalny Keccak, **nie** `hashlib.sha3_256` — inny padding);
+  stdlib i `.venv` nie mają Keccaka (sprawdzone) → własna Keccak-f[1600] z wektorami (rekomendacja 01) albo
+  `pycryptodome`.
+- Sieć: `mainnet|stagenet` z konfiguracji płatności (01/03); bot pokazuje jej nazwę w prośbie o adres.
 
 ---
 
@@ -594,8 +642,9 @@ Współdzielona z checkoutem web (`/o/`) i panelem; tu specyfikacja, bo bot jej 
 
 ### 5.2 Formatowanie
 
-- Kwota XMR: `format_xmr(atomic: int) -> str` = `f"{atomic // 10**12}.{atomic % 10**12:012d}"` — arytmetyka
-  całkowita, 12 miejsc (MS §4.3), bez `float` i bez kontekstu `Decimal`. Ta sama wartość w tekście, w QR i w URI.
+- Kwota XMR: `policy.format_xmr(atomic)` z 01 §3.1 (zawsze 12 miejsc, bez notacji wykładniczej; MS §4.3).
+  Ta sama wartość w tekście, w QR i w URI. Test porównuje ją z arytmetyką całkowitą
+  `f"{a // 10**12}.{a % 10**12:012d}"`.
 - URI: `monero:{address}?tx_amount={format_xmr(amount)}`.
 - Czas: `YYYY-MM-DD HH:MM UTC` + „ok. N min” liczone w chwili renderu.
 - Cena USD: `Decimal` z bazy, `format(price, "f")` (2 miejsca z kolumny `NUMERIC(12,2)`).
@@ -679,6 +728,7 @@ Współdzielona z checkoutem web (`/o/`) i panelem; tu specyfikacja, bo bot jej 
 | `bot.order.sold_out` | `Niestety, ten produkt właśnie się wyprzedał.` | `Sorry, this product has just sold out.` |
 | `bot.order.busy` | `Sklep ma teraz zbyt wiele otwartych zamówień. Spróbuj za kilka minut.` | `The shop has too many open orders right now. Try again in a few minutes.` |
 | `bot.order.rate_unavailable` | `Nie mogę teraz ustalić kursu XMR. Spróbuj za kilka minut.` | `I cannot get the XMR rate right now. Try again in a few minutes.` |
+| `bot.order.payments_paused` | `Płatności są chwilowo wstrzymane — nie wystawiam teraz nowych faktur. Spróbuj później; otwarte zamówienia obsługujemy normalnie.` | `Payments are paused for now — I am not issuing new invoices. Try again later; open orders are handled as usual.` |
 | `bot.order.detail` | `<b>Zamówienie {ref}</b>\nProdukt: {product}\nCena: {price_usd} USD\nStatus: {status}\nZłożone: {created}` | `<b>Order {ref}</b>\nProduct: {product}\nPrice: {price_usd} USD\nStatus: {status}\nPlaced: {created}` |
 | `bot.orders.title` | `<b>Twoje ostatnie zamówienia</b>` | `<b>Your recent orders</b>` |
 | `bot.orders.empty` | `Nie masz jeszcze zamówień.` | `You have no orders yet.` |
@@ -700,10 +750,13 @@ Współdzielona z checkoutem web (`/o/`) i panelem; tu specyfikacja, bo bot jej 
 | `bot.invoice.cancel_confirm` | `Anulować zamówienie {ref}? Jeśli płatność została już wysłana, nie anuluj — poczekaj, aż ją wykryję.` | `Cancel order {ref}? If you have already sent the payment, do not cancel — wait until I detect it.` |
 | `bot.invoice.cancel_refused` | `Nie mogę anulować — do faktury jest już przypisana wpłata.` | `I cannot cancel — a payment is already linked to this invoice.` |
 | `bot.invoice.checking` | `Sprawdzam płatność…` | `Checking the payment…` |
+| `bot.invoice.cancelling` | `Anuluję zamówienie {ref}… Sprawdzam jeszcze, czy nie wpłynęła płatność.` | `Cancelling order {ref}… Checking once more that no payment has arrived.` |
 | `bot.status.awaiting` | `czekam na wpłatę` | `waiting for payment` |
 | `bot.status.detected` | `wykryto wpłatę, potwierdzenia {conf}/{required}` | `payment detected, confirmations {conf}/{required}` |
 | `bot.status.partial` | `otrzymano {received} z {expected} XMR — dopłać <code>{missing}</code> XMR na ten sam adres przed {expires}` | `received {received} of {expected} XMR — send the remaining <code>{missing}</code> XMR to the same address before {expires}` |
 | `bot.status.confirming` | `wpłata kompletna, potwierdzenia {conf}/{required} (ok. 2 min na blok)` | `payment complete, confirmations {conf}/{required} (about 2 min per block)` |
+| `bot.status.witness_pending` | `wymagane potwierdzenia osiągnięte — czekamy na niezależną weryfikację płatności na drugim węźle sieci Monero; nic nie musisz robić` | `required confirmations reached — waiting for independent verification of the payment on a second Monero node; you do not need to do anything` |
+| `bot.status.expiring` | `termin faktury minął — sprawdzam ostatnie płatności; NIE wysyłaj teraz nic na ten adres` | `the invoice deadline has passed — checking for last payments; do NOT send anything to this address now` |
 | `bot.status.confirmed` | `płatność potwierdzona, przygotowuję dostawę` | `payment confirmed, preparing delivery` |
 | `bot.status.fulfilled` | `opłacone i dostarczone — link jest w osobnej wiadomości` | `paid and delivered — the link is in a separate message` |
 | `bot.status.expired` | `faktura wygasła bez wpłaty — NIE wysyłaj nic na ten adres` | `invoice expired without payment — do NOT send anything to this address` |
@@ -739,7 +792,7 @@ Współdzielona z checkoutem web (`/o/`) i panelem; tu specyfikacja, bo bot jej 
 | `bot.refund.own_address` | `To adres naszej faktury, a nie Twojego portfela. Podaj adres ze swojego portfela.` | `That is our invoice address, not your wallet. Give an address from your own wallet.` |
 | `bot.refund.confirm` | `Adres zwrotu dla {ref}:\n<code>{address}</code>\n\nSprawdź każdy znak. Zapisać?` | `Refund address for {ref}:\n<code>{address}</code>\n\nCheck every character. Save it?` |
 | `bot.refund.saved` | `Zapisane. Zwrot za {ref} wyśle ręcznie administrator po weryfikacji; dostaniesz powiadomienie.` | `Saved. An administrator will send the refund for {ref} manually after review; you will be notified.` |
-| `bot.refund.locked` | `Zwrot za {ref} jest już zatwierdzony — adresu nie można zmienić. Skontaktuj się z obsługą.` | `The refund for {ref} is already approved — the address cannot be changed. Contact support.` |
+| `bot.refund.locked` | `Wniosek o zwrot za {ref} jest już w toku — adresu nie można zmienić. Skontaktuj się z obsługą.` | `A refund for {ref} is already being processed — the address cannot be changed. Contact support.` |
 | `bot.refund.not_needed` | `Do zamówienia {ref} nie ma kwoty do zwrotu.` | `There is nothing to refund for order {ref}.` |
 | `bot.refund.expired` | `Czas na podanie adresu minął. Naciśnij przycisk ponownie.` | `The time to give an address is up. Press the button again.` |
 | `bot.refund.too_many` | `Zbyt wiele błędnych prób. Spróbuj za godzinę.` | `Too many invalid attempts. Try again in an hour.` |
@@ -747,9 +800,10 @@ Współdzielona z checkoutem web (`/o/`) i panelem; tu specyfikacja, bo bot jej 
 | `bot.refund.sent` | `Zwrot za zamówienie {ref} został wysłany: {amount} XMR, transakcja <code>{tx}</code>.` | `The refund for order {ref} has been sent: {amount} XMR, transaction <code>{tx}</code>.` |
 | `bot.network.mainnet` | `mainnet` | `mainnet` |
 | `bot.network.stagenet` | `stagenet — sieć testowa` | `stagenet — test network` |
-| `bot.network.testnet` | `testnet — sieć testowa` | `testnet — test network` |
 
-Łącznie 101 kluczy. Test „statyczne klucze istnieją” (`tests/test_i18n_and_migrations.py:22-32`) skanuje dziś
+Łącznie 112 kluczy (rewizja 2: +`bot.order.payments_paused`, `bot.invoice.cancelling`,
+`bot.status.witness_pending`, `bot.status.expiring`; −`bot.network.testnet`, bo 01 obsługuje tylko
+`mainnet|stagenet`). Klucz pauzy dla checkoutu web, o którym pisze 03 §5.4, jest osobny (nie `bot.*`). Test „statyczne klucze istnieją” (`tests/test_i18n_and_migrations.py:22-32`) skanuje dziś
 tylko szablony, `flash(` i `auth.error.*`; należy dodać wzorzec `t_for\(\s*\w+\s*,\s*["']([a-z0-9_.]+)["']`
 dla `app/**/*.py`. Klucze składane dynamicznie (`bot.order_status.{status}`, `bot.network.{net}`) — osobny test
 iterujący po wartościach CHECK statusów.
@@ -766,6 +820,10 @@ def bot_notify(params: dict[str, Any], job: Job) -> dict[str, Any]:
     return bot_notify_service.run(int(params["order_id"]), str(params["event"]))
 ```
 
+- **Kolejka domyślna, nie `payments`.** `worker-payments` z 03 nie ma egressu (03 §4.2, tabela sieci), więc
+  `bot.notify` z `queue="payments"` nigdy nie dosięgnąłby Telegrama. Zlecający z `worker-payments`
+  (`check_invoice`, `open_invoice`) tworzą job przez `create_job`, a `push` kieruje go do kolejki z handlera
+  (`_handler_queue`, `app/jobs/core.py:61-66`) — działa bez zmian.
 - **Parametry: wyłącznie `{"order_id": int, "event": str}`** (MS §7.4, S-5). Nigdy token `/d/`, URL, adres
   zwrotu, `chat_id`, treść. Wynik: `{"event", "action": "edit"|"new"|"noop"|"skipped", "reason"?}`.
 - Backoff jobów jest stały (`BACKOFF_S = (10, 60, 300)`, `app/jobs/core.py:18`); 5 prób ≈ 10 + 60 + 300 + 300 s.
@@ -817,20 +875,32 @@ Edycja nie generuje powiadomienia w Telegramie, więc zdarzenia wymagające uwag
 |---|---|---|---|
 | `invoice_ready` | `payments.open_invoice` po `created→pending` | `bot.notify:{o}:invoice_ready` | edycja wiadomości → `bot.invoice`; `sendPhoto` QR (wariant A/B) → `qr_message_id`; QR nie powstał → sam tekst (wariant C) |
 | `invoice_failed` | `payments.open_invoice` po porażce trwałej (zamówienie → `cancelled`, rezerwacja zwolniona) | `bot.notify:{o}:invoice_failed` | edycja → `bot.invoice.failed` (bez klawiatury) |
-| `progress` | `check_invoice` przy zmianie statusu faktury lub liczby potwierdzeń | `bot.notify:{o}:progress:{inv_status}:{min(conf, required)}` | edycja (`detected`/`confirming`); ≤ 12 jobów na zamówienie |
+| `progress` | `check_invoice` przy zmianie statusu faktury, liczby potwierdzeń lub flagi `witness_pending` (03); także `reconcile`, gdy `pending` po `expires_at` czeka na zdrowy węzeł (03 §5.4) | `bot.notify:{o}:progress:{inv_status}:{min(conf, required)}:{w}:{x}` (`w` = 1 przy `witness_pending`, `x` = 1 po `expires_at`) | edycja: `detected`/`confirming`/`witness_pending`/`expiring`; ≤ 14 jobów na zamówienie |
 | `partial` | `check_invoice`: `detected→partially_paid` | `bot.notify:{o}:partial:{received_atomic}` | edycja + **nowa** `bot.problem.partial` |
 | `paid` | `check_invoice`: zamówienie `→ paid` (także ręczne rozliczenie, MS §12) | `bot.notify:{o}:paid` | edycja (`confirmed`) + **nowa** `bot.payment.confirmed` |
 | `fulfilled` | `order.fulfill` (MS §7.3) | `bot.notify:{o}:fulfilled` | edycja (`fulfilled`, bez klawiatury), usunięcie QR, **nowa** wiadomość z linkiem (§6.5) |
 | `link_resend` | runner, przycisk `rlk` | `bot.notify:{o}:link_resend:{epoch_s // 600}` | jak wysyłka linku w `fulfilled`, bez edycji; limit §7 |
 | `expired` | `payments.reconcile`: wygaszenie | `bot.notify:{o}:expired` | edycja (`expired`), usunięcie QR, **nowa** `bot.problem.expired` |
-| `cancelled` | anulowanie przez admina (anulowanie przez klienta obsługuje runner synchronicznie) | `bot.notify:{o}:cancelled` | edycja, usunięcie QR, **nowa** `bot.problem.cancelled` |
+| `cancelled` | `payments.cancel_invoice` (klient przez `cny` albo operator) po `pending→cancelled` | `bot.notify:{o}:cancelled` | edycja, usunięcie QR, **nowa** `bot.problem.cancelled` |
+| `cancel_refused` | `payments.cancel_invoice`, gdy świeży `get_invoice` pokazał tx (01 §3.4) | `bot.notify:{o}:cancel_refused` | edycja (bieżący status, np. `detected`) + **nowa** `bot.invoice.cancel_refused` |
 | `underpaid` | `partially_paid→underpaid` | `bot.notify:{o}:underpaid` | edycja + **nowa** `bot.problem.underpaid` z [Podaj adres zwrotu] |
 | `overpaid` | ustawienie flagi `overpaid` (dziennik `refund_liability`) | `bot.notify:{o}:overpaid` | **nowa** `bot.problem.overpaid` z [Podaj adres zwrotu] (tylko gdy adres jeszcze niepodany) |
 | `late_payment` | `expired/cancelled → manual_review` | `bot.notify:{o}:late_payment` | edycja + **nowa** `bot.problem.late` z [Podaj adres zwrotu] |
-| `manual_review` | inne `→ manual_review` (double-spend, regresja, kontrakt) | `bot.notify:{o}:manual_review` | edycja + **nowa** `bot.problem.manual_review`; **bez podawania przyczyny** |
+| `manual_review` | inne `→ manual_review` (double-spend, regresja, kontrakt, `witness_conflict` z 03) | `bot.notify:{o}:manual_review` | edycja + **nowa** `bot.problem.manual_review`; **bez podawania przyczyny** (zwłaszcza `witness_conflict` — sygnał możliwego ataku, nie dla klienta) |
 | `fulfill_delayed` | `paid → manual_review` (`PermanentJobError` w `order.fulfill`) | `bot.notify:{o}:fulfill_delayed` | edycja (`delayed`) + **nowa** `bot.problem.delayed` |
-| `slow_confirmations` | `reconcile`: `confirming` dłużej niż 45 min | `bot.notify:{o}:slow` | **nowa** `bot.problem.slow` (raz) |
+| `slow_confirmations` | `reconcile`: `confirming` dłużej niż 45 min **albo** `witness_pending` dłużej niż `payments.witness_pending_alert_min` (15 min, 03 §4.4 — „istniejący komunikat opóźnionych potwierdzeń”) | `bot.notify:{o}:slow` | **nowa** `bot.problem.slow` (raz na zamówienie) |
 | `refund_sent` | `refunds` po `→ sent` | `bot.notify:{o}:refund_sent:{refund_id}` | **nowa** `bot.refund.sent` (najnowszy wysłany zwrot; pełny `tx_hash` — klient go potrzebuje do weryfikacji) |
+
+**Status w edytowanej wiadomości** (funkcja czysta `invoice_status_line(view, now)`, kolejność reguł):
+1. zamówienie `fulfilled` → `bot.status.fulfilled`; `paid` → `bot.status.confirmed`; `manual_review` po `paid` →
+   `bot.status.delayed`; inne `manual_review` → `bot.status.manual_review`; `cancelled` → `expired`/`cancelled`;
+2. faktura `confirming` z flagą `witness_pending` → `bot.status.witness_pending` (konfirmacje ≥ wymagane, dostawy
+   **nie** obiecujemy; 03 §4.4: brak świadka = brak automatycznej dostawy);
+3. `confirming` → `bot.status.confirming`; `detected` → `bot.status.detected`; `partially_paid` → `bot.status.partial`;
+   `underpaid` → `bot.status.underpaid`;
+4. `pending` i `now > expires_at` (wygaszanie wstrzymane przy niezdrowym węźle, 03 §5.4) → `bot.status.expiring`
+   i **bez** kodu QR/przycisku anulowania; inaczej `bot.status.awaiting`.
+Flaga `node_degraded` nie zmienia tekstu i nie tworzy zdarzenia (szczegół operacyjny dla panelu).
 
 Każdy plan ma warunek wstępny sprawdzany na bieżącym stanie (np. `fulfilled` wymaga `order.status ==
 'fulfilled'`; `overpaid` — wolnego `refund_liability > 0`); niespełniony → `noop`. `bot.notify` powstaje
@@ -842,7 +912,7 @@ tylko dla `orders.channel = 'telegram'` (warunek po stronie zlecającego **i** h
 link = order.delivery_link
 link.status != 'active' or not link.token_enc → send bot.delivery.unavailable
 token = crypto.decrypt(link.token_enc)                 # dopiero tu (MS §7.4)
-url = delivery.public_url(token)                        # PUBLIC_BASE_URL wymagany (§1.1), delivery.py:319-321
+url = delivery.public_url(token)                        # PUBLIC_BASE_URL wymagany (§1.1), delivery.py:347-349
 res = api.send_message(chat, Rendered(bot.delivery.link, preview_disabled=True, protect_content=True))
 bot_order_messages.link_sends += 1
 audit.record("order.link_sent", "order", order.id, {"channel": "telegram"})   # nigdy token ani URL
@@ -875,7 +945,7 @@ def hit(key: str, limit: int | None = None, window: int | None = None, *, fixed:
         pipe.expire(f"rl:{key}", window, nx=fixed)   # nx: TTL ustawiany tylko przy pierwszym trafieniu (Redis ≥ 7.0)
 ```
 
-Redis w stosie to `redis:7-alpine` (`docker-compose.yml:116`); `redis-py` ma `expire(..., nx=)` (sprawdzone
+Redis w stosie to `redis:7-alpine` (`docker-compose.yml:120`); `redis-py` ma `expire(..., nx=)` (sprawdzone
 w `.venv`). Do sprawdzenia w implementacji: obsługa `EXPIRE … NX` w `fakeredis` 2.41.
 
 ### 7.2 Limity bota
@@ -886,15 +956,16 @@ Liczby z MS §8.2/§7.2; pozostałe to moje propozycje. Klucz Redis: `rl:bot:{ns
 |---|---|---|---|
 | Akcje użytkownika (każdy update) | `bot:{ns}:act:{uid}` | **30 / 60 s** (MS) | callback: `answer_callback(bot.rate_limited)`; wiadomość: `bot.rate_limited` raz na okno (`bot:{ns}:actwarn:{uid}`, `SET NX EX 60`), potem cisza |
 | Zamówienia użytkownika | `bot:{ns}:ord:{uid}` przy `cfm` | **10 / 3600 s** (MS) | `bot.order.limit_rate` |
-| Otwarte faktury użytkownika | **DB** w `orders.create_bot_order` pod `FOR UPDATE` na `bot_customers` | **3** (MS) | `bot.order.limit_open` |
+| Otwarte faktury użytkownika | **DB** w `orders.place` pod `FOR UPDATE` na `bot_customers` (`max_open_invoices_per_customer`, 01 §3.1) | **3** (MS) | `bot.order.limit_open` |
 | Otwarte faktury globalnie | **DB**, `payments.max_open_invoices` | **50** (MS) | `bot.order.busy` |
+| Pauza przyjmowania | **DB**, stan węzłów (03 §5.4) | — | `bot.order.payments_paused` |
 | Rezerwacje na produkt | **DB**, `payments.max_reserved_pct_per_product` | **50%, min. 1** (MS) | `bot.order.busy` |
 | Wszystkie update'y | `bot:{ns}:global` | 1200 / 60 s (propozycja) | update odnotowany, bez odpowiedzi; alert `warning` raz na 10 min |
 | Podpowiedź w grupie | `bot:{ns}:grp:{chat_id}` | 1 / 3600 s | cisza |
 | Nieznany tekst | `bot:{ns}:unk:{uid}` | 1 / 60 s | cisza |
 | Błędne adresy zwrotu | `bot:{ns}:rfa:{uid}` | 5 / 3600 s | `bot.refund.too_many`, koniec kroku rozmowy |
 | Ponowna wysyłka linku | `bot_order_messages.link_sends` (DB) + klucz joba z kubełkiem 10 min | 3 / 24 h | `bot.delivery.resend_limited` |
-| Odśwież status | `payments.check_invoice` z kluczem `payments.check_invoice:{inv}:manual:{epoch_s // 30}` | 1 / 30 s na fakturę | ekran z bazy i tak się odświeży |
+| Odśwież status | job `payments.check_invoice` (kolejka `payments`) z kluczem z 01 §3.7 `payments.check_invoice:{inv}:{ts // 15}` | 1 / 15 s na fakturę | ekran z bazy i tak się odświeży |
 
 Limity zależne od pieniędzy i zapasów liczy baza (prawda, transakcyjnie); Redis tylko dławi ruch.
 `LimiterUnavailable` → `bot.unavailable` i brak akcji (fail-closed); w praktyce przy awarii Redisa runner
@@ -907,31 +978,40 @@ wytyczne Telegrama (≈ 30 wiadomości/s globalnie, ≈ 1/s na czat) przy tej sk
 
 ## 8. Diagramy sekwencji
 
-Uczestnicy: **K** klient, **TG** Telegram, **B** bot (runner), **DB** Postgres, **W** worker (RQ), **MP** MoneroPay
-(przez adapter płatności), **S** scheduler (`payments.reconcile` co 30 s).
+Uczestnicy: **K** klient, **TG** Telegram, **B** bot (runner), **DB** Postgres, **WP** `worker-payments`
+(kolejka `payments`, 03; dostęp do MoneroPay i świadków, bez egressu), **W** `worker` (kolejka domyślna,
+`egress` do Telegrama; wykonuje `bot.notify` i `order.fulfill`), **MP** MoneroPay, **S** scheduler
+(`payments.reconcile` co 30 s). Funkcje usług wg 01.
 
-### 8.1 Zakup → faktura → wykrycie → potwierdzenie → dostawa
+### 8.1 Zakup → faktura → wykrycie → potwierdzenie (ze świadkiem) → dostawa
 
 ```
-K  → TG : [Potwierdź] (cfm:12)
+K  → TG : [Potwierdź] (cfm:12) na wiadomości M
 B  → TG : getUpdates → update U
-B  → DB : TX{ fence+offset; INSERT bot_updates(U); limity; create_bot_order:
-              order HB-X (awaiting_payment), rezerwacja egzemplarza, bot_order_messages(msg=M),
-              job payments.open_invoice (queued) } COMMIT
+B  → DB : SELECT bot_updates(U) → brak; limity Redis (akcje, zamówienia/h)
+B  → DB : orders.place(12, telegram, customer, external_ref="tg:<uid>:<M>")      [własny COMMIT, 01 §3.5]
+              → order HB-X (awaiting_payment), rezerwacja, faktura 'created'
+B  → DB : TX{ create_job(payments.open_invoice, key=…:HB-X.id); bot_order_messages(M) } COMMIT   (bez push)
+B  → DB : TX{ fence → offset=U+1; INSERT bot_updates(U) } COMMIT                                  (finalizacja §3.5)
 B  → TG : answerCallbackQuery
 B  → DB : TX{ advisory lock(order); render „Tworzę zamówienie HB-X…” } → TG editMessageText(M) COMMIT
-B  → W  : push(payments.open_invoice)                          ← dopiero po edycji
-W  → MP : create_invoice(amount_atomic, ref)  → subaddress A
-W  → DB : TX{ invoice pending; job bot.notify(HB-X, invoice_ready) } COMMIT → push
+B  → WP : push(payments.open_invoice)                         ← dopiero po edycji (§6.4)
+WP → MP : orchestrator.open_invoice → create_invoice(amount_atomic, ref) → subaddress A
+WP → DB : TX{ created→pending; job bot.notify(HB-X, invoice_ready) } COMMIT → push (kolejka domyślna)
 W  → TG : bot.notify: editMessageText(M, faktura: kwota, A, URI, ważność, [Odśwież][Anuluj]); sendPhoto(QR) → Q
 K  → sieć Monero : przelew na A
-S  → W  : payments.reconcile → check_invoice
-W  → MP : get_invoice → tx (0 konf.)
-W  → DB : TX{ pending→detected; bot.notify(progress:detected:0) } → TG editMessageText(M) (cicho)
-   … co 30 s: confirming n/10 → bot.notify(progress:confirming:n) → edycja M
-W  → DB : TX{ confirming→confirmed; order→paid; job order.fulfill; bot.notify(paid) } COMMIT → push
-W  → TG : bot.notify(paid): edycja M + nowa wiadomość „płatność potwierdzona”
-W  → DB : order.fulfill: TX{ _build_link na zarezerwowanym egzemplarzu; paid→fulfilled; bot.notify(fulfilled) } COMMIT
+S  → WP : payments.reconcile → refresh_invoice
+WP → MP : get_invoice → tx (0 konf.)
+WP → DB : TX{ pending→detected; bot.notify(progress:detected:0:0:0) } → W edytuje M (cicho)
+   … co 30 s: confirming n/10 → bot.notify(progress:confirming:n:0:0) → edycja M
+WP → DB : 10/10, brak świeżego dowodu świadka → zostaje 'confirming' + flaga witness_pending;
+          job payments.witness_check; bot.notify(progress:confirming:10:1:0)
+W  → TG : edycja M → bot.status.witness_pending („czekamy na niezależną weryfikację…”)
+WP → świadek : witness_check → agree → payments.check_invoice (03 §4.5)
+   [jeśli witness_pending > 15 min: bot.notify(slow_confirmations) → nowa bot.problem.slow]
+WP → DB : TX{ confirming→confirmed; order→paid; job order.fulfill; bot.notify(paid) } COMMIT → push
+W  → TG : bot.notify(paid): edycja M + nowa wiadomość bot.payment.confirmed
+W  → DB : orders.fulfill: TX{ _build_link na zarezerwowanym egzemplarzu; paid→fulfilled; bot.notify(fulfilled) } COMMIT
 W  → TG : bot.notify(fulfilled): edycja M (bez klawiatury), deleteMessage(Q),
           sendMessage(link /d/…, bez podglądu, protect_content)   ← token odszyfrowany tutaj
 K  → shop : otwiera /d/… (jednorazowo)
@@ -940,37 +1020,43 @@ K  → shop : otwiera /d/… (jednorazowo)
 ### 8.2 Wygaśnięcie
 
 ```
-S  → W  : payments.reconcile; faktura pending, now > expires_at, brak tx
-W  → DB : TX{ CAS pending→expired; order→cancelled; zwolnienie rezerwacji; bot.notify(expired) } COMMIT
-W  → TG : edycja M → „wygasła — NIE wysyłaj”; deleteMessage(Q); nowa wiadomość bot.problem.expired
-   (gdy później wpłynie tx w oknie watch_until → expired→manual_review → bot.notify(late_payment), §8.4)
+S  → WP : payments.reconcile; faktura pending, now > expires_at, brak tx
+   [węzeł główny niezdrowy < 5 min (03 §5.4): wygaszanie wstrzymane →
+    bot.notify(progress:pending:0:0:1) → edycja M: bot.status.expiring, bez QR i [Anuluj]]
+WP → DB : orchestrator.expire_due: TX{ CAS pending→expired; order→cancelled; release_reservation;
+          bot.notify(expired) } COMMIT
+W  → TG : edycja M → bot.status.expired; deleteMessage(Q); nowa wiadomość bot.problem.expired
+   (gdy później wpłynie tx w oknie watch_until → expired→manual_review → bot.notify(late_payment))
 ```
 
 ### 8.3 Niedopłata
 
 ```
-W  → DB : check_invoice: suma < expected → detected→partially_paid; bot.notify(partial:<received>)
-W  → TG : edycja M (status partial: brakuje Z XMR) + nowa bot.problem.partial
+WP → DB : refresh_invoice: suma < expected → detected→partially_paid; bot.notify(partial:<received>)
+W  → TG : edycja M (bot.status.partial: brakuje Z XMR) + nowa bot.problem.partial
   [wariant 1] K dopłaca przed terminem → partially_paid→detected→confirming→… jak w 8.1
-  [wariant 2] termin minął (wg wysokości bloku) → partially_paid→underpaid; order→manual_review;
-              dziennik suspense→refund_liability; bot.notify(underpaid)
+  [wariant 2] termin minął (wg wysokości bloku / D-14 z 01) → partially_paid→underpaid; order→manual_review;
+              środki zostają w suspense do decyzji admina (01 D-13); bot.notify(underpaid)
 W  → TG : edycja M + nowa bot.problem.underpaid [Podaj adres zwrotu]
-K  → B  : rfa:HB-X → bot.refund.ask → adres → walidacja → bot.refund.confirm → rfy:HB-X
-B  → DB : TX{ refunds.submit_customer_address(order, adres, customer_bot) } → bot.refund.saved
-Admin   : panel — rozlicz ręcznie (→ paid → bot.notify(paid) → fulfillment) ALBO zwrot (dwie osoby, MS §10)
-          → po wysłaniu: bot.notify(refund_sent:<id>)
+K  → B  : rfa:HB-X → bot.refund.ask → adres → refunds.validate_address → bot.refund.confirm → rfy:HB-X
+B  → DB : orders.store_refund_address(order, adres, customer_bot) [własny COMMIT] → bot.refund.saved
+          (wymaga rozszerzenia warunku 01 o suspense > 0 — rozbieżność R-15)
+Admin   : settle_manually (→ paid → bot.notify(paid) → fulfillment)
+          ALBO reject_review (suspense→refund_liability) → operator refunds.request (adres z zamówienia)
+          → admin B approve + step-up → wysyłka ręczna → mark_sent → bot.notify(refund_sent:<id>)
 ```
 
 ### 8.4 Nadpłata + adres zwrotu
 
 ```
-W  → DB : check_invoice: suma ≥ expected (nadwyżka E) → … → confirmed, flaga overpaid,
+WP → DB : refresh_invoice: suma ≥ expected (nadwyżka E) → … → confirmed, flaga overpaid,
           dzienniki settle + overpay (refund_liability E); order→paid; order.fulfill; bot.notify(paid), bot.notify(overpaid)
-W  → TG : (paid) edycja M + „potwierdzona”; (overpaid) nowa bot.problem.overpaid [Podaj adres zwrotu]
+W  → TG : (paid) edycja M + bot.payment.confirmed; (overpaid) nowa bot.problem.overpaid [Podaj adres zwrotu]
    … fulfillment jak w 8.1 (nadpłata nie wstrzymuje dostawy)
-K  → B  : rfa → adres → rfy → refunds.submit_customer_address (status requested, kwota ≤ wolne zobowiązanie)
-Admin A : refunds.request/approve (admin B, step-up MFA) → wysyłka ręczna z osobnego portfela → tx_hash → sent
-W  → TG : bot.notify(refund_sent:<id>) → nowa bot.refund.sent
+K  → B  : rfa → adres → rfy → orders.store_refund_address(order, adres, customer_bot)   (adres na zamówieniu, 01 D-6)
+Operator: refunds.request(amount ≤ free_liability, use_customer_address) → admin B: approve (step-up MFA)
+          → wysyłka ręczna z osobnego portfela → mark_sent(tx_hash)
+panel   : mark_sent tworzy bot.notify(refund_sent:<id>) w swojej TX → W: nowa bot.refund.sent
 ```
 
 ### 8.5 Brak towaru
@@ -978,7 +1064,8 @@ W  → TG : bot.notify(refund_sent:<id>) → nowa bot.refund.sent
 **(a) przy „Potwierdź”** (brak egzemplarza `available` do rezerwacji, produkt wyłączony, limit rezerwacji):
 
 ```
-B  → DB : TX{ create_bot_order → OrderRefused(sold_out) } ROLLBACK zmian zamówienia; bot_updates+offset w osobnej TX
+B  → DB : orders.place → ApiError 409 out_of_stock (transakcja usługi wycofana, nic nie powstało)
+B  → DB : TX{ fence → offset; INSERT bot_updates(U) } COMMIT
 B  → TG : edycja podsumowania → bot.order.sold_out + [Katalog]       (nic nie zostało wystawione ani pobrane)
 ```
 
@@ -986,10 +1073,22 @@ B  → TG : edycja podsumowania → bot.order.sold_out + [Katalog]       (nic ni
 `shared`/`action_only` bez rezerwacji):
 
 ```
-W  → DB : order.fulfill → PermanentJobError(product_inactive | reservation_lost)
-          → order paid→manual_review; alert krytyczny; bot.notify(fulfill_delayed)
+W  → DB : orders.fulfill → ApiError(product_inactive | out_of_stock | reservation_lost) w SAVEPOINT
+          → CAS paid→manual_review; alert krytyczny; COMMIT; PermanentJobError; bot.notify(fulfill_delayed)
 W  → TG : edycja M → bot.status.delayed + nowa bot.problem.delayed
-Admin   : „wydaj ponownie” / ponów fulfillment (→ fulfilled → bot.notify(fulfilled)) albo pełny zwrot (refund_liability)
+Admin   : reissue_link / ponów fulfillment (→ fulfilled → bot.notify(fulfilled)) albo pełny zwrot
+          (refund_due: revenue→refund_liability, 01 §3.6)
+```
+
+### 8.6 Anulowanie przez klienta
+
+```
+K  → B  : cnl:HB-X → „Anulować?” → cny:HB-X
+B  → DB : TX{ create_job(payments.cancel_invoice, {invoice_id, actor_label:"bot:<c>"}, key=payments.cancel:<inv>) } COMMIT
+B  → DB : finalizacja; edycja M → bot.invoice.cancelling; push
+WP → MP : orchestrator.cancel_invoice: świeży get_invoice pod blokadą
+   brak tx → pending→cancelled; order→cancelled; release; bot.notify(cancelled) → edycja M, usunięcie Q, nowa bot.problem.cancelled
+   jest tx  → odmowa; bot.notify(cancel_refused) → edycja M (bieżący status) + nowa bot.invoice.cancel_refused
 ```
 
 ---
@@ -1004,11 +1103,12 @@ Admin   : „wydaj ponownie” / ponów fulfillment (→ fulfilled → bot.notif
 | `bot.welcome_pl`, `bot.welcome_en` | puste (→ `bot.welcome`) | `bot.manage`; tekst escapowany (nie HTML), ≤ 1000 znaków |
 | `bot.support_contact` | puste | `bot.manage`; escape, ≤ 200 znaków |
 | `bot.summary_ttl_s` | 600 | admin |
-| `bot.allow_telegram_account` | `false` (D-3) | admin |
+| `payments.sell_telegram_accounts` (polityka z 01 §3.1, nie klucz bota) | `false` (D-3) | admin + step-up (`payments.configure`) |
 
-`BOT_KINDS = ("secret_bundle", "action_only")` + `telegram_account` tylko przy `bot.allow_telegram_account`.
-`file` (praca w toku, migracja `0013`) — do oceny po jej zamknięciu. Uwaga: sklep web pokazuje
-`telegram_account` od decyzji z 2026-12-07 (`app/services/shop.py:22-24`); bot domyślnie nie (D-3).
+Sprzedawalność decyduje `policy.sellable(product, pol, channel="telegram")` z 01: `secret_bundle`, `action_only`;
+`telegram_account` tylko przy `sell_telegram_accounts`; **`file` nie w MVP** (01 D-7 — link `file` wymaga klucza
+PGP klienta, którego bot nie ma). Uwaga: sklep web pokazuje już `telegram_account` i `file`
+(`app/services/shop.py:24-26`) — bot celowo węziej.
 
 ---
 
@@ -1032,7 +1132,9 @@ class FakeTelegram:
 
 Fabryki: `upd_message(uid, text, chat_type="private")`, `upd_callback(uid, data, message_id, message_date)`.
 Fixture autouse w plikach bota: `monkeypatch.setattr(requests.Session, "request", _no_network)` — każde
-niezamockowane wyjście sieciowe kończy test błędem. MoneroPay: atrapa z dokumentu płatności; bot jej nie woła.
+niezamockowane wyjście sieciowe kończy test błędem. MoneroPay: atrapa z 01 (bot jej nie woła; przy `RQ_SYNC` push
+`payments.open_invoice` wykona się w procesie testu, więc testy bota albo używają atrapy dostawcy z 01, albo
+podmieniają `orchestrator.open_invoice`). Świadek: atrapa `ChainWitness` z 03.
 Baza: istniejące fixture'y (`tests/conftest.py:36-70`: prawdziwy Postgres `_test`, `fakeredis`, `RQ_SYNC`).
 Aplikacja bota jak `shop_app` w `tests/test_shop.py:36-48` (`HUB_ROLE = "bot"`).
 
@@ -1042,55 +1144,67 @@ Aplikacja bota jak `shop_app` w `tests/test_shop.py:36-48` (`HUB_ROLE = "bot"`).
 |---|---|
 | `tests/test_bot_outbound.py` | `telegram_call`: timeout-krotka przekazana do `requests`; `files=` → multipart, `reply_markup` jako JSON-string; `allow_redirects=False`; `error_code` i `retry_after` w `data` przy błędzie; zły format tokenu/metody → `invalid_token_or_method` bez wywołania sieci; token nie wycieka w `message` ani logach (wzór `tests/test_secrets.py:90-103`); dotychczasowi wywołujący bez zmian |
 | `tests/test_bot_config.py` | `validate()`: rola `bot` dozwolona; `bot`/`PAYMENTS_ENABLED` bez `PUBLIC_BASE_URL` → błąd; `http://` w produkcji → błąd; `bot` bez `APP_ENCRYPTION_KEY` → błąd; `register_all` dla `bot` nie rejestruje żadnego blueprintu (`app.url_map` tylko `static`); `flask bot run` przy `HUB_ROLE=panel` → `ClickException`; `flask bot status` nie wypisuje tokenu |
-| `tests/test_bot_runner.py` | lock: drugi runner nie przejmuje; odnowienie co ≤ 10 s; utrata locka (zmiana wartości klucza) → stop przetwarzania; **fencing**: stary runner po `fence+1` nowego dostaje `LostFence`, jego offset i `bot_updates` się nie zapisują; offset z bazy po restarcie; duplikat `update_id` → brak drugiego efektu; trujący update (wyjątek w routerze) → offset przesunięty, odpowiedź `bot.error`, kolejne update'y przetworzone; błąd bazy → offset nieruszony, backoff; `getUpdates`: 429 (`retry_after` respektowany), 401 (alert, przerwa), 409 konflikt (alert po 3), webhook aktywny (alert, brak `deleteWebhook`), błąd sieci (backoff rośnie, reset po sukcesie); 403 przy odpowiedzi → `blocked=true`; kolejny update od tego użytkownika → `blocked=false`; SIGTERM w trakcie pollu (symulacja `_Interrupt`) → lock zwolniony, kod 0; `--once`; `bot.enabled=false` → brak pollingu; heartbeat zapisywany także przy pustej partii; `bot.watchdog` otwiera i zamyka alert |
-| `tests/test_bot_router.py` | czat grupowy → `private_only` raz na godzinę; kanał → cisza; `from.is_bot` → ignor; `from.id ≠ chat.id` → ignor; cudze zamówienie (`ord/ref/cnl/cny/rfa/rfy/rlk` z cudzym `REF`) → `bot.not_found` identyczne jak dla nieistniejącego; `callback_data`: zła wersja, nieznana akcja, argument spoza regexu, > 64 B → `bot.stale`; produkt ukryty / nieaktywny / bez ceny / `telegram_account` bez zgody → `not_found`; `cfm` ze starego podsumowania (> 600 s) → `summary.expired`; podwójne `cfm` (dwa update'y) → jedno zamówienie (`external_ref`); `cfm` → job `payments.open_invoice` z kluczem idempotencji, push **po** edycji; odmowy `OrderRefused` → właściwe ekrany; `/start p<id>`; `/start@inny_bot` ignorowane; komendy pl/en wg `language_code`; `/lang`; tekst > 4096 → `unknown` |
+| `tests/test_bot_runner.py` | lock: drugi runner nie przejmuje; odnowienie co ≤ 10 s; utrata locka (zmiana wartości klucza) → stop przetwarzania; **fencing**: stary runner po `fence+1` nowego dostaje `LostFence`, jego offset i `bot_updates` się nie zapisują; offset z bazy po restarcie; duplikat `update_id` → brak drugiego efektu; **awaria między akcją a finalizacją** (wyjątek wstrzyknięty po `orders.place`) → powtórka update'u daje to samo zamówienie i jeden job `payments.open_invoice`; trujący update (wyjątek w routerze) → offset przesunięty, odpowiedź `bot.error`, kolejne update'y przetworzone; błąd bazy → offset nieruszony, backoff; `getUpdates`: 429 (`retry_after` respektowany), 401 (alert, przerwa), 409 konflikt (alert po 3), webhook aktywny (alert, brak `deleteWebhook`), błąd sieci (backoff rośnie, reset po sukcesie); 403 przy odpowiedzi → `blocked=true`; kolejny update od tego użytkownika → `blocked=false`; SIGTERM w trakcie pollu (symulacja `_Interrupt`) → lock zwolniony, kod 0; `--once`; `bot.enabled=false` → brak pollingu; heartbeat zapisywany także przy pustej partii; `bot.watchdog` otwiera i zamyka alert |
+| `tests/test_bot_router.py` | czat grupowy → `private_only` raz na godzinę; kanał → cisza; `from.is_bot` → ignor; `from.id ≠ chat.id` → ignor; cudze zamówienie (`ord/ref/cnl/cny/rfa/rfy/rlk` z cudzym `REF`) → `bot.not_found` identyczne jak dla nieistniejącego; `callback_data`: zła wersja, nieznana akcja, argument spoza regexu, > 64 B → `bot.stale`; produkt ukryty / nieaktywny / bez ceny / `telegram_account` bez zgody → `not_found`; `cfm` ze starego podsumowania (> 600 s) → `summary.expired`; podwójne `cfm` (dwa update'y) → jedno zamówienie (`external_ref`); `cfm` → job `payments.open_invoice` z kluczem idempotencji na kolejce `payments` (`_handler_queue`), push **po** edycji; każdy wyjątek z tabeli §4.4 (`PaymentsDisabled`, pauza przyjmowania, `out_of_stock`, kody `sellable`, `LimitExceeded`, `RateUnavailable`) → właściwy ekran; pauza → podsumowanie bez [Potwierdź]; `cny` → job `payments.cancel_invoice` (bot nie woła dostawcy — atrapa `requests` wykryłaby wywołanie); `/start p<id>`; `/start@inny_bot` ignorowane; komendy pl/en wg `language_code`; `/lang`; tekst > 4096 → `unknown` |
 | `tests/test_bot_limits.py` | `ratelimit.hit(fixed=True)`: okno nie przesuwa się przy kolejnych trafieniach (fakeredis, przesunięcie czasu); `fixed=False` bez zmian zachowania logowania; 31. akcja w minucie → `rate_limited` i jedno ostrzeżenie; 11. zamówienie w godzinie → `limit_rate`; 4. otwarta faktura → `limit_open` (DB); limit globalny i per produkt (DB); Redis niedostępny → `bot.unavailable`, brak zamówienia |
 | `tests/test_bot_views.py` | każdy klucz `bot.*` w pl i en; HTML każdego klucza w podzbiorze Telegrama (parser `html.parser`, dozwolone `b i code a`); nazwa produktu z `<script>&` → escapowana; `t_for` bez kontekstu żądania; `Markup` z zagnieżdżonego `t_for` nieescapowany podwójnie; długości (tekst ≤ 4096, podpis ≤ 1024, przycisk ≤ 64, callback answer ≤ 200); `format_xmr` (0, 1, 10^12, 10^12 − 1, duże); URI `monero:` z tą samą kwotą co tekst; `link_preview_options.is_disabled` w każdym wywołaniu `sendMessage`/`editMessageText`; katalog: paginacja, brak liczby sztuk w tekście |
 | `tests/test_bot_qr.py` | `qr_png`: sygnatura PNG, `IHDR` (wymiar = moduły × box, 8-bit, grayscale), CRC każdego chunka, `zlib.decompress(IDAT)` odtwarza macierz z `get_matrix()` piksel w piksel; wyjątek kodera → faktura bez `sendPhoto` (wariant C) |
-| `tests/test_bot_notify.py` | parametry joba = dokładnie `{order_id, event}`; **żaden** wiersz `jobs` (`params`, `result`, `error`) ani `audit_events`, ani `caplog` nie zawiera tokenu `/d/` ani URL (sprawdzenie po pełnym przebiegu 8.1); `invoice_ready` edytuje `invoice_message_id` i zapisuje `qr_message_id`; `fulfilled`: edycja + `deleteMessage` + nowa wiadomość z `protect_content` i bez podglądu; spóźniony `progress` po `fulfilled` → `noop` (hash renderu); `message is not modified` → sukces; `message to edit not found` → nowa wiadomość i nowy `invoice_message_id`; 403 → `skipped`, `blocked=true`, bez retry; 429 `retry_after=3` → sen i sukces, `retry_after=120` → wyjątek (retry joba); nieznany `event` → `PermanentJobError`; zamówienie `channel='web'` → `skipped`; `link_resend` ponad limit → `resend_limited`; link `claimed` → `delivery.unavailable`; dwa równoległe `bot.notify` dla jednego zamówienia (dwa wątki) serializowane blokadą doradczą |
-| `tests/test_bot_refund_flow.py` | `rfa` → stan w Redis z TTL 600; adres niepoprawny → `invalid`, stan zostaje; 5 błędów → `too_many`; adres faktury → `own_address`; poprawny → `confirm` z pełnym adresem, `addr_enc` zaszyfrowany w Redis; `rfy` po TTL → `refund.expired`; `rfy` z innym `REF` niż w stanie → `expired`; zapis `destination_source='customer_bot'`; zwrot zatwierdzony → `locked`; brak zobowiązania → `not_needed`; `/cancel`; adres nie pojawia się w logach ani audycie |
-| `tests/test_monero_address.py` | Keccak-256: wektory znane (`b""`, `b"abc"`) — **różne od `hashlib.sha3_256`**; base58 Monero: round-trip bloków, długości pełnego i częściowego bloku; adresy: standard/subaddress/integrated dla każdej sieci, zła suma kontrolna (zmiana jednego znaku), zła sieć, zła długość, znaki spoza alfabetu (`0`, `O`, `I`, `l`); wektory adresów **skopiowane z autorytatywnego źródła** (testy jednostkowe `monero-project`), nie wymyślone |
+| `tests/test_bot_notify.py` | parametry joba = dokładnie `{order_id, event}`; **żaden** wiersz `jobs` (`params`, `result`, `error`) ani `audit_events`, ani `caplog` nie zawiera tokenu `/d/` ani URL (sprawdzenie po pełnym przebiegu 8.1); `invoice_ready` edytuje `invoice_message_id` i zapisuje `qr_message_id`; `fulfilled`: edycja + `deleteMessage` + nowa wiadomość z `protect_content` i bez podglądu; spóźniony `progress` po `fulfilled` → `noop` (hash renderu); `invoice_status_line`: macierz reguł §6.4 (w tym `confirming`+`witness_pending` → `bot.status.witness_pending` bez obietnicy dostawy, `pending` po `expires_at` → `bot.status.expiring` bez QR i [Anuluj], `node_degraded` bez zmiany tekstu); `slow_confirmations` raz, także z powodu `witness_pending` > 15 min; `cancelled`/`cancel_refused`; handler `bot.notify` zarejestrowany **bez** `queue="payments"`; `message is not modified` → sukces; `message to edit not found` → nowa wiadomość i nowy `invoice_message_id`; 403 → `skipped`, `blocked=true`, bez retry; 429 `retry_after=3` → sen i sukces, `retry_after=120` → wyjątek (retry joba); nieznany `event` → `PermanentJobError`; zamówienie `channel='web'` → `skipped`; `link_resend` ponad limit → `resend_limited`; link `claimed` → `delivery.unavailable`; dwa równoległe `bot.notify` dla jednego zamówienia (dwa wątki) serializowane blokadą doradczą |
+| `tests/test_bot_refund_flow.py` | `rfa` → stan w Redis z TTL 600; każdy kod `ValueError` z `refunds.validate_address` (w tym adres integrated) → ten sam `bot.refund.invalid`, stan zostaje; 5 błędów → `too_many`; adres faktury → `own_address`; poprawny → `confirm` z pełnym adresem, `addr_enc` zaszyfrowany w Redis; `rfy` po TTL → `refund.expired`; `rfy` z innym `REF` niż w stanie → `expired`; zapis przez `orders.store_refund_address` (`refund_address_source='customer_bot'`, **żaden** wiersz `payment_refunds` nie powstaje); istniejący wniosek zwrotu → `locked`; brak zobowiązania → `not_needed`; niedopłata w `manual_review` (suspense > 0) → zapis dozwolony (R-15); `/cancel`; adres nie pojawia się w logach, `jobs` ani audycie |
+
+Testy samej walidacji adresu (Keccak-256 ≠ `hashlib.sha3_256`, base58 Monero, prefiksy mainnet/stagenet, wektory
+z `monero-project`) należą do 01 (`refunds.validate_address`, D-18) — bot ich nie duplikuje.
 
 Kryterium fazy 6B (MS §17) bez zmian: zakup end-to-end przez testowego bota na stagenet — uruchamiany ręcznie,
 poza `pytest`.
 
 ---
 
-## 11. Kontrakty wymagane od innych części (dla autorów `payments`/`orders`/`refunds`)
+## 11. Kontrakty wymagane od innych części (01, 03)
 
-| Element | Sygnatura / wymóg |
-|---|---|
-| `orders.create_bot_order(customer, product_id, *, external_ref) -> Order` | bez commita; rzuca `OrderRefused(code)` z kodami z §4.4; tworzy `bot_order_messages` i job `payments.open_invoice` |
-| `orders.find_by_ref(ref) -> Order \| None` | |
-| `orders.cancel_by_customer(order) -> None` | bez commita; pod `FOR UPDATE`; odmowa (`OrderRefused("has_payment")`), gdy faktura ma jakąkolwiek tx |
-| `orders.bot_view(order) -> OrderBotView` | dataclass: `ref, status, product_name, price_usd, created_at, invoice_status, address, amount_expected_atomic, amount_received_atomic, confirmations, confirmations_required, expires_at, flags, refund_free_atomic, refund_locked, link_status, link_expires_at`; bez tokenu |
-| job `payments.open_invoice(order_id)` | nowy (MS §7.3 go nie wymienia); idempotentny; porażka trwała → zamówienie `cancelled`, rezerwacja zwolniona, `bot.notify(invoice_failed)` |
-| zlecanie `bot.notify` | w tej samej TX co zmiana stanu, wg tabeli §6.4, tylko dla `channel='telegram'` |
-| `refunds.submit_customer_address(order, address, *, source) -> PaymentRefund` | bez commita; tworzy lub aktualizuje wniosek `requested`; po `approved` → `OrderRefused("refund_locked")`; adres przez `crypto.encrypt` |
-| `payments.address.validate_address(addr, network) -> AddressCheck` | §4.6 |
-| sweeper outboxu | obejmuje także `payments.open_invoice` i `bot.notify` (nie tylko `order.fulfill`) |
-| migracja `0014` | dodatkowo `bot_runner_state` (§3.2, z wierszem `id=1`) i `bot_order_messages` (§6.3) |
+Uzgodnione z API z 01 §3; kolumna „Wymóg” to to, czego bot potrzebuje ponad opis w 01.
+
+| Element (01/03) | Użycie w bocie | Wymóg |
+|---|---|---|
+| `orders.place(product_id, *, channel="telegram", bot_customer_id, external_ref, actor_label) -> PlacedOrder` (01 §3.5) | `cfm` (§4.4) | konflikt `uq_orders_channel_external_ref` → zwraca `PlacedOrder` **istniejącego** zamówienia tego klienta (nie `IntegrityError`); pauza przyjmowania z 03 jako rozróżnialny wyjątek/kod (`intake_paused`); kody `LimitExceeded` rozróżniają limit klienta od globalnego/produktu |
+| `policy.sellable(product, pol, channel="telegram")`, `policy.load()`, `policy.format_xmr()` (01 §3.1) | katalog, karta, kwoty | — |
+| `orchestrator.open_invoice(order_id, lock="wait")` (01 §3.4) | treść **nowego** joba `payments.open_invoice` (`queue="payments"`, `max_attempts=3`, klucz `payments.open_invoice:{order_id}`) | po wyczerpaniu prób: faktura `failed`, zamówienie `cancelled`, `release_reservation`, `bot.notify(invoice_failed)`; po sukcesie `bot.notify(invoice_ready)` (01 dziś nie zleca powiadomień z `open_invoice`) |
+| `orchestrator.cancel_invoice(invoice_id, actor_label=…)` (01 §3.4) | treść **nowego** joba `payments.cancel_invoice` (`queue="payments"`, `max_attempts=2`, klucz `payments.cancel:{invoice_id}`) | wynik → `bot.notify(cancelled)` albo `bot.notify(cancel_refused)`; autoryzacja klienta sprawdzana w bocie (§4.1) przed zleceniem |
+| job `payments.check_invoice` (01 §3.7, klucz `payments.check_invoice:{inv}:{ts // 15}`) | `ref` (Odśwież) | — |
+| `orders.store_refund_address(order_id, address, *, source="customer_bot")` (01 §3.5) | `rfy` (§4.5) | dozwolone także, gdy faktura ma środki w `suspense` (niedopłata / spóźniona wpłata w `manual_review`, 01 D-13) — R-15; odmowa, gdy istnieje wniosek zwrotu (kod `refund_locked`) |
+| `refunds.validate_address(address, *, network)` (01 §3.6) | krok rozmowy | — |
+| `refunds.free_liability(order_id)`, `ledger.refund_liability_credit(order)` (01) | przyciski [Podaj adres zwrotu], warunki `overpaid` | — |
+| `orders.find_by_ref(ref) -> Order \| None` | autoryzacja akcji z `REF` | nowa, trywialna |
+| `orders.bot_view(order) -> OrderBotView` | wszystkie ekrany zamówienia i `bot.notify` | nowa; dataclass: `ref, status, version, product_name, price_usd, created_at, invoice_status, invoice_flags` (w tym `witness_pending`, `node_degraded` z 03), `address, amount_expected_atomic, amount_received_atomic, confirmations, confirmations_required, expires_at, refund_credit_atomic, has_refund_request, refund_address_set, link_status, link_expires_at`; bez tokenu i bez adresu zwrotu |
+| zlecanie `bot.notify` w TX zmiany stanu (01: `apply_invoice_outcome`, `fulfill`, `expire_due`, `reconcile`, `mark_sent`) | §6.4 | pełna lista zdarzeń z §6.4 (01 dziś wymienia tylko `fulfilled`); tylko `channel='telegram'`; handler na kolejce domyślnej |
+| `orchestrator.sweep_fulfillment` (01 D-16) | outbox | rozszerzyć o `payments.open_invoice`, `payments.cancel_invoice` i `bot.notify` (R-12) |
+| flagi faktury `witness_pending`, `node_degraded`; `payments.witness_pending_alert_min` (03 §4.4, §4.6) | status, `slow_confirmations` | `refresh_invoice` zleca `bot.notify(progress…)` przy zmianie `witness_pending` |
+| pauza przyjmowania i wstrzymane wygaszanie (03 §5.4) | `payments_paused`, `expiring` | `reconcile` zleca `bot.notify(progress:pending:…:1)` raz, gdy `pending` przekroczy `expires_at` bez wygaszenia |
+| migracja `0014` (01) | — | dodatkowo `bot_runner_state` (§3.2, wiersz `id=1`) i `bot_order_messages` (§6.3) |
 
 ---
 
-## 12. Rozbieżności z projektem nadrzędnym
+## 12. Rozbieżności z projektem nadrzędnym (MS) i z 01
 
-| # | MS | Stanowisko tego dokumentu | Uzasadnienie |
+| # | Źródło | Stanowisko tego dokumentu | Uzasadnienie |
 |---|---|---|---|
-| R-1 | §1.3.8, R-12, S-19: „RQ używa pickle” | W drzewie roboczym (niezacommitowane, 2026-12-13) RQ ma już serializer JSON i allow-listę wywołań (`app/jobs/rq_safety.py:1-19`, `app/jobs/core.py:51-58`, `app/__init__.py:206-208`). Część R-12 o pickle jest prawdopodobnie rozwiązywana równolegle — do potwierdzenia przez właściciela po commicie; część o sieci `internal` bez `internal: true` nadal aktualna (`docker-compose.yml:132-133`). | stan kodu |
-| R-2 | §13, §8.2: bot w sieci `payments`, `MONEROPAY_URL` w env bota | Bot **nie** woła MoneroPay; fakturę otwiera job `payments.open_invoice` w workerze. Bot: tylko `internal` + egress do Telegrama. | proces parsujący dane z zewnątrz nie powinien widzieć dostawcy płatności; mniej sieci i sekretów; awaria MoneroPay nie blokuje pętli bota |
-| R-3 | §8.2: minimalny `env_file` bez `FLASK_SECRET_KEY` | `FLASK_SECRET_KEY` wymagany przez `validate()` (`app/config.py:122-123`) — bot dostaje własną losową wartość | inaczej proces nie wystartuje |
-| R-4 | §8.2: lock w Redis z TTL | Zgodnie z MS (Redis + fencing w DB), z WATCH/MULTI zamiast Lua. Prostsza alternatywa do rozważenia: sesyjna blokada doradcza Postgresa (`pg_try_advisory_lock` na dedykowanym połączeniu) — zwalniana automatycznie z połączeniem, bez TTL i odnawiania; fencing zostaje bez zmian. | mniej ruchomych części; scheduler już używa blokad doradczych (`app/jobs/scheduler.py:32`) |
-| R-5 | §8.2: „Redis, fail-closed” dla limitów | Wymaga zmiany `ratelimit.hit` (`fixed=True`): dziś okno przesuwa się przy każdym trafieniu (`ratelimit.py:20-21`) | §7.1 |
-| R-6 | §2: `app/i18n` „bot.*” | `t()` nie działa poza żądaniem (`i18n.py:19-23`) → `t_for(lang, …)` | §5.1 |
-| R-7 | D-6: `pypng` | Niepotrzebny: koder PNG na stdlib (§2.4, wariant A). D-6 → „bez nowej zależności”. | mniej zależności |
-| R-8 | §5: tabele bota to tylko `bot_customers`, `bot_updates` | Dodatkowo `bot_runner_state` (fence, offset, heartbeat) i `bot_order_messages` (`message_id`, hash renderu, licznik wysyłek linku) | MS wymaga offsetu i fencingu „w DB” i edycji wiadomości faktury, ale nie mówi gdzie |
-| R-9 | §8.1: „cena zamrożona na 30 min” przy podsumowaniu | Wiąże cena USD; kwota XMR zamrożona dopiero na fakturze (30 min); samo podsumowanie ważne `bot.summary_ttl_s` = 600 s | inaczej podsumowanie musiałoby rezerwować kurs bez zamówienia |
-| R-10 | §8.1: „Status → bot edytuje wiadomość” | Edycje są ciche; zdarzenia wymagające działania klienta = nowa wiadomość (§6.4) | zachowanie Telegrama |
-| R-11 | §8.2: „nigdy sekwencyjne id” w `callback_data` | Dotyczy zamówień (`public_ref`); produkty publiczne mogą mieć id, z kontrolą widoczności przy każdej akcji | katalog jest publiczny; brak IDOR |
-| R-12 | §7.3: sweeper tylko dla `order.fulfill` | Ten sam mechanizm dla `payments.open_invoice` i `bot.notify` | push po commicie może się nie udać w każdym z nich |
-| R-13 | §10: walidacja checksum adresu | Keccak-256 nie istnieje w stdlib ani w `.venv` → implementacja własna z wektorami albo `pycryptodome` — **nowa decyzja D-10** | §4.6 |
-| R-14 | §8.2: odpowiedź „napisz prywatnie” w grupach | Najwyżej raz na godzinę na czat; kanały ignorowane | bez pętli spamu w grupie |
+| R-1 | MS §1.3.8, R-12, S-19 | Obie części R-12 są już rozwiązane w repozytorium (commit `1727b13`): RQ z serializerem JSON i allow-listą (`app/jobs/rq_safety.py:18-19`, `app/jobs/core.py:51-58`, `app/__init__.py:202-208`), sieć `internal` z `internal: true` + osobna `egress` (`docker-compose.yml:135-141`). Zgodne z 01 D-20. | stan kodu |
+| R-2 | MS §13, §8.2 (bot w `payments`, `MONEROPAY_URL`); 01 §3.5 („wołający (bot/web) potem `orchestrator.open_invoice`” synchronicznie) | Bot **nie** woła MoneroPay: `open_invoice` i `cancel_invoice` jako joby na kolejce `payments` (`worker-payments` z 03). Bot: `internal` + `egress`. | proces parsujący dane z zewnątrz nie powinien widzieć dostawcy płatności; 03 już wprowadza `worker-payments` jako jedyny proces z dostępem do sieci płatności; awaria MoneroPay nie blokuje pętli bota |
+| R-3 | MS §8.2: `env_file` bez `FLASK_SECRET_KEY` | `FLASK_SECRET_KEY` wymagany przez `validate()` (`app/config.py:122-123`) — bot dostaje własną losową wartość | inaczej proces nie wystartuje |
+| R-4 | MS §8.2: lock w Redis z TTL | Zgodnie z MS (Redis + fencing w DB), z WATCH/MULTI zamiast Lua. Prostsza alternatywa do rozważenia: sesyjna blokada doradcza Postgresa (`pg_try_advisory_lock` na dedykowanym połączeniu) — zwalniana automatycznie z połączeniem, bez TTL i odnawiania; fencing zostaje. | mniej ruchomych części; scheduler już używa blokad doradczych (`app/jobs/scheduler.py:32`) |
+| R-5 | MS §8.2: limity „Redis, fail-closed” | Wymaga `ratelimit.hit(..., fixed=True)`: dziś okno przesuwa się przy każdym trafieniu (`app/common/ratelimit.py:20-21`) | §7.1 |
+| R-6 | MS §2: klucze `bot.*` | `t()` nie działa poza żądaniem (`app/common/i18n.py:19-23`) → `t_for(lang, …)` | §5.1 |
+| R-7 | MS D-6: `pypng` | Niepotrzebny: koder PNG na stdlib (§2.4, wariant A). D-6 → „bez nowej zależności”. | mniej zależności |
+| R-8 | MS §5, 01 §2: tabele bota to `bot_customers`, `bot_updates` | Dodatkowo `bot_runner_state` i `bot_order_messages`. `orders.version` z 01 nie wystarcza do pomijania edycji (konfirmacje i flagi świadka zmieniają fakturę, nie wersję zamówienia) — stąd hash renderu. | MS wymaga offsetu i fencingu „w DB” i edycji wiadomości faktury, ale nie mówi gdzie |
+| R-9 | MS §8.1: „cena zamrożona na 30 min” przy podsumowaniu | Wiąże cena USD; kwota XMR zamrożona na fakturze (30 min); podsumowanie ważne `bot.summary_ttl_s` = 600 s | inaczej podsumowanie rezerwowałoby kurs bez zamówienia |
+| R-10 | MS §8.1: „Status → bot edytuje wiadomość” | Edycje są ciche; zdarzenia wymagające działania klienta = nowa wiadomość (§6.4) | zachowanie Telegrama |
+| R-11 | MS §8.2: „nigdy sekwencyjne id” w `callback_data` | Dotyczy zamówień (`public_ref`); produkty publiczne mogą mieć id, z `sellable` przy każdej akcji | katalog jest publiczny; brak IDOR |
+| R-12 | MS §7.3, 01 D-16: sweeper tylko dla `order.fulfill` | Ten sam mechanizm dla `payments.open_invoice`, `payments.cancel_invoice` i `bot.notify` | push po commicie może się nie udać w każdym z nich |
+| R-13 | MS §10: walidacja checksum | Keccak-256 brak w stdlib i `.venv` — zgodne z 01 D-18 (własna implementacja z wektorami) | — |
+| R-14 | MS §8.2: „napisz prywatnie” w grupach | Najwyżej raz na godzinę na czat; kanały ignorowane | bez pętli spamu w grupie |
+| R-15 | 01 §3.5 `store_refund_address`: „tylko gdy `refund_liability_credit > 0`” | Także przy środkach w `suspense` (niedopłata, spóźniona wpłata, `manual_review`) | wg 01 D-13 niedopłata zostaje w `suspense` do decyzji admina, więc warunek 01 blokowałby zebranie adresu dokładnie w scenariuszach, w których MS §8.1 każe o niego poprosić; adres na zamówieniu niczego nie wypłaca |
+| R-16 | 01 §3.5 „JEDEN commit” w usługach vs MS §8.2 „fencing” | Fencing obejmuje offset i `bot_updates`; skutki usług chroni idempotencja per kliknięcie (§3.5) | jedyny sposób na zgodność z commitami w usługach 01 bez ich przepisywania |
+| R-17 | 03 §4.4: „bot wysyła istniejący komunikat opóźnionych potwierdzeń” | Dodatkowo stały status `bot.status.witness_pending` w wiadomości faktury od chwili ustawienia flagi; komunikat `slow` po 15 min | bez tego klient widzi „10/10 potwierdzeń” i brak dostawy bez wyjaśnienia |
 
 ---
 
@@ -1102,7 +1216,8 @@ poza `pytest`.
 | B-2 | Ten sam token używany przez dwa procesy (np. dev i prod) | 409 → alert krytyczny po 3 próbach; `bot.integration_id` zmienia tylko admin |
 | B-3 | Telegram blokuje bota (ToS) | D-3; `bot_visible` per produkt; `bot.sales_enabled` jako wyłącznik |
 | B-4 | Utrata dostarczenia linku (wyczerpane próby `bot.notify`) | alert joba (`core.py:218-231`), przycisk „Wyślij link ponownie”, panel („wydaj ponownie”, MS §7.4) |
-| B-5 | Zdublowane odpowiedzi ekranowe przy utracie locka w trakcie wysyłki | bez skutków biznesowych; efekty w DB chroni fencing |
+| B-5 | Zdublowane odpowiedzi ekranowe przy utracie locka w trakcie wysyłki | bez skutków biznesowych; offset chroni fencing, skutki usług — idempotencja (§3.5) |
+| B-7 | Klient czeka długo przy `witness_pending` lub pauzie przyjmowania (03) | jasne statusy (`witness_pending`, `expiring`, `payments_paused`), komunikat `slow`; brak obietnic terminu dostawy |
 | B-6 | Dane osobowe: `telegram_user_id`, historia zamówień | minimalny model (MS §5), retencja `bot_updates` 7 dni; retencja `bot_customers` — decyzja właściciela (poza MVP) |
 
 ---
@@ -1114,4 +1229,6 @@ poza `pytest`.
   bocie testowym w fazie 6B (opisy błędów porównywać po podciągach, nie dosłownie).
 - Obsługi `EXPIRE … NX` w `fakeredis` 2.41 oraz czytelności QR po rekompresji JPEG przez Telegram.
 - Wektorów adresów Monero — mają pochodzić z repozytorium `monero-project` przy implementacji.
-- Interfejsów §11, które projektują autorzy modułu płatności (w tym dokument `01-…` w tym folderze).
+- Wymogów §11 wobec 01/03 — zgłoszone tutaj, nie wprowadzone do tamtych dokumentów (edytowałem tylko ten plik).
+- Czy `orders.place` z 01 w obecnym brzmieniu zwraca istniejące zamówienie przy konflikcie `external_ref`
+  (01 tego nie precyzuje) — warunek konieczny idempotencji `cfm`.

@@ -1,146 +1,38 @@
-# Production stack. Only the web (panel) and shop ports are published, on 127.0.0.1: put the panel
-# behind a VPN or allowlist and the shop behind a TLS reverse proxy (see .docs/instructions.md).
-# Local development: add docker-compose.dev.yml.
-x-app: &app
-  build: .
-  image: operations-hub:latest
-  env_file: .env
-  environment:
-    POSTGRES_HOST: db
-    REDIS_HOST: redis
-    FLASK_ENV: ${FLASK_ENV:-production}
-  restart: unless-stopped
-  networks: [internal]
-  security_opt: ["no-new-privileges:true"]
-  cap_drop: [ALL]
-  depends_on:
-    db:
-      condition: service_healthy
-    redis:
-      condition: service_healthy
+# MAIN stack: infrastructure v2, Compose project "platform", installed LOCALLY on this machine
+# (no Cloudflare tunnel, no WireGuard). From the repository root:
+#
+#   bash infra/local/bootstrap.sh                          # once: secrets, PKI, keys outside the repo
+#   docker compose build --no-cache && docker compose up -d
+#
+# = infra/compose.yml (topology and hardening, the production shape) + infra/local/compose.local.yml
+# (local stand-ins), merged like two -f files. Relative paths inside them resolve from infra/.
+# Shop through the WAF: http://shop.localhost:8080/ ; panels over mTLS: https://waf.internal/,
+# https://infra.internal/, https://hub-admin.internal/ (owner guide: infra/README.md "Local install").
+#
+# Interpolation for the included files (later wins; a variable exported in the shell wins over all):
+#   infra/local/compose.env   committed, non-secret defaults (image tags `local`, WAF_MODE=monitor, ports)
+#   .env                      the hub's own file (POSTGRES_*, REDIS_PASSWORD, ...); Compose reads it
+#   $PLATFORM_LOCAL_DIR/created-by-infra-local-bootstrap.sh.env
+#                             written by infra/local/bootstrap.sh (PLATFORM_LOCAL_DIR, WAF_KEY_ID). If it
+#                             is missing, every compose command stops with "couldn't find env file ...
+#                             created-by-infra-local-bootstrap.sh.env": run infra/local/bootstrap.sh.
+# PLATFORM_LOCAL_DIR defaults to ~/.local/share/5sim-platform (export it to use another directory).
+#
+# Other compose files:
+#   docker-compose.dev.yml               PostgreSQL + Redis on 127.0.0.1 for pytest / scripts/run_local.sh
+#                                        (project 5sim-dev, own volumes; may run next to this stack)
+#   infra/legacy/docker-compose.v1.yml   the former single-node stack (project 5sim-api), rollback only
+#
+# DATA SAFETY: the hub database is the existing external volume 5sim-api_postgres_data. Never run the
+# legacy v1 stack's `db` at the same time (same data directory). Never `down -v`.
+name: platform
 
-services:
-  migrate:
-    <<: *app
-    command: ["flask", "db", "upgrade"]
-    restart: "no"
-
-  web:
-    <<: *app
-    networks: [internal, egress]
-    ports:
-      - "127.0.0.1:${WEB_PORT:-5000}:5000"
-    volumes:
-      - hub_backups:/app/backups
-      # Encrypted Telegram session backups (ADR-011) land in ./sessions on the host. The container
-      # user is uid 10001: give it write access once with `bash scripts/prepare_sessions_dir.sh`.
-      - ./sessions:/app/sessions
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  # Client Hub (stage 7, ADR-012): the public shop on its own port, same image, database and Redis.
-  # HUB_ROLE=shop registers the catalogue, contact page and /d/* buyer pages only - no panel, no
-  # /api/v1, no login. Map the shop domain to this port in the reverse proxy; keep the panel (web)
-  # behind the VPN or an allowlist. No volumes: the shop reads no backups and no session files.
-  shop:
-    <<: *app
-    networks: [internal, egress]
-    environment:
-      POSTGRES_HOST: db
-      REDIS_HOST: redis
-      FLASK_ENV: ${FLASK_ENV:-production}
-      HUB_ROLE: shop
-      # The shop sits behind the public reverse proxy (one hop): trust its X-Forwarded-For so the
-      # per-IP limits see buyers, not the proxy. The panel keeps its own TRUSTED_PROXIES from .env.
-      TRUSTED_PROXIES: ${SHOP_TRUSTED_PROXIES:-1}
-    ports:
-      - "127.0.0.1:${SHOP_PORT:-5001}:5000"
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  worker:
-    <<: *app
-    networks: [internal, egress]
-    command: ["flask", "jobs", "worker"]
-    volumes:
-      - hub_backups:/app/backups
-      # Encrypted Telegram session backups (ADR-011) land in ./sessions on the host. The container
-      # user is uid 10001: give it write access once with `bash scripts/prepare_sessions_dir.sh`.
-      - ./sessions:/app/sessions
-    healthcheck:
-      disable: true
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  worker-telegram:
-    <<: *app
-    networks: [internal, egress]
-    command: ["flask", "jobs", "worker", "--queue", "telegram"]
-    volumes:
-      - hub_backups:/app/backups
-      # Encrypted Telegram session backups (ADR-011) land in ./sessions on the host. The container
-      # user is uid 10001: give it write access once with `bash scripts/prepare_sessions_dir.sh`.
-      - ./sessions:/app/sessions
-    healthcheck:
-      disable: true
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  scheduler:
-    <<: *app
-    command: ["flask", "jobs", "scheduler"]
-    healthcheck:
-      disable: true
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  db:
-    image: postgres:16-alpine
-    container_name: five_sim_api_db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    networks: [internal]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
-  redis:
-    image: redis:7-alpine
-    container_name: five_sim_api_redis
-    restart: unless-stopped
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-    command: ["sh", "-c", "[ -n \"$$REDIS_PASSWORD\" ] || { echo 'REDIS_PASSWORD is required'; exit 1; }; exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
-    volumes:
-      - redis_data:/data
-    networks: [internal]
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
-networks:
-  # Data tier: db and redis live only here. internal: true gives it no route to the internet, so
-  # a compromised database or Redis container cannot call out, and migrate/scheduler have no egress.
-  internal:
-    internal: true
-  # Published ports and outbound calls (webhooks, Telegram, 5SIM, CoinGecko): web, shop and workers.
-  egress:
-
-volumes:
-  postgres_data:
-  redis_data:
-  hub_backups:
+include:
+  - path:
+      - infra/compose.yml
+      - infra/local/compose.local.yml
+    project_directory: infra
+    env_file:
+      - infra/local/compose.env
+      - .env
+      - ${PLATFORM_LOCAL_DIR:-${HOME}/.local/share/5sim-platform}/created-by-infra-local-bootstrap.sh.env

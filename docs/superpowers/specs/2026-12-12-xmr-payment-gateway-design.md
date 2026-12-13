@@ -1,7 +1,9 @@
 # XMR Payment Gateway + Telegram Merchant Bot — projekt (design)
 
-> **Status: PROJEKT DO AKCEPTACJI — rewizja 2 (2026-12-12), po niezależnym przeglądzie
-> `security-reviewer` i `postgres-reviewer` (rejestr zmian w §20). Bez kodu.** Żaden pakiet nie został
+> **Status: PROJEKT DO AKCEPTACJI — rewizja 3 (2026-12-13).** Rewizja 2 (po przeglądzie
+> `security-reviewer` i `postgres-reviewer`, §20) + konsolidacja szkiców obszarowych
+> `docs/superpowers/specs/xmr/01…06` i decyzja właściciela „na razie bez własnego węzła” (**§21 ma
+> pierwszeństwo przed §0–§20 tam, gdzie się różnią**). **Bez kodu.** Żaden pakiet nie został
 > zainstalowany, żaden plik aplikacji nie został zmieniony. Implementacja startuje dopiero po akceptacji
 > właściciela i po zatwierdzeniu planu `docs/superpowers/plans/2026-12-12-xmr-payment-gateway.md`.
 >
@@ -720,11 +722,11 @@ Agenci nie dostają sekretów portfela i nie zatwierdzają zwrotów.
 | ID | Pytanie | Rekomendacja |
 |---|---|---|
 | **D-1** | MoneroPay + wallet-rpc **view-only**, zwroty ręczne z osobnego portfela | **Tak** |
-| **D-2** | Węzeł produkcyjny: własny `monerod` pruned (~100 GB) | **Tak**; zdalny tylko stagenet |
+| **D-2** | ~~Węzeł produkcyjny: własny `monerod` pruned~~ — **zastąpione w §21.3** (właściciel 2026-12-13: na razie bez węzła) | zdalne węzły przez Tor + reguła dwóch węzłów |
 | **D-3** | Czy bot sprzedaje `telegram_account` (ryzyko banu przez Telegram) | **Nie** domyślnie |
 | **D-4** | Osobna widoczność w bocie (`bot_visible`) | **Tak** |
 | **D-5** | Spóźniona pełna wpłata | `manual_review` |
-| **D-6** | Nowa zależność `pypng` (QR PNG dla Telegrama) | **Tak** |
+| **D-6** | ~~Nowa zależność `pypng`~~ — **niepotrzebna** (02: koder PNG na `zlib`/`struct`) | bez nowej zależności |
 | **D-7** | XMR Checkout | **Poza MVP** |
 | **D-8** | Potwierdzenia | **10** dla wszystkich na start |
 | **D-9** | Baza MoneroPay | **SQLite** w wolumenie (izolacja od bazy aplikacji) |
@@ -790,3 +792,111 @@ Ustalenia o commitach w `notify` i o integracjach `auth_type=none` sprawdzone do
 | P-15 | niska | ta sama tx na dwóch fakturach to nie błąd | alert usunięty; weryfikacja łączenia wyjść w fazie 3 (§5) |
 | P-16 | niska | globalny kontekst Decimal | `localcontext`, `ROUND_CEILING` (§4.3) |
 | S-19 | uwaga | RQ pickle, sieć `internal` | R-12 — istniejące, osobne zadanie |
+
+---
+
+## 21. Rewizja 3 — konsolidacja szkiców obszarowych (2026-12-13)
+
+### 21.1 Mapa dokumentów
+
+Szczegóły żyją w szkicach; ten dokument rozstrzyga konflikty między nimi i trzyma decyzje.
+
+| Plik | Autor | Zakres | Stan |
+|---|---|---|---|
+| `xmr/01-backend-data-model-and-services.md` | backend-engineer | modele, migracja `0014` (PL/pgSQL), API serwisów, refaktor `_build_link`, RBAC, step-up MFA, testy | kompletny; 27 rozbieżności (01 §7) |
+| `xmr/02-merchant-bot.md` | backend-engineer | proces `bot`, transport, runner (lock + fencing), router, 112 kluczy i18n, `bot.notify`, testy z fake Telegram | kompletny; R-1…R-17 (02 §12) |
+| `xmr/03-monero-node-access.md` | backend-engineer | dostęp bez własnego węzła, reguła dwóch węzłów (świadek), sonda węzłów | kompletny; V-1…V-6, D-10…D-16 |
+| `xmr/04-infra-deployment.md` | devops-engineer | overlay compose, Tor, sieci, sekrety, Dockerfile portfela, stagenet, backup, runbook, rollback | kompletny (v2); Q-2…Q-12 |
+| `xmr/05-waf-rules.md` | waf-rules-engineer | reguły WAF-2601…2610 (experimental), zmiany `apps.json`, maskowanie `/o/` | kompletny; sprawdzony na OpenResty 1.27 |
+| `xmr/06-waf-test-plan.md` | waf-qa-engineer | pomiar FP istniejących reguł, fixture'y, plan integracyjny I-1…I-11, kryteria promocji | kompletny |
+
+Nic z tego nie było uruchamiane jako kod aplikacji: brak migracji, testów pytest, ruff/mypy. Zmierzone
+były tylko: reguły WAF offline i w OpenResty (05, 06), parsowanie YAML i `bash -n`/shellcheck szkiców (04).
+
+### 21.2 Stan repozytorium, który unieważnia część rewizji 2
+
+- Commit `1727b13` (właściciel, 2026-12-13 03:36) zawiera: migrację `0013_file_product` (faza 0.5 **zrobiona**;
+  płatności = `0014`, `down_revision='0013'`), `app/jobs/rq_safety.py` (RQ z JSON i allow-listą zamiast pickle)
+  oraz sieć `internal` z `internal: true` + nową sieć `egress`. **R-12 jest zamknięte.**
+- `users.created_by` nie istnieje → reguła „zatwierdzający nie założony przez wnioskującego” sprawdzana przez
+  łańcuch `audit_events` (`user.created`) (01 D-5).
+
+### 21.3 Dostęp do sieci Monero bez własnego węzła (zastępuje D-2, §3.3, §13 w części węzła)
+
+Na pytanie właściciela, czy „jest jakieś API do XMR”: **tak, RPC zdalnego węzła Monero.** Portfel
+view-only skanuje bloki u nas, więc klucz view nie opuszcza serwera. **Odrzucone**: API explorerów
+(`/api/outputs?…&viewkey=` — klucz view w query stringu u obcego) i XMR Checkout SaaS (klucz view u strony trzeciej).
+
+- `monero-wallet-rpc` zawsze z `--untrusted-daemon`, węzeł główny `.onion` przez Tor, failover w MVP ręczny (runbook).
+- **Reguła dwóch węzłów**: przed `confirmed` każda liczona tx jest potwierdzana na węźle-świadku innego
+  operatora (`get_block` po wysokości; zapasowo `/get_transactions` tylko przez Tor). Wynik w append-only
+  `payment_witness_checks`; `evaluate()` liczy tylko tx ze świeżym `agree`; `conflict` → `manual_review` + alert + pauza.
+- **Brak świadka = brak automatycznej dostawy** (faktura zostaje `confirming` z flagą `witness_pending`; wyjście
+  awaryjne: ręczne rozliczenie admina ze step-up MFA).
+- Sonda `payments.node_probe` co 60 s (mediana wysokości, lag, stall, fork). Brak lub nieaktualny stan → pauza
+  przyjmowania faktur **i** wstrzymanie wygaszania `pending` (fail-closed, 01 D-27).
+- Własny `monerod` później = profil compose `own-node` + wpis w pliku węzłów.
+- **Krytyczna niewiadoma V-1**: czy `wallet2` sam liczy hash tx z bloba od węzła. Jeśli nie, świadek-demon nie
+  wystarcza i przed mainnetem potrzebny jest świadek-portfel (drugi view-only wallet-rpc) — 03 §8, D-14.
+
+### 21.4 Rozstrzygnięcia konfliktów między szkicami
+
+| # | Konflikt | Rozstrzygnięcie |
+|---|---|---|
+| K-1 | Kolejność blokad: master §7.3 „faktura FOR UPDATE” vs 01 D-10/D-23 | **Najpierw `orders`, potem `payment_invoices`** — jedna kolejność w całym projekcie |
+| K-2 | Kto woła MoneroPay: master §13/01 §3.5 (bot synchronicznie) vs 02 R-2 / 04 | **Tylko joby na kolejce `payments`** (`worker-payments`, bez `egress`, wyjście tylko przez Tor). Bot, `web`, `shop`, ogólny `worker` i `scheduler` **nie** są w sieci `payments`. `bot.notify` i `price.refresh` na kolejce domyślnej |
+| K-3 | Adres zwrotu: 01 `store_refund_address` tylko przy `refund_liability > 0` vs 02 R-15 | **Przyjmowany także przy środkach w `suspense`** (niedopłata, spóźniona wpłata, manual review) — 01 do poprawki |
+| K-4 | Podwójne kliknięcie w bocie | `orders.place` idempotentne po kluczu kliknięcia / `external_ref` — zwraca istniejące zamówienie (wymaganie 02 §11 na 01) |
+| K-5 | Zakres sweepera: master/01 tylko `order.fulfill` | Także `payments.open_invoice`, `payments.cancel_invoice`, `bot.notify`; rozróżnienie „job w backoffie” vs „nieudany push” (01 D-16, 02 R-12) |
+| K-6 | Księga: `xmin` (master §5) | kolumna `txid` = `pg_current_xact_id()` (01 D-2; SAVEPOINT-y z `create_job` psują `xmin`) |
+| K-7 | Niedopłata/manual review → `refund_liability` od razu (master §5) | Środki w `suspense` do decyzji admina (01 D-13) |
+| K-8 | Rozliczenie niedopłaty przez dwie osoby (master §12) | **Poza MVP**: w MVP tylko rozliczenie pełnej kwoty; niedopłata → odrzucenie + zwrot (01 D-17) |
+| K-9 | Spóźnienie wyłącznie wg bloku (master §6.1) | tx widziana w mempoolu przed terminem (+120 s) jest na czas (01 D-14) |
+| K-10 | Typ `file` w bocie | Niesprzedawalny w bocie w MVP — wymaga klucza PGP kupującego (01 D-7) |
+| K-11 | Reorg tx już zaksięgowanej (03 §4.8 → nowe sprawdzenie) | `manual_review(regression)` — księgi i dostawy nie da się cofnąć (01 D-24) |
+| K-12 | Dodanie węzła „czystą konfiguracją” (03 §6.5) | Węzeł `.onion` bez loginu = edycja pliku; węzeł z loginem = edycja overlayu (statyczne Docker secrets) (04 §12) |
+
+### 21.5 Wymagania wstępne odkryte przy projektowaniu (przed odpowiednimi fazami)
+
+| ID | Problem (istniejący kod) | Dowód | Kiedy |
+|---|---|---|---|
+| P-1 | **`ratelimit.hit` odnawia `EXPIRE` przy każdym trafieniu** — okno nigdy się nie zamyka przy stałym ruchu; dotyczy już dziś tokenów API, limitu `shop` i logowania (np. 1 żądanie/30 s przy limicie 60/60 s → blokada po ~30 min) | `app/common/ratelimit.py:20-21` (sprawdzone) | **osobna poprawka przed fazą 6B** (`EXPIRE … NX` / tryb `fixed`) |
+| P-2 | Bramka WAF zwraca deny-404 dla `/checkout/` i `/o/` we wszystkich trybach | `waf/apps/apps.json:4` (`public_paths`), 06 F-1 | przed fazą 7; zmiana osłabiająca → decyzja właściciela |
+| P-3 | Token `/o/<token>` jawnie w zdarzeniach WAF, access logu, redaktorze `aie`, buforze payloadów (też adres zwrotu) | `waf/lua/waf/event.lua:34-62`, `waf/conf/nginx.conf:44-47`, 06 F-2/F-6 | **przed dodaniem jakiejkolwiek reguły `/o/` do `core.json`** |
+| P-4 | Reguły SQLi/XSS/CMD/CRLF sprawdzają tylko query, nie treść POST | 06 F-4 | nowe reguły 05 sprawdzają body |
+| P-5 | *Hipoteza* H-1: bramka dokleja `Referrer-Policy: no-referrer`, co z `WTF_CSRF_SSL_STRICT=True` może psuć POST-y także na istniejącym `/d/*` | `waf/conf/public.conf:26-27`, `app/config.py:79` | test I-3/I-6 przez HTTPS — **warto sprawdzić niezależnie od płatności** |
+| P-6 | Tryb `enforce` zwraca 403 dla reputacji `confirmed` także na ścieżkach `never_deceive` | 05 §6 | huba nie przełączać w `enforce`, dopóki nie ma wyjątku |
+| P-7 | `t()` wymaga kontekstu żądania | `app/common/i18n.py:19-23` | faza 6B (`t_for(lang, key)`) |
+| P-8 | `platform_reset` i `delete_product` muszą odmawiać przy zamówieniach | 01 D-22, master P-13 | faza 1 |
+
+### 21.6 Fazy — korekta
+
+Faza 0.5 zrobiona (`0013`). Nowe przed fazą 1: **0.6** poprawka P-1 (osobny mały PR z testem) oraz
+**spike V-1/V-4** (lektura kodu przypiętej wersji Monero + test `get_block`/`/get_transactions` na publicznych
+węzłach stagenet przez Tor — wymaga zgody na ruch sieciowy). Fazy 2–3 obejmują Tor, `worker-payments`,
+sondę i świadka (03, 04). Faza 7 (checkout web) dopiero po P-2, P-3 i rozstrzygnięciu P-5.
+
+### 21.7 Decyzje do akceptacji — lista skonsolidowana
+
+Bez zmian z §18: **D-1** (MoneroPay + view-only, zwroty ręczne), **D-3** (bez `telegram_account` w bocie),
+**D-4** (`bot_visible`), **D-5** (spóźniona → manual review), **D-7** (XMR Checkout poza MVP), **D-8** (10
+potwierdzeń), **D-9** (SQLite dla MoneroPay). D-2 i D-6 zmienione wyżej.
+
+| ID | Pytanie | Rekomendacja | Źródło |
+|---|---|---|---|
+| **D-2'** | Zdalne węzły `.onion` przez Tor + reguła dwóch węzłów, własny węzeł później | **Tak** | 03 |
+| **D-10** | Tor (tylko klient) na serwerze — czy pozwala na to regulamin VPS? | **Tak**, po sprawdzeniu regulaminu | 03, 04 |
+| **D-11** | Nowa zależność `PySocks` (`requests[socks]`) dla świadka przez Tor | **Tak** | 03 |
+| **D-12** | Budżet na płatny węzeł | Na start darmowy NOWNodes jako **świadek** (po V-2); płatny węzeł główny tylko jeśli publiczne zawiodą | 03 |
+| **D-13** | Dostawa na dowodzie jednego węzła | **Nigdy automatycznie** | 03 |
+| **D-15** | Dane logowania węzłów jako Docker secrets (nie `SecretRef`) | **Tak** | 03 |
+| **D-16** | Failover węzła głównego | **Ręczny** w MVP | 03 |
+| **D-17** | Walidacja checksumy adresu (Keccak-256, brak w stdlib) | Własna implementacja z wektorami testowymi Monero (alternatywa: `pycryptodome`) | 01 D-18, 02 R-13 |
+| **D-18** | Rozliczenie niedopłaty w MVP | Tylko pełna kwota; niedopłata → zwrot | 01 D-17 |
+| **D-19** | Zmiana `apps.json`: `/checkout/`, `/o/` w `public_paths` i `never_deceive`, `/internal` w `deny_paths` (panel klasyfikuje jako osłabienie) | **Tak**, razem z P-3 | 05 §2 |
+| **D-20** | Źródło pakietu Tor | `deb.torproject.org` z przypiętym kluczem (szybsze poprawki) | 04 Q-10 |
+| **D-21** | Osobne `FLASK_SECRET_KEY` i role Postgresa dla `bot` i `worker-payments` | Sekret: od razu; role DB: przed mainnetem | 04 Q-4/Q-5 |
+| **D-22** | Host: VPS 4 GB z pełnym stosem v2 jest blisko limitu | Większy plan albo bez stosu v2 na tym hoście | 04 Q-6 |
+
+Pozostałe pytania techniczne (04 Q-2, Q-9, Q-11, Q-12; 03 V-2…V-6) rozstrzygam w planie implementacji, chyba że
+właściciel chce je przejąć.

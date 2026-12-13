@@ -1,5 +1,7 @@
-# WAF gateway in front of the public shop. Overlay on the main stack (run from the repository root):
-#   docker compose -f docker-compose.yml -f waf/docker/compose.waf.yml up -d --build waf
+# LEGACY: WAF gateway overlay for the v1 single-node stack (infra/legacy/docker-compose.v1.yml). The main
+# stack (root docker-compose.yml, infrastructure v2) already runs the WAF as `waf-gateway`; do not
+# combine this file with it. Rollback use only, from the repository root:
+#   docker compose --project-directory . -f infra/legacy/docker-compose.v1.yml -f waf/docker/compose.waf.yml up -d --build waf
 # Then point the origin gateway (cloudflared / edge proxy) at 127.0.0.1:${WAF_PORT:-8080} and stop
 # publishing the shop port directly. Starts in monitor mode: it logs, it does not block.
 services:

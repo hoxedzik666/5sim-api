@@ -1,21 +1,100 @@
-# Local development override: database and Redis on 127.0.0.1 for the app running from the venv
-# (scripts/run_local.sh). Redis runs without a password here.
-#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db redis
+# Development databases: PostgreSQL and Redis on 127.0.0.1 for pytest and the hub running from the
+# venv (scripts/run_local.sh). Standalone file, own Compose project "5sim-dev" and own volumes:
+#
+#   docker compose -f docker-compose.dev.yml up -d          # db on 127.0.0.1:5432, redis on 127.0.0.1:6379
+#   POSTGRES_HOST=localhost .venv/bin/python -m pytest -q tests/
+#   bash scripts/run_local.sh
+#
+# It never touches the real hub data: that volume (5sim-api_postgres_data) belongs to the main
+# platform stack (root docker-compose.yml) while it runs, and two PostgreSQL servers on one data
+# directory corrupt it. So this db starts EMPTY on its own volume (5sim-dev_postgres_data);
+# `scripts/run_local.sh` migrates it, and the test database <POSTGRES_DB>_test is created on the
+# first start (scripts/dev-initdb/10-test-db.sh). It can run next to the platform stack (nothing else
+# listens on 5432/6379). POSTGRES_DB / POSTGRES_USER / POSTGRES_PASSWORD / REDIS_PASSWORD come from the
+# root .env (Compose reads it for interpolation; the app reads it itself). Redis requires
+# REDIS_PASSWORD when it is set in .env and runs without a password when it is empty
+# (setup_env.py --profile dev).
+#
+# Before infrastructure v2 this file was an overlay on the single-node stack (now
+# infra/legacy/docker-compose.v1.yml). Do not use `-f docker-compose.yml -f docker-compose.dev.yml`
+# any more: it merges onto the platform stack (the volumes below keep even that away from the real data).
+name: 5sim-dev
+
+# Same baseline as infra/compose.yml: fixed non-root uid of the image, read-only root, no capabilities.
+x-dev: &dev
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  networks: [dev]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
 services:
   db:
-    networks: [internal, egress]  # published ports need a non-internal network
+    <<: *dev
+    image: postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d   # postgres:16-alpine (same digest as infra/compose.yml)
+    user: "70:70"                         # postgres uid/gid of the alpine image (owns the fresh volume)
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /var/run/postgresql:size=1m,mode=1777
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in the root .env}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in the root .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the root .env}
+    volumes:
+      - dev_postgres_data:/var/lib/postgresql/data
+      # Creates <POSTGRES_DB>_test once, on the first start of an empty volume (must stay world-readable).
+      - ./scripts/dev-initdb:/docker-entrypoint-initdb.d:ro
     ports:
       - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+          pids: 256
 
   redis:
-    networks: [internal, egress]  # published ports need a non-internal network
-    command: ["redis-server", "--appendonly", "yes"]
+    <<: *dev
+    image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe   # redis:7-alpine (same digest as infra/compose.yml)
+    user: "999:1000"                      # redis uid/gid of the alpine image
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    # The password (if any) goes into a config file on /tmp, not into argv.
+    command: ["sh", "-c", "umask 077; : > /tmp/redis.conf; if [ -n \"$$REDIS_PASSWORD\" ]; then printf 'requirepass %s\\n' \"$$REDIS_PASSWORD\" > /tmp/redis.conf; fi; exec redis-server /tmp/redis.conf --appendonly yes"]
+    volumes:
+      - dev_redis_data:/data
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then export REDISCLI_AUTH=\"$$REDIS_PASSWORD\"; fi; redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
 
-  web:
-    environment:
-      FLASK_ENV: development
-      SESSION_COOKIE_SECURE: "false"
+networks:
+  dev: {}                    # not internal: published ports need a non-internal network
+
+# Keys differ from infra/compose.yml on purpose and the names are explicit: even if this file is merged
+# onto another stack (the old `-f docker-compose.yml -f docker-compose.dev.yml` habit) or run with a
+# different -p, the dev db can never mount the real hub volume 5sim-api_postgres_data.
+volumes:
+  dev_postgres_data:
+    name: 5sim-dev_postgres_data   # development data only
+  dev_redis_data:
+    name: 5sim-dev_redis_data

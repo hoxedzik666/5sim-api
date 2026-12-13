@@ -58,12 +58,18 @@ approval (`reviewed_by`).
 
 ## Run it locally (needs Docker)
 
+The main stack (root `docker-compose.yml`, infrastructure v2, see `infra/README.md` "Local install")
+runs this image as `waf-gateway` in front of the shop and as `mgmt-gateway` in front of the panels:
+
 ```bash
-docker compose -f docker-compose.yml -f waf/docker/compose.waf.yml config --quiet   # validate
-docker compose -f docker-compose.yml -f waf/docker/compose.waf.yml up -d --build waf
-curl -s 127.0.0.1:8080/waf-health
-docker compose logs waf | grep waf_event                  # or: aie docker logs <container> | aie waf events
+docker compose config --quiet                             # validate (after bash infra/local/bootstrap.sh)
+docker compose build waf-gateway && docker compose up -d waf-gateway mgmt-gateway
+docker compose ps waf-gateway mgmt-gateway                # healthy = /waf-health answers inside
+docker compose logs waf-gateway | grep waf_event          # or: aie docker logs <container> | aie waf events
 ```
+
+`waf/docker/compose.waf.yml` is the overlay for the legacy v1 stack only
+(`docker compose --project-directory . -f infra/legacy/docker-compose.v1.yml -f waf/docker/compose.waf.yml ...`).
 
 `WAF_MODE` is `monitor` (default), `deceive` (decoys instead of blocks, INFRA_V2 6.3), `challenge`
 (block becomes HTTP 429 + Retry-After - a placeholder until a challenge provider is chosen in an ADR)
