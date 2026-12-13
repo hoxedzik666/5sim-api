@@ -10,9 +10,11 @@
 #                      monitor). Docker's userland proxy presents the browser as the edge bridge gateway
 #                      (172.30.0.1), not as cloudflared (172.30.0.10), so events are written as
 #                      `ip_untrusted` (no per-client scoring); production publishes nothing here
-#  - mgmt-gateway   -> published on 127.0.0.1:443 instead of the WireGuard address, with a generated
-#                      copy of mgmt/nginx.conf (one extra `allow 172.30.7.1;` per server: the userland
-#                      proxy source) and the local PKI. mTLS stays REQUIRED. The port must stay 443:
+#  - mgmt-gateway   -> published on 127.0.0.1:443 (existing local panels) and 192.168.2.207:443
+#                      (trusted LAN), with a generated copy of mgmt/nginx.conf (one extra
+#                      `allow 172.30.7.1;` per server: the userland proxy source) and local PKI.
+#                      mTLS remains required for management panels; only 5sim.home.arpa disables it.
+#                      The port must stay 443:
 #                      the panels' same-origin check (PANEL_BASE_URL) and the hub's CSRF referer check
 #                      compare origins without a port
 #  - db, redis      -> passwords from the root .env via interpolation (POSTGRES_PASSWORD, REDIS_PASSWORD):
@@ -87,6 +89,7 @@ services:
   mgmt-gateway:
     ports: !override
       - "127.0.0.1:443:8443"
+      - "192.168.2.207:443:8443"
     volumes:
       - type: bind
         source: ${PLATFORM_LOCAL_DIR:?run infra/local/bootstrap.sh first}/mgmt-nginx.conf

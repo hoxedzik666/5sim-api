@@ -165,7 +165,7 @@ cmd_renew_crl() {
 }
 
 # ------------------------------------------------------------------ files derived from the repository
-gen_apps() { mat_gen_apps_json "$REPO/waf/apps/apps.example.json" "$1" "$PUBLIC_HOST" shop.localhost; }
+gen_apps() { mat_gen_apps_json "$REPO/waf/apps/apps.example.json" "$1" "$PUBLIC_HOST" shop.local shop.localhost; }
 gen_mgmt() {
     mat_gen_mgmt_conf "$REPO/infra/mgmt/nginx.conf" "$1" 172.30.7.1 \
         "local install only: browser via Docker's userland proxy (infra/local/bootstrap.sh)"
@@ -205,17 +205,20 @@ summary() {
 Bootstrap complete: $DIR
 
 1. Host names (once, as root - this script does not run sudo). Add this line to /etc/hosts:
-     127.0.0.1 ${MGMT_NAMES[*]} $PUBLIC_HOST
+     127.0.0.1 ${MGMT_NAMES[*]}
+     192.168.2.207 5sim.home.arpa admin.5sim.home.arpa
 
 2. Build and start (repository root):
      docker compose build --no-cache && docker compose up -d
      docker compose ps            # migrate and panels-migrate: exited (0); everything else healthy
 
 3. Shop through the WAF (monitor mode):
-     http://shop.localhost:$SHOP_PORT/      or  http://$PUBLIC_HOST:$SHOP_PORT/   (SHOP_PORT from .env wins if set there)
+     https://$PUBLIC_HOST/   (LAN gateway on 192.168.2.207:443; normal entry point)
+     http://shop.localhost:$SHOP_PORT/      (loopback-only direct WAF diagnostic endpoint)
 
-4. Panels over mTLS (https on 127.0.0.1:443):
-     https://waf.internal/   https://infra.internal/   https://hub-admin.internal/
+4. Panels (https on 127.0.0.1:443 for *.internal; admin.5sim.home.arpa on LAN):
+     https://waf.internal/   https://infra.internal/   https://hub-admin.internal/   https://admin.5sim.home.arpa/
+     The management panels and admin.5sim.home.arpa require a client certificate; 5sim.home.arpa does not.
    Import into the browser first:
      a) trust the local server CA (name-constrained to .internal):  $DIR/tls/server-ca.crt
         Firefox: Settings > Privacy & Security > Certificates > View Certificates > Authorities > Import

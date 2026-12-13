@@ -202,6 +202,7 @@ services:
         ipv4_address: 172.30.0.20
       app-hub-public: {}
       waf-gw: {}                         # only waf-redis; never waf-db, panels or infra-admin
+      public-proxy: {}                   # only mgmt-gateway <-> waf-gateway for the public virtual host
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/waf-health"]
       interval: 15s
@@ -663,7 +664,10 @@ services:
     # "userland-proxy": false so the peer's 10.66.0.x address reaches nginx' allow lists.
     ports:
       - "${WG_ADDR:-10.66.0.1}:443:8443"
-    networks: [mgmt-ingress, mgmt, admin-hub, waf-mgmt]   # waf-mgmt: only waf-redis (WAF events, config)
+    networks: [mgmt-ingress, mgmt, admin-hub, waf-mgmt, public-proxy]   # public-proxy: only public WAF hop
+    depends_on:
+      waf-gateway:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/waf-health"]
       interval: 15s
@@ -824,6 +828,13 @@ networks:
     ipam:
       config:
         - subnet: 172.30.7.0/24
+  public-proxy:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-public-proxy
+    ipam:
+      config:
+        - subnet: 172.30.15.0/24
 
 volumes:
   # Existing hub data from the current stack (project "5sim-api"). external: Compose never creates
