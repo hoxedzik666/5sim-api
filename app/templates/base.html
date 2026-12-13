@@ -19,6 +19,9 @@
 {% block body %}
 <a class="skip-link" href="#main">{{ t("a11y.skip") }}</a>
 {% set alerts_open = open_alerts() if open_alerts is defined else 0 %}
+{% set show_onboarding_link = onboarding_pending is defined and onboarding_pending()
+  and current_user.is_authenticated and not current_user.must_change_password
+  and "settings.manage" in permissions_for(current_user) and not request.path.startswith('/onboarding') %}
 {#- An item lights its tab up when the current route is that endpoint or starts with one of its
     registered prefixes (detail / new / edit routes keep their parent tab active). -#}
 {% macro item_active(item) %}{{ "1" if request.endpoint == item[0] or (request.endpoint and item[3] and request.endpoint.startswith(item[3])) else "" }}{% endmacro %}
@@ -61,6 +64,9 @@
       </a>
       <nav class="app-tabs" aria-label="{{ t('nav.main') }}">{{ tabs() }}</nav>
       <div class="app-header-right">
+        {% if show_onboarding_link %}
+        <a class="btn btn-sm btn-ghost" href="{{ url_for('onboarding.index') }}">{{ t('onboarding.title') }}</a>
+        {% endif %}
         {#- Notifications bell: a CSS-only <details> disclosure (strict CSP, no JS), open to every
             signed-in user because the feed itself only needs "view". -#}
         {% if recent_alerts is defined %}

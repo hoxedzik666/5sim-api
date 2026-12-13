@@ -19,9 +19,24 @@
     </a>
     {% if current_user.is_authenticated %}
     <nav class="nav" aria-label="{{ t('nav.main') }}">
-      {% for item in nav_items %}
-      <a href="{{ url_for(item.endpoint) }}"{% if request.endpoint == item.endpoint or (request.endpoint or '').startswith(item.endpoint ~ '_') %} aria-current="page"{% endif %}>{{ t(item.label_key) }}</a>
-      {% endfor %}
+      {% if nav_sections is defined and nav_sections %}
+        {% for section in nav_sections %}
+          {% if section["items"] %}
+          <div class="nav-group">
+            <span class="nav-group-title">{{ t(section["key"]) }}</span>
+            <div class="nav-group-links">
+              {% for item in section["items"] %}
+              <a href="{{ url_for(item.endpoint) }}"{% if request.endpoint == item.endpoint or (request.endpoint or '').startswith(item.endpoint ~ '_') %} aria-current="page"{% endif %}>{{ t(item.label_key) }}</a>
+              {% endfor %}
+            </div>
+          </div>
+          {% endif %}
+        {% endfor %}
+      {% else %}
+        {% for item in nav_items %}
+        <a href="{{ url_for(item.endpoint) }}"{% if request.endpoint == item.endpoint or (request.endpoint or '').startswith(item.endpoint ~ '_') %} aria-current="page"{% endif %}>{{ t(item.label_key) }}</a>
+        {% endfor %}
+      {% endif %}
     </nav>
     {% endif %}
     <div class="app-header-right">

@@ -13,17 +13,17 @@ from panels.waf_panel import views, views_config  # noqa: F401 - views_config re
 from panels.waf_panel.models import AUTH
 
 NAV = (
-    NavItem("waf.overview", "nav.overview"),
-    NavItem("waf.apps", "nav.apps"),
-    NavItem("waf.rules", "nav.rules"),
-    NavItem("waf.events", "nav.events"),
-    NavItem("waf.ips", "nav.ips"),
-    NavItem("waf.payloads", "nav.payloads", role="owner"),
-    NavItem("waf.deception", "nav.deception"),
-    NavItem("waf.ddos", "nav.ddos"),
-    NavItem("waf.config", "nav.config"),
-    NavItem("admin.audit_log", "nav.audit", role="operator"),
-    NavItem("admin.users", "nav.users", role="owner"),
+    NavItem("waf.overview", "nav.overview", section_key="nav.section.monitoring"),
+    NavItem("waf.events", "nav.events", section_key="nav.section.monitoring"),
+    NavItem("waf.ips", "nav.ips", section_key="nav.section.monitoring"),
+    NavItem("waf.apps", "nav.apps", section_key="nav.section.protection"),
+    NavItem("waf.rules", "nav.rules", section_key="nav.section.protection"),
+    NavItem("waf.deception", "nav.deception", section_key="nav.section.protection"),
+    NavItem("waf.ddos", "nav.ddos", section_key="nav.section.protection"),
+    NavItem("waf.config", "nav.config", section_key="nav.section.administration"),
+    NavItem("admin.audit_log", "nav.audit", role="operator", section_key="nav.section.administration"),
+    NavItem("admin.users", "nav.users", role="owner", section_key="nav.section.administration"),
+    NavItem("waf.payloads", "nav.payloads", role="owner", section_key="nav.section.administration"),
 )
 
 SPEC = PanelSpec(

@@ -13,16 +13,34 @@
 </div>
 <div class="kpi-strip">
   <div class="stat"><div class="stat-label">{{ t("kpi.events") }}</div><div class="stat-value">{{ kpi[0] | num }}</div><div class="stat-note">{{ t("kpi.events_note") }}</div></div>
-  <div class="stat"><div class="stat-label">{{ t("kpi.decoys") }}</div><div class="stat-value">{{ kpi[1] | num }}</div><div class="stat-note">{{ t("kpi.decoys_note") }}</div></div>
-  <div class="stat"><div class="stat-label">{{ t("kpi.would") }}</div><div class="stat-value">{{ kpi[2] | num }}</div><div class="stat-note">{{ t("kpi.would_note") }}</div></div>
   <div class="stat"><div class="stat-label">{{ t("kpi.suspicious") }}</div><div class="stat-value">{{ ips[0] | num }}</div><div class="stat-note">{{ t("kpi.confirmed", n=ips[1]) }}</div></div>
   <div class="stat"><div class="stat-label">{{ t("kpi.blocked") }}</div><div class="stat-value">{{ kpi[3] | num }}</div><div class="stat-note">{{ t("kpi.blocked_note") }}</div></div>
-  <div class="stat"><div class="stat-label">{{ t("kpi.sink") }}</div>
-    <div class="stat-value">{% if sink and sink.lag is not none %}{{ sink.lag | num }}{% else %}—{% endif %}</div>
-    <div class="stat-note">{% if sink is none %}{{ t("kpi.sink_off") }}{% elif sink.error %}{{ t("kpi.sink_error") }}{% else %}{{ t("kpi.sink_note", n=sink.length if sink.length is not none else "—") }}{% endif %}</div></div>
 </div>
 
-<section class="panel chart">
+{% if sink is none or sink.error %}
+<p class="note note-warning overview-sink-warning" role="status">{{ t("overview.sink_action") }} <a href="{{ url_for('waf.events') }}">{{ t("overview.open_events") }}</a></p>
+{% endif %}
+
+<section class="panel overview-apps" aria-labelledby="overview-apps-title">
+  <div class="panel-head"><h2 id="overview-apps-title">{{ t("nav.apps") }}</h2><a href="{{ url_for('waf.apps') }}">{{ t("common.manage") }}</a></div>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>{{ t("apps.app") }}</th><th>{{ t("apps.mode") }}</th><th>{{ t("apps.hosts") }}</th></tr></thead>
+    <tbody>{% for a in apps %}<tr><td><strong>{{ a.id }}</strong></td><td>{{ mode_badge(a.mode) }}</td><td>{% for h in a.hosts %}<code>{{ h }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+    {% else %}<tr><td colspan="3" class="muted">{{ t("apps.none") }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+
+<details class="panel overview-details">
+  <summary>{{ t("overview.more_details") }}</summary>
+  <div class="overview-details-body">
+  <div class="kpi-strip">
+    <div class="stat"><div class="stat-label">{{ t("kpi.decoys") }}</div><div class="stat-value">{{ kpi[1] | num }}</div><div class="stat-note">{{ t("kpi.decoys_note") }}</div></div>
+    <div class="stat"><div class="stat-label">{{ t("kpi.would") }}</div><div class="stat-value">{{ kpi[2] | num }}</div><div class="stat-note">{{ t("kpi.would_note") }}</div></div>
+    <div class="stat"><div class="stat-label">{{ t("kpi.sink") }}</div>
+      <div class="stat-value">{% if sink and sink.lag is not none %}{{ sink.lag | num }}{% else %}—{% endif %}</div>
+      <div class="stat-note">{% if sink is none %}{{ t("kpi.sink_off") }}{% elif sink.error %}{{ t("kpi.sink_error") }}{% else %}{{ t("kpi.sink_note", n=sink.length if sink.length is not none else "—") }}{% endif %}</div></div>
+  </div>
+  <section class="panel chart">
   <div class="panel-head"><h3 id="chart-title">{{ t("chart.title") }}</h3><span class="subtle">{{ t("chart.hint") }}</span></div>
   <div class="chart-legend" aria-hidden="true">
     <span><span class="swatch is-allow"></span>allow</span>
@@ -46,15 +64,6 @@
 
 <div class="grid-2">
   <section class="panel">
-    <div class="panel-head"><h3>{{ t("nav.apps") }}</h3><a href="{{ url_for('waf.apps') }}">{{ t("common.manage") }}</a></div>
-    <div class="table-wrap"><table class="data">
-      <thead><tr><th>{{ t("apps.app") }}</th><th>{{ t("apps.hosts") }}</th><th>{{ t("apps.mode") }}</th><th class="num">{{ t("kpi.decoys") }}</th><th class="num">{{ t("kpi.would") }}</th></tr></thead>
-      <tbody>{% for a in apps %}{% set c = per_app.get(a.id, (0, 0)) %}
-        <tr><td><strong>{{ a.id }}</strong></td><td>{% for h in a.hosts %}<code>{{ h }}</code> {% endfor %}</td><td>{{ mode_badge(a.mode) }}</td><td class="num">{{ c[0] | num }}</td><td class="num">{{ c[1] | num }}</td></tr>
-      {% else %}<tr><td colspan="5" class="muted">{{ t("apps.none") }}</td></tr>{% endfor %}</tbody>
-    </table></div>
-  </section>
-  <section class="panel">
     <div class="panel-head"><h3>{{ t("overview.top_rules") }}</h3><a href="{{ url_for('waf.rules') }}">{{ t("nav.rules") }} →</a></div>
     <div class="table-wrap"><table class="data">
       <thead><tr><th>{{ t("rules.rule") }}</th><th>{{ t("rules.category") }}</th><th>{{ t("rules.stage") }}</th><th class="num">{{ t("rules.hits") }}</th></tr></thead>
@@ -72,4 +81,6 @@
     {% else %}<tr><td colspan="5" class="muted">{{ t("common.empty") }}</td></tr>{% endfor %}</tbody>
   </table></div>
 </section>
+  </div>
+</details>
 {% endblock %}

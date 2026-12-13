@@ -47,6 +47,7 @@ class NavItem:
     endpoint: str
     label_key: str
     role: str = "viewer"
+    section_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -173,7 +174,14 @@ def create_panel_app(spec: PanelSpec, config: PanelConfig | None = None) -> Flas
 
     @app.context_processor
     def _ctx() -> dict[str, Any]:
-        return {"nav_items": [item for item in spec.nav if has_role(item.role)], "client_cn": g.get("client_cert_cn")}
+        nav_items = [item for item in spec.nav if has_role(item.role)]
+        sections: dict[str, list[NavItem]] = {}
+        for item in nav_items:
+            if item.section_key is not None:
+                sections.setdefault(item.section_key, []).append(item)
+        nav_sections = [{"key": key, "items": items} for key, items in sections.items()]
+        return {"nav_items": nav_items, "nav_sections": nav_sections,
+                "client_cn": g.get("client_cert_cn")}
 
     app.jinja_env.filters["dt"] = _fmt_dt
     app.jinja_env.filters["num"] = _fmt_num

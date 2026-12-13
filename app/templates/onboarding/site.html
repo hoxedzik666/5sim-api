@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
-{#- Onboarding step 2: site. Context: values {template, publish}, errors {"template": code}, pages
+{#- Onboarding step 2: site. Context: values {template}, errors {"template": code}, pages
     (existing SitePage rows: when there are any, no template is applied), templates (STARTER_TEMPLATES),
     state. -#}
 {% block title %}{{ t("onboarding.step.site") }}{% endblock %}
@@ -10,6 +10,7 @@
 <form method="post" class="form">
   {{ m.csrf() }}
   {{ m.form_error(errors, {"template": t("onboarding.template")}) }}
+  <p class="muted">{{ t("onboarding.site.flow_hint") }}</p>
   {% if pages %}
     <p>{{ t("onboarding.site.pages_exist") }}</p>
     <ul>{% for p in pages %}<li><a href="{{ url_for('ui.site_pages_detail', obj_id=p.id) }}">{{ p.title }}</a> <span class="subtle">/{{ p.slug }}</span></li>{% endfor %}</ul>
@@ -22,8 +23,7 @@
     {% endfor %}
   </fieldset>
   {% endif %}
-  {{ m.checkbox("publish", t("onboarding.site.publish"), values.publish, t("onboarding.site.publish_help")) }}
-  {{ m.form_actions(t("onboarding.save_step"), url_for('onboarding.index')) }}
+  {{ m.form_actions(t("onboarding.site.open_editor_existing") if pages else t("onboarding.site.open_editor"), url_for('onboarding.index')) }}
 </form>
 </div></div>
 {% endblock %}

@@ -15,7 +15,7 @@ services:
       WAF_MODE: ${WAF_MODE:-monitor}
     ports:
       - "127.0.0.1:${WAF_PORT:-8080}:8080"
-    networks: [internal]
+    networks: [internal, egress]   # internal reaches the shop; egress carries the published port
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777

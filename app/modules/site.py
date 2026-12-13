@@ -216,6 +216,10 @@ def _publish_action(page_id: int, publish: bool):
     expected = _version_or_400(request.form.get("updated_at"))
     try:
         (site.publish if publish else site.unpublish)(page, current_user.id, expected)
+        if publish:
+            from app.modules.onboarding import complete_site_step_if_published
+
+            complete_site_step_if_published()
         db.session.commit()
     except site.SiteError as exc:
         db.session.rollback()
@@ -319,6 +323,10 @@ def _publish_api(page_id: int, publish: bool):
     expected = _version_or_400(body.get("updated_at") if isinstance(body, dict) else None)
     try:
         (site.publish if publish else site.unpublish)(page, current_user.id, expected)
+        if publish:
+            from app.modules.onboarding import complete_site_step_if_published
+
+            complete_site_step_if_published()
         db.session.commit()
     except site.SiteError as exc:
         db.session.rollback()

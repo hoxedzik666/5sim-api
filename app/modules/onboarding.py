@@ -24,7 +24,7 @@ from app.common import audit
 from app.common.auth import permissions_for, require
 from app.common.errors import ApiError
 from app.extensions import db
-from app.models import AppSetting
+from app.models import AppSetting, SitePage
 from app.modules import api, ui
 from app.services import site
 
@@ -80,6 +80,17 @@ def complete_step(step: str) -> None:
     audit.record("onboarding.step_completed", "onboarding", step, {"step": step})
 
 
+def complete_site_step_if_published() -> None:
+    """Complete the site step only after at least one page has been published."""
+    state = get_state()
+    if state["completed_at"] is not None or state["site"] is not None:
+        return
+    published_page_id = db.session.scalar(db.select(SitePage.id).where(
+        SitePage.published_at.is_not(None), SitePage.published_blocks.is_not(None)).limit(1))
+    if published_page_id is not None:
+        complete_step("site")
+
+
 def steps_view(state: dict[str, str | None]) -> list[dict[str, Any]]:
     return [{"key": key, "done": state[key] is not None, "at": state[key], "url": url_for(STEP_ENDPOINTS[key]),
              "label_key": f"onboarding.step.{key}"} for key in STEPS]
@@ -92,6 +103,11 @@ def _onboarding_gate():
     if request.method != "GET" or not getattr(current_user, "is_authenticated", False):
         return None
     if current_user.must_change_password or "settings.manage" not in permissions_for(current_user):
+        return None
+    # The site step deliberately hands the owner into draft editing before they finish the rest of
+    # onboarding. Keep the editor and its separate-tab preview available while the checklist is
+    # pending; publishing remains an explicit, permission-checked POST in the site module.
+    if request.endpoint in {"ui.site_builder", "ui.site_preview", "ui.site_pages_detail", "ui.site_theme"}:
         return None
     if request.accept_mimetypes and not request.accept_mimetypes.accept_html:
         return None  # a client that asked for something else than HTML (no Accept header counts as HTML)
@@ -183,7 +199,7 @@ def site_step():
     from app.models import SitePage
 
     errors: dict[str, str] = {}
-    values = {"template": request.form.get("template", "landing"), "publish": bool(request.form.get("publish"))}
+    values = {"template": request.form.get("template", "landing")}
     if request.method == "POST":
         template = values["template"]
         try:
@@ -191,15 +207,14 @@ def site_step():
                 if template not in site.STARTER_TEMPLATES:
                     raise site.SiteError("site_unknown_template", 422)
                 site.apply_starter(template, current_user.id)
-            if values["publish"]:
-                pages = db.session.scalars(db.select(SitePage).order_by(SitePage.id)).all()
-                for page in pages:
-                    if page.draft_blocks and page.draft_blocks != page.published_blocks:
-                        site.publish(page, current_user.id)
-            complete_step("site")
+            page = db.session.scalar(db.select(SitePage).order_by(
+                SitePage.is_home.desc(), SitePage.nav_order, SitePage.id).limit(1))
+            if page is None:
+                raise site.SiteError("site_page_missing", 409)
+            complete_site_step_if_published()
             db.session.commit()
-            flash("flash.onboarding_step_done", "success")
-            return redirect(url_for("onboarding.index"))
+            flash("flash.onboarding_site_opened", "success")
+            return redirect(url_for("ui.site_builder", page_id=page.id))
         except site.SiteError as exc:
             db.session.rollback()
             errors = {"template": exc.code}

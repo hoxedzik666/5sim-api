@@ -10,7 +10,7 @@ PROVIDERS = PROVIDER_IDS
 AUTH_TYPES = ("none", "bearer", "header", "basic", "telegram_bot")
 SEVERITIES = ("info", "warning", "critical")
 CHANNEL_KINDS = ("email", "telegram_bot")
-PRODUCT_KINDS = ("secret_bundle", "action_only", "telegram_account")
+PRODUCT_KINDS = ("secret_bundle", "action_only", "telegram_account", "file")
 BUNDLE_MODES = ("pool", "shared")
 ACTION_KINDS = ("webhook", "telegram_message")
 STOCK_STATUSES = ("available", "reserved", "delivered", "disabled", "failed")
@@ -47,3 +47,11 @@ def products(kind: str | None = None):
             q = q.where(Product.kind == kind)
         return [(r.id, r.name) for r in db.session.execute(q).all()]
     return _list
+
+
+def stock_products():
+    """Products that receive manually managed stock through the shared warehouse page."""
+    rows = db.session.execute(db.select(Product.id, Product.name)
+                              .where(Product.kind.in_(("secret_bundle", "file")))
+                              .order_by(Product.name)).all()
+    return [(r.id, r.name) for r in rows]

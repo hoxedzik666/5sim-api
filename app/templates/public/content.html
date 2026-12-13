@@ -32,6 +32,22 @@
 </section>
 {% endif %}
 
+{% if product.kind == "file" %}
+<section class="public-section" aria-labelledby="file-heading">
+  <h2 id="file-heading">{{ t("public.file_title") }}</h2>
+  <p>{{ t("public.file_pgp_instructions") }}</p>
+  {% if content.get("file_available") %}
+  <p class="muted">{{ t("public.file_name", name=payload.get("file_name", "file.asc")) }}</p>
+  {% if payload.get("password") %}{{ m.secret_field("file-passphrase", t("public.file_password"), payload.get("password")) }}{% endif %}
+  <a class="btn btn-primary btn-large" href="{{ url_for('public.file_download', token=token) }}" download>
+    {{ t("public.download_encrypted_file") }}
+  </a>
+  {% elif not content.get("purged") %}
+  <p class="flash flash-warning" role="status">{{ t("public.file_unavailable") }}</p>
+  {% endif %}
+</section>
+{% endif %}
+
 {% if progress.pending > 0 %}
 <section class="progress-note" role="status" aria-live="polite"
          data-progress-poll="{{ url_for('public.status', token=token) }}"
@@ -58,7 +74,7 @@
   </div>
   {% endfor %}
 </section>
-{% elif not payload.get("key_asc") and progress.pending == 0 and not content.get("purged") %}
+{% elif product.kind != "file" and not payload.get("key_asc") and progress.pending == 0 and not content.get("purged") %}
 <p class="muted">{{ t("public.nothing_to_show") }}</p>
 {% endif %}
 

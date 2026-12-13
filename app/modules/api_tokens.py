@@ -19,6 +19,8 @@ anything (audit, `created_by`) could resolve `current_user`.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import secrets
@@ -38,7 +40,7 @@ from app.jobs.core import now
 from app.models import ApiToken, DeliveryLink, Integration, Product
 from app.modules import api, ui
 from app.modules.delivery import LINK_SCHEMA
-from app.services import delivery
+from app.services import delivery, file_delivery
 
 TOKEN_PREFIX = "dhk_"
 TOKEN_MAX_LEN = 200
@@ -182,12 +184,27 @@ def _link_payload(link: DeliveryLink, url: str | None) -> dict[str, Any]:
             "expires_at": iso(link.expires_at), "max_views": link.max_views, "url": url}
 
 
-def _replay(token: ApiToken, stored: bytes | str) -> Response:
+def _request_fingerprint(data: dict[str, Any]) -> str:
+    """Digest the canonical validated request; never persist the recipient's public key."""
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _replay(token: ApiToken, stored: bytes | str, request_fingerprint: str) -> Response:
     """Answer a repeated `Idempotency-Key` with the link the first request created."""
     value = stored.decode() if isinstance(stored, bytes) else str(stored)
-    if value == "pending":
+    if value == "pending":  # compatibility with in-flight records written by the old version
         return _error("idempotency_in_progress", "A request with this Idempotency-Key is still running", 409)
-    link = db.session.get(DeliveryLink, int(value)) if value.isdigit() else None
+    if value.startswith("pending:"):
+        stored_fingerprint = value.partition(":")[2]
+        if stored_fingerprint != request_fingerprint:
+            return _error("idempotency_conflict", "This Idempotency-Key was already used for a different request", 409)
+        return _error("idempotency_in_progress", "A request with this Idempotency-Key is still running", 409)
+    link_id_text, separator, stored_fingerprint = value.partition(":")
+    if not separator or stored_fingerprint != request_fingerprint:
+        # A legacy numeric cache record has no request binding, so it cannot be replayed safely.
+        return _error("idempotency_conflict", "This Idempotency-Key was already used for a different request", 409)
+    link = db.session.get(DeliveryLink, int(link_id_text)) if link_id_text.isdigit() else None
     if link is None:
         return _error("idempotency_link_gone", "The link created for this Idempotency-Key no longer exists", 409)
     url = delivery.public_url(crypto.decrypt(link.token_enc)) if link.token_enc else None
@@ -230,6 +247,9 @@ def external_links_create():
     product = db.session.get(Product, data["product_id"])
     if product is None:
         raise ApiError("validation_error", "Validation failed", 422, fields={"product_id": "not_found"})
+    if product.kind == "file":
+        data["recipient_public_key"] = file_delivery.validate_recipient_public_key(data["recipient_public_key"])
+    request_fingerprint = _request_fingerprint(data)
 
     idem_key = None
     header = request.headers.get("Idempotency-Key")
@@ -239,11 +259,11 @@ def external_links_create():
         idem_key = f"apitok:idem:{token.id}:{header}"
         try:
             redis = get_redis()
-            if not redis.set(idem_key, "pending", nx=True, ex=IDEMPOTENCY_TTL_SEC):
+            if not redis.set(idem_key, f"pending:{request_fingerprint}", nx=True, ex=IDEMPOTENCY_TTL_SEC):
                 stored = redis.get(idem_key)
                 if stored is not None:
-                    return _replay(token, stored)
-                redis.set(idem_key, "pending", nx=True, ex=IDEMPOTENCY_TTL_SEC)
+                    return _replay(token, stored, request_fingerprint)
+                redis.set(idem_key, f"pending:{request_fingerprint}", nx=True, ex=IDEMPOTENCY_TTL_SEC)
         except Exception:
             log.error("idempotency store unavailable")
             return _error("limiter_unavailable", "Rate limiter unavailable, try again later", 503)
@@ -252,7 +272,8 @@ def external_links_create():
     token.last_used_at = now()
     try:
         link, raw_link_token = delivery.create_link(product, ttl_h=data.get("ttl_h"), max_views=data.get("max_views"),
-                                                    note=data.get("note") or "", actor_label=f"api_token:{token.id}")
+                                                    note=data.get("note") or "", actor_label=f"api_token:{token.id}",
+                                                    recipient_public_key=data.get("recipient_public_key", ""))
     except Exception:
         if idem_key:
             try:
@@ -262,7 +283,7 @@ def external_links_create():
         raise
     if idem_key:
         try:
-            get_redis().set(idem_key, str(link.id), ex=IDEMPOTENCY_TTL_SEC)
+            get_redis().set(idem_key, f"{link.id}:{request_fingerprint}", ex=IDEMPOTENCY_TTL_SEC)
         except Exception:  # the link exists; a retry with this key gets 409 in progress until the TTL ends
             log.warning("could not store the idempotency result")
     return jsonify(_link_payload(link, delivery.public_url(raw_link_token))), 201

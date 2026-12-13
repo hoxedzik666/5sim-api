@@ -19,11 +19,11 @@ from app.extensions import db
 from app.models import Product, StockItem
 from app.services import delivery
 
-#: Product kinds the public catalogue may list (all three; `telegram_account` by the owner's decision
-#: of 2026-12-07 after the stage 7 security review, in line with ADR-011).
-SHOP_KINDS = ("secret_bundle", "action_only", "telegram_account")
+#: Product kinds the public catalogue may list. Telegram account listing follows ADR-011; file
+#: products use per-link PGP encryption to the buyer's public key.
+SHOP_KINDS = ("secret_bundle", "action_only", "telegram_account", "file")
 #: Of those, the kinds whose availability depends on stock; `action_only` sells without stock.
-STOCKED_KINDS = ("secret_bundle", "telegram_account")
+STOCKED_KINDS = ("secret_bundle", "telegram_account", "file")
 _ARMOR = re.compile(
     r"-----BEGIN PGP PUBLIC KEY BLOCK-----\n(?P<body>.+?)\n-----END PGP PUBLIC KEY BLOCK-----", re.S)
 _HANDLE = re.compile(r"^@([A-Za-z0-9_]{4,32})$")

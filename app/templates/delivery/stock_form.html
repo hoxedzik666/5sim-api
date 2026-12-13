@@ -4,7 +4,7 @@
 {% block content %}
 {% call m.page_head(t("stock.new_title"), t("stock.new_lead"), t("nav.stock"), url_for('ui.stock_list')) %}{% endcall %}
 
-{% set labels = {"product_id": t("field.product"), "label": t("field.label"), "key_file": t("stock.key_file"), "key_asc": t("stock.key_text"), "password": t("stock.password"), "files_url": t("stock.files_url")} %}
+{% set labels = {"product_id": t("field.product"), "label": t("field.label"), "key_file": t("stock.key_file"), "key_asc": t("stock.key_text"), "password": t("stock.password"), "files_url": t("stock.files_url"), "file": t("stock.file_upload")} %}
 {% set extras_open = errors.get("files_url") or values.get("files_url") %}
 <section class="panel">
   <div class="panel-body">
@@ -12,33 +12,53 @@
       {{ m.csrf() }}
       {{ m.form_error(errors, labels) }}
       {{ m.required_note() }}
+      <p class="muted">{{ t("stock.type_hint") }}</p>
       {% if not products %}
       <p class="inline-hint is-warn"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-        <span class="hint-body">{{ t("stock.no_bundle_products") }}</span>
-        {% if can("products.write") %}<a class="btn btn-sm" href="{{ url_for('ui.products_new', kind='secret_bundle') }}">{{ t("product.add") }}</a>{% endif %}
+        <span class="hint-body">{{ t("stock.no_stock_products") }}</span>
+        {% if can("products.write") %}<a class="btn btn-sm" href="{{ url_for('ui.products_new', kind='file') }}">{{ t("product.add") }}</a>{% endif %}
       </p>
       {% endif %}
 
-      {{ m.section(t("stock.sec_bundle")) }}
+      {{ m.section(t("stock.sec_product")) }}
       <div class="fields-grid">
-        {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, required=True) }}
+        <div class="field{% if errors.get('product_id') %} has-error{% endif %}" data-field="product_id">
+          <label for="f-product_id">{{ t("field.product") }} {{ m.required_mark() }}</label>
+          <select class="input" id="f-product_id" name="product_id" required{% if errors.get('product_id') %} aria-invalid="true" aria-describedby="e-product_id"{% endif %}>
+            <option value="">—</option>
+            {% for product_id, product_name in products %}
+            <option value="{{ product_id }}" data-product-kind="{{ product_kinds.get(product_id) }}"{% if values.get("product_id") | string == product_id | string %} selected{% endif %}>{{ product_name }}</option>
+            {% endfor %}
+          </select>
+          {% if errors.get("product_id") %}<div class="error" id="e-product_id">{{ m.error_text(errors.get("product_id")) }}</div>{% endif %}
+        </div>
         {{ m.field("label", t("field.label"), values.get("label", ""), errors, required=True, help=t("stock.label_help")) }}
       </div>
 
-      {{ m.section(t("stock.sec_key")) }}
-      <div class="field{% if errors.get('key_file') %} has-error{% endif %}" data-field="key_file">
-        <label for="f-key_file">{{ t("stock.key_file") }}</label>
-        <input class="input" id="f-key_file" name="key_file" type="file" accept=".asc,.pgp,.txt" aria-describedby="h-key_file">
-        <div class="help" id="h-key_file">{{ t("stock.key_file_help") }}</div>
+      <div data-show-when="product_id" data-show-values="{{ file_product_ids }}">
+        {{ m.section(t("stock.sec_file")) }}
+        <div class="field{% if errors.get('file') %} has-error{% endif %}" data-field="file">
+          <label for="f-file">{{ t("stock.file_upload") }}</label>
+          <input class="input" id="f-file" name="file" type="file" aria-describedby="h-file">
+          <div class="help" id="h-file">{{ t("stock.file_upload_help") }}</div>
+        </div>
       </div>
-      {{ m.field("key_asc", t("stock.key_text"), "", errors, type="textarea", help=t("stock.key_text_help"), attrs='autocapitalize="off" spellcheck="false"') }}
 
-      {{ m.section(t("stock.sec_password")) }}
-      {{ m.field("password", t("stock.password"), "", errors, type="password", required=True, autocomplete="new-password") }}
+      <div data-show-when="product_id" data-show-values="{{ bundle_product_ids }}">
+        {{ m.section(t("stock.sec_key")) }}
+        <div class="field{% if errors.get('key_file') %} has-error{% endif %}" data-field="key_file">
+          <label for="f-key_file">{{ t("stock.key_file") }}</label>
+          <input class="input" id="f-key_file" name="key_file" type="file" accept=".asc,.pgp,.txt" aria-describedby="h-key_file">
+          <div class="help" id="h-key_file">{{ t("stock.key_file_help") }}</div>
+        </div>
+        {{ m.field("key_asc", t("stock.key_text"), "", errors, type="textarea", help=t("stock.key_text_help"), attrs='autocapitalize="off" spellcheck="false"') }}
+        {{ m.section(t("stock.sec_password")) }}
+        {{ m.field("password", t("stock.password"), "", errors, type="password", autocomplete="new-password", help=t("stock.password_help")) }}
 
-      {% call m.advanced(extras_open, t("stock.adv_title"), t("stock.adv_hint")) %}
-        {{ m.field("files_url", t("stock.files_url"), values.get("files_url", ""), errors, type="url", help=t("stock.files_url_help"), validate="http-url", attrs='autocapitalize="off" spellcheck="false"') }}
-      {% endcall %}
+        {% call m.advanced(extras_open, t("stock.adv_title"), t("stock.adv_hint")) %}
+          {{ m.field("files_url", t("stock.files_url"), values.get("files_url", ""), errors, type="url", help=t("stock.files_url_help"), validate="http-url", attrs='autocapitalize="off" spellcheck="false"') }}
+        {% endcall %}
+      </div>
       {{ m.form_actions(t("stock.save_item"), url_for('ui.stock_list')) }}
     </form>
   </div>

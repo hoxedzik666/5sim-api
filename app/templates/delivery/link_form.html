@@ -4,7 +4,7 @@
 {% block content %}
 {% call m.page_head(t("links.new_title"), t("links.new_lead"), t("nav.links"), url_for('ui.links_list')) %}{% endcall %}
 
-{% set labels = {"product_id": t("field.product"), "ttl_h": t("links.ttl"), "max_views": t("links.max_views"), "note": t("links.note")} %}
+{% set labels = {"product_id": t("field.product"), "ttl_h": t("links.ttl"), "max_views": t("links.max_views"), "note": t("links.note"), "recipient_public_key": t("links.recipient_public_key")} %}
 {#- Validity and view limit fall back to the product's own defaults when left blank, so the form is
     one required choice plus an optional note; the two overrides sit in a collapsed block that opens
     when one of them has an error or a value. -#}
@@ -24,6 +24,10 @@
       {{ m.section(t("links.sec_what")) }}
       {{ m.select("product_id", t("field.product"), products, values.get("product_id"), errors, help=t("links.product_help"), required=True) }}
       {{ m.field("note", t("links.note"), values.get("note", ""), errors, help=t("links.note_help"), attrs='maxlength="300"') }}
+      <div data-show-when="product_id" data-show-values="{{ file_product_ids }}">
+        {{ m.section(t("links.file_security")) }}
+        {{ m.field("recipient_public_key", t("links.recipient_public_key"), values.get("recipient_public_key", ""), errors, type="textarea", help=t("links.recipient_public_key_help"), attrs='autocapitalize="off" spellcheck="false"') }}
+      </div>
       {% call m.advanced(override_open, t("links.adv_title"), t("links.adv_hint")) %}
         <div class="fields-grid">
           {{ m.field("ttl_h", t("links.ttl"), values.get("ttl_h", ""), errors, type="number", help=t("links.ttl_help"), attrs='inputmode="numeric" min="1" max="2160"', validate="number") }}

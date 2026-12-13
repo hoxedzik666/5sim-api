@@ -27,6 +27,7 @@ services:
 
   web:
     <<: *app
+    networks: [internal, egress]
     ports:
       - "127.0.0.1:${WEB_PORT:-5000}:5000"
     volumes:
@@ -44,6 +45,7 @@ services:
   # behind the VPN or an allowlist. No volumes: the shop reads no backups and no session files.
   shop:
     <<: *app
+    networks: [internal, egress]
     environment:
       POSTGRES_HOST: db
       REDIS_HOST: redis
@@ -60,6 +62,7 @@ services:
 
   worker:
     <<: *app
+    networks: [internal, egress]
     command: ["flask", "jobs", "worker"]
     volumes:
       - hub_backups:/app/backups
@@ -74,6 +77,7 @@ services:
 
   worker-telegram:
     <<: *app
+    networks: [internal, egress]
     command: ["flask", "jobs", "worker", "--queue", "telegram"]
     volumes:
       - hub_backups:/app/backups
@@ -129,7 +133,12 @@ services:
       retries: 10
 
 networks:
+  # Data tier: db and redis live only here. internal: true gives it no route to the internet, so
+  # a compromised database or Redis container cannot call out, and migrate/scheduler have no egress.
   internal:
+    internal: true
+  # Published ports and outbound calls (webhooks, Telegram, 5SIM, CoinGecko): web, shop and workers.
+  egress:
 
 volumes:
   postgres_data:

@@ -53,7 +53,8 @@ def test_users_without_settings_manage_only_get_the_banner_flag(app, pending, op
 
     template_rendered.connect(record, app)
     try:
-        assert operator.get("/").status_code == 200
+        response = operator.get("/")
+        assert response.status_code == 200 and 'href="/onboarding/"' not in response.get_data(as_text=True)
     finally:
         template_rendered.disconnect(record, app)
     with app.app_context():
@@ -88,26 +89,46 @@ def test_shop_step_saves_the_settings_and_refuses_a_private_key(app, pending, ad
     assert "onboarding.step_completed" in audit_actions(app) and "settings.updated" in audit_actions(app)
 
 
-def test_site_step_applies_a_template_and_can_publish(app, pending, admin):
+def test_site_step_applies_a_template_and_hands_off_to_editor(app, pending, admin):
     assert admin.get("/onboarding/site").status_code == 200
     assert admin.post("/onboarding/site", data={"template": "fancy"}).status_code == 422
     resp = admin.post("/onboarding/site", data={"template": "landing", "publish": "1"})
-    assert resp.status_code == 302
+    assert resp.status_code == 302 and "/site/pages/" in resp.headers["Location"]
     with app.app_context():
         pages = db.session.scalars(db.select(SitePage).order_by(SitePage.id)).all()
-        assert [p.slug for p in pages] == ["home", "about"] and all(p.published_at for p in pages)
+        assert [p.slug for p in pages] == ["home", "about"] and all(p.published_at is None for p in pages)
+        home = next(p for p in pages if p.is_home)
+        home_id, home_updated_at = home.id, home.updated_at.isoformat()
+    assert resp.headers["Location"].endswith(f"/site/pages/{home_id}/builder")
+    assert (state(app) or {}).get("site") is None
+    # The editor and its separate-tab draft preview remain available while the rest of onboarding is pending.
+    builder = admin.get(f"/site/pages/{home_id}/builder")
+    assert builder.status_code == 200 and 'href="/onboarding/"' in builder.get_data(as_text=True)
+    assert admin.get(f"/site/pages/{home_id}/preview").status_code == 200
+    assert admin.get("/site/theme").status_code == 200
+    details = admin.get(f"/site/pages/{home_id}")
+    assert details.status_code == 200 and 'href="/onboarding/"' in details.get_data(as_text=True)
+    assert admin.post(f"/site/pages/{home_id}/publish", data={"updated_at": home_updated_at}).status_code == 302
+    with app.app_context():
+        published = {p.slug: p.published_at is not None for p in db.session.scalars(db.select(SitePage)).all()}
+        assert published == {"home": True, "about": False}
     assert state(app)["site"]
     # pages exist now: a second visit applies nothing and still completes
-    assert admin.post("/onboarding/site", data={"template": "minimal"}).status_code == 302
+    next_step = admin.post("/onboarding/site", data={"template": "minimal"})
+    assert next_step.status_code == 302 and next_step.headers["Location"].endswith(f"/site/pages/{home_id}/builder")
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(SitePage)) == 2
 
 
 def test_site_step_without_publishing_leaves_drafts(app, pending, admin):
-    assert admin.post("/onboarding/site", data={"template": "shop_only"}).status_code == 302
+    resp = admin.post("/onboarding/site", data={"template": "shop_only"})
+    assert resp.status_code == 302
     with app.app_context():
         page = db.session.scalar(db.select(SitePage))
         assert page.is_home and page.published_at is None and page.kind == "shop"
+        page_id = page.id
+    assert resp.headers["Location"].endswith(f"/site/pages/{page_id}/builder")
+    assert (state(app) or {}).get("site") is None
 
 
 def test_infra_step_needs_all_three_confirmations(app, pending, admin, monkeypatch):
@@ -143,6 +164,10 @@ def test_finish_requires_every_step_then_unlocks_the_panel(app, pending, admin):
     assert (state(app) or {}).get("completed_at") is None
     admin.post("/onboarding/shop", data={"shop.title": "Shop", "ui.default_currency": "USD"})
     admin.post("/onboarding/site", data={"template": "minimal"})
+    with app.app_context():
+        page = db.session.scalar(db.select(SitePage).where(SitePage.is_home.is_(True)))
+        page_id, updated_at = page.id, page.updated_at.isoformat()
+    admin.post(f"/site/pages/{page_id}/publish", data={"updated_at": updated_at})
     admin.post("/onboarding/infra", data={"confirm_waf": "1", "confirm_owners": "1", "confirm_backups": "1"})
     assert admin.get("/api/v1/onboarding").get_json()["pending"] is True
     done = admin.post("/onboarding/finish")
@@ -162,6 +187,10 @@ def test_finish_rechecks_hub_readiness(app, pending, admin, monkeypatch):
     ])
     admin.post("/onboarding/shop", data={"shop.title": "Shop", "ui.default_currency": "USD"})
     admin.post("/onboarding/site", data={"template": "minimal"})
+    with app.app_context():
+        page = db.session.scalar(db.select(SitePage).where(SitePage.is_home.is_(True)))
+        page_id, updated_at = page.id, page.updated_at.isoformat()
+    admin.post(f"/site/pages/{page_id}/publish", data={"updated_at": updated_at})
     admin.post("/onboarding/infra", data={"confirm_waf": "1", "confirm_owners": "1",
                                           "confirm_backups": "1"})
 

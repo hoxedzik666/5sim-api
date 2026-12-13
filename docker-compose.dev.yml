@@ -3,10 +3,12 @@
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db redis
 services:
   db:
+    networks: [internal, egress]  # published ports need a non-internal network
     ports:
       - "127.0.0.1:5432:5432"
 
   redis:
+    networks: [internal, egress]  # published ports need a non-internal network
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "127.0.0.1:6379:6379"

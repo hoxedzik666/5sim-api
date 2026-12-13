@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 const el = document.querySelector("[data-site-builder-app]");
@@ -202,11 +202,16 @@ function SiteBuilder({ root }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [fieldErrors, setFieldErrors] = useState({});
+  const errorSummaryRef = useRef(null);
   const [newType, setNewType] = useState("");
   const [maxBlocks, setMaxBlocks] = useState(40);
 
   const dirty = useMemo(() => JSON.stringify(blocks) !== JSON.stringify(savedBlocks), [blocks, savedBlocks]);
   const typeByName = useMemo(() => Object.fromEntries(types.map((type) => [type.type, type])), [types]);
+
+  useEffect(() => {
+    if (status === "error" && Object.keys(fieldErrors).length > 0) errorSummaryRef.current?.focus();
+  }, [status, fieldErrors]);
 
   useEffect(() => {
     function warnOnUnsaved(event) {
@@ -334,8 +339,8 @@ function SiteBuilder({ root }) {
 
       {notice && <div className={`alert ${status === "error" ? "alert-danger" : "alert-success"}`} role={status === "error" ? "alert" : "status"}>{notice}</div>}
       {status === "error" && fieldErrors && Object.keys(fieldErrors).length > 0 && (
-        <div className="alert alert-danger" role="alert">
-          <h2 className="h6">{tr("site.editor.error_summary")}</h2>
+        <div className="alert alert-danger" role="alert" tabIndex={-1} ref={errorSummaryRef} aria-labelledby="site-editor-error-summary">
+          <h2 className="h6" id="site-editor-error-summary">{tr("site.editor.error_summary")}</h2>
           <ul className="mb-0">
             {Object.entries(fieldErrors).map(([path, code]) => (
               <li key={path}><code>{path}</code>: {errors[code] || code}</li>

@@ -31,7 +31,7 @@ from app.common.errors import ApiError
 from app.extensions import db, get_redis
 from app.jobs.core import create_job, now, push
 from app.models import AppSetting, DeliveryLink, Job, Product, ProductAction, StockItem
-from app.services import notify
+from app.services import file_delivery, notify
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +96,27 @@ def add_stock(product: Product, label: str, payload: dict[str, str]) -> StockIte
     return item
 
 
+def add_file_stock(product: Product, label: str, payload: dict[str, Any]) -> StockItem:
+    """Store a bounded, Fernet-encrypted source file for a `file` product."""
+    if product.kind != "file":
+        raise ApiError("not_allowed", "This product type does not accept file stock", 409)
+    label = (label or "").strip()[:120]
+    if not label:
+        raise _invalid("label", "required")
+    # Validate that the JSON payload is internally consistent before encrypting it at rest.
+    data = file_delivery.stock_bytes(payload)
+    payload = {"file_b64": payload["file_b64"], "file_name": file_delivery.safe_filename(payload.get("file_name")),
+               "file_size": len(data)}
+    item = StockItem(product_id=product.id, label=label, status="available",
+                     payload_enc=crypto.encrypt(file_delivery.encode_json(payload)), meta={"source": "manual"},
+                     created_by=_user_id())
+    db.session.add(item)
+    db.session.flush()
+    audit.record("stock.added", "stock_item", item.id, {"product_id": product.id, "kind": "file"})
+    notify.stock_refilled(product)
+    return item
+
+
 def add_tg_stock(product: Product, label: str, phone: str,
                  session_string: str, password_2fa: str,
                  created_by: int | None) -> StockItem:
@@ -153,6 +174,13 @@ def reveal_stock(item: StockItem) -> dict[str, str]:
     """Admin-only, audited view of one item's secret (e.g. to answer a complaint)."""
     if not item.payload_enc:
         raise ApiError("purged", "The secret of this item was already purged", 410)
+    if item.product.kind == "file":
+        stored = json.loads(crypto.decrypt(item.payload_enc))
+        revealed = {"file_name": file_delivery.safe_filename(str(stored.get("file_name") or "file")),
+                    "file_size": str(int(stored.get("file_size") or 0))}
+        audit.record("stock.revealed", "stock_item", item.id, {"kind": "file", "metadata_only": True})
+        db.session.commit()
+        return revealed
     audit.record("stock.revealed", "stock_item", item.id)
     db.session.commit()
     return json.loads(crypto.decrypt(item.payload_enc))
@@ -322,17 +350,22 @@ def public_url(token: str) -> str:
 
 
 def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | None = None,
-                note: str = "", actor_label: str | None = None) -> tuple[DeliveryLink, str]:
+                note: str = "", actor_label: str | None = None,
+                recipient_public_key: str = "") -> tuple[DeliveryLink, str]:
     """`actor_label` names a non-session caller in the audit log (e.g. `api_token:<id>`)."""
     if not product.is_active:
         raise ApiError("product_inactive", "This product is not active", 409)
+    if product.kind == "file":
+        recipient_public_key = file_delivery.validate_recipient_public_key(recipient_public_key)
+    elif recipient_public_key:
+        raise _invalid("recipient_public_key", "not_applicable")
     token = secrets.token_urlsafe(TOKEN_BYTES)
     link = DeliveryLink(product_id=product.id, token_hash=hash_token(token), token_enc=crypto.encrypt(token),
                         note=(note or "")[:300],
                         status="active", expires_at=now() + timedelta(hours=ttl_h or product.default_ttl_h),
                         max_views=max_views or product.default_max_views, created_by=_user_id())
     item = None
-    if product.kind in ("secret_bundle", "telegram_account"):
+    if product.kind in ("secret_bundle", "telegram_account", "file"):
         query = db.select(StockItem).where(StockItem.product_id == product.id, StockItem.status == "available")
         if product.bundle_mode == "pool":
             item = db.session.scalar(query.order_by(StockItem.id).limit(1).with_for_update(skip_locked=True))
@@ -341,6 +374,14 @@ def create_link(product: Product, *, ttl_h: int | None = None, max_views: int | 
         if item is None:
             raise ApiError("out_of_stock", "No stock available for this product", 409)
         link.stock_item_id = item.id
+        if product.kind == "file":
+            if not item.payload_enc:
+                raise ApiError("stock_corrupt", "The stored file is unavailable", 409)
+            source = json.loads(crypto.decrypt(item.payload_enc))
+            ciphertext, passphrase = file_delivery.encrypt_for_recipient(
+                file_delivery.stock_bytes(source), recipient_public_key)
+            file_payload = file_delivery.ciphertext_payload(ciphertext, source, passphrase)
+            link.file_enc = crypto.encrypt(file_delivery.encode_json(file_payload))
     db.session.add(link)
     db.session.flush()
     if item is not None and product.bundle_mode == "pool":
@@ -530,10 +571,35 @@ def buyer_content(link: DeliveryLink) -> dict[str, Any]:
             tg_payload = {"phone": full.get("phone", ""), "password_2fa": full.get("password_2fa", "")}
         return {"telegram": True, "tg_status": tg_status, "tg_code": tg_code,
                 "payload": tg_payload, "results": link_results(link), "purged": False}
+    if link.product.kind == "file":
+        payload = link_file_payload(link)
+        metadata = file_delivery.buyer_metadata(payload) if payload else {}
+        return {"payload": metadata, "file_available": bool(payload), "results": link_results(link),
+                "purged": not bool(payload)}
     payload: dict[str, Any] = {}
     if item is not None and item.payload_enc:
         payload = json.loads(crypto.decrypt(item.payload_enc))
     return {"payload": payload, "results": link_results(link), "purged": item is not None and not item.payload_enc}
+
+
+def link_file_payload(link: DeliveryLink) -> dict[str, Any] | None:
+    """Decrypt only the small Fernet envelope for the link's PGP ciphertext."""
+    if link.product.kind != "file" or not link.file_enc:
+        return None
+    try:
+        payload = json.loads(crypto.decrypt(link.file_enc))
+    except (crypto.InvalidToken, ValueError, TypeError):
+        raise ApiError("file_delivery_corrupt", "The encrypted file is unavailable", 410) from None
+    if not isinstance(payload, dict):
+        raise ApiError("file_delivery_corrupt", "The encrypted file is unavailable", 410)
+    return payload
+
+
+def file_for_download(link: DeliveryLink) -> tuple[bytes, str]:
+    payload = link_file_payload(link)
+    if payload is None:
+        raise ApiError("file_delivery_missing", "The encrypted file is unavailable", 410)
+    return file_delivery.ciphertext_bytes(payload)
 
 
 
@@ -563,7 +629,7 @@ def action_progress(link: DeliveryLink) -> dict[str, int]:
 
 def revoke(link: DeliveryLink) -> None:
     # token_enc="" : a revoked link can never be used again, so stop keeping its token at all.
-    if not _transition(link.id, RELEASABLE, status="revoked", token_enc=""):
+    if not _transition(link.id, RELEASABLE, status="revoked", token_enc="", file_enc=""):
         raise ApiError("not_revocable", "Only active links can be revoked", 409)
     _release_item(link)
     audit.record("link.revoked", "delivery_link", link.id)
@@ -588,7 +654,7 @@ def expire_due() -> int:
                                                              DeliveryLink.expires_at <= now())
                                .with_for_update(skip_locked=True)).all()
     for link in links:
-        if _transition(link.id, RELEASABLE, status="expired", token_enc=""):
+        if _transition(link.id, RELEASABLE, status="expired", token_enc="", file_enc=""):
             _release_item(link)
             audit.record("link.expired", "delivery_link", link.id, actor_label="system")
     db.session.commit()
@@ -603,9 +669,10 @@ def purge_delivered() -> dict[str, int]:
                                                           StockItem.purge_after <= current)
                                .values(payload_enc="").execution_options(synchronize_session=False)).rowcount  # type: ignore[attr-defined]
     links = db.session.execute(db.update(DeliveryLink)
-                               .where(or_(DeliveryLink.result_enc != "", DeliveryLink.token_enc != ""),
+                               .where(or_(DeliveryLink.result_enc != "", DeliveryLink.token_enc != "",
+                                          DeliveryLink.file_enc != ""),
                                       DeliveryLink.delivered_at <= current - timedelta(days=days))
-                               .values(result_enc="", token_enc="")
+                               .values(result_enc="", token_enc="", file_enc="")
                                .execution_options(synchronize_session=False)).rowcount  # type: ignore[attr-defined]
     db.session.commit()
     return {"stock_items": int(items or 0), "links": int(links or 0)}

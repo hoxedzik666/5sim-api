@@ -20,7 +20,10 @@ h3 { font-size: var(--text-lg); margin: 0 0 var(--space-3); }
 .app-header-inner { max-width: var(--content-max); margin: 0 auto; display: flex; align-items: center; gap: var(--space-6); padding: 0 var(--space-6); min-height: 60px; flex-wrap: wrap; }
 .brand { display: flex; align-items: center; gap: var(--space-2); font-weight: var(--weight-bold); color: var(--color-text); text-decoration: none; }
 .brand-mark { width: 26px; height: 26px; border-radius: var(--radius-md); background: linear-gradient(135deg, var(--waf-deceive), var(--waf-allow)); }
-.nav { display: flex; gap: var(--space-1); overflow-x: auto; }
+.nav { display: flex; align-items: center; gap: var(--space-3); overflow-x: auto; }
+.nav-group { display: grid; gap: var(--space-1); align-content: center; flex: none; }
+.nav-group-title { padding-left: var(--space-2); color: var(--color-text-muted); font-size: var(--text-xs); line-height: var(--leading-tight); text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; }
+.nav-group-links { display: flex; align-items: center; gap: var(--space-1); }
 .nav a { color: var(--color-text-muted); text-decoration: none; padding: 6px 10px; border-radius: var(--radius-sm); font-size: var(--text-sm); white-space: nowrap; }
 .nav a[aria-current] { background: var(--color-primary-soft); color: var(--color-text); }
 .app-header-right { margin-left: auto; display: flex; gap: var(--space-3); align-items: center; }
@@ -157,6 +160,10 @@ pre.diff-new { background: var(--color-success-soft); }
 .chart-plot .direct { fill: var(--color-text-muted); font-size: 11px; font-family: var(--font-sans); dominant-baseline: middle; }
 .chart-plot .seg:hover { opacity: .82; }
 details.chart-data { margin-top: var(--space-3); font-size: var(--text-sm); }
+.overview-details > summary { color: var(--color-text); font-weight: var(--weight-semibold); }
+.overview-details-body { margin-top: var(--space-4); }
+.overview-details-body > .panel:last-child { margin-bottom: 0; }
+.overview-sink-warning { margin-bottom: var(--space-4); }
 
 /* TOTP enrolment */
 .qr-box { background: var(--gray-0); border-radius: var(--radius-md); padding: var(--space-3); width: 240px; margin: var(--space-3) 0; }
@@ -203,6 +210,7 @@ details.tech .kv { margin-top: var(--space-3); }
 
 @media (max-width: 720px) {
   .app-header-inner { gap: var(--space-3); padding: 0 var(--space-3); }
+  .nav { flex-basis: 100%; }
   .switch-panel { display: none; }
   main { padding: var(--space-3); }
   .kpi-strip { grid-template-columns: repeat(2, 1fr); }

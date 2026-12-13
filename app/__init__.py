@@ -199,8 +199,11 @@ def _register_cli(app: Flask) -> None:
 
         from app.extensions import get_redis
         from app.jobs import handlers  # noqa: F401
+        from app.jobs.rq_safety import SERIALIZER, SafeJob
 
         redis = get_redis()
         q_name = queue or app.config["RQ_QUEUE"]
-        Worker([Queue(q_name, connection=redis)], connection=redis).work(
+        # JSON payloads and an allow-listed callable: a Redis write must not become code execution.
+        Worker([Queue(q_name, connection=redis, serializer=SERIALIZER, job_class=SafeJob)], connection=redis,
+               serializer=SERIALIZER, job_class=SafeJob).work(
             with_scheduler=True, burst=burst, logging_level="INFO")

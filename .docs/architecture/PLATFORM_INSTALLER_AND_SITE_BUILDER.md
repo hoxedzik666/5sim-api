@@ -75,7 +75,10 @@ registry rendering) runnable without root or Docker.
   - `GET|POST /onboarding/shop` — `shop.title`, `shop.intro`, `shop.contact_links`, `shop.pgp_public_key`,
     `ui.default_currency` through `save_settings` (`onboarding/shop.html`).
   - `GET|POST /onboarding/site` — choose a starter template (`landing`, `shop_only`, `minimal`) that creates
-    draft pages if none exist, optionally publish them (`onboarding/site.html`).
+    draft pages if none exist. Redirect to the home (or first) page editor; the owner reviews a separate-tab
+    preview and publishes explicitly from page details. Mark the site step complete only after at least one
+    page is published. The editor, preview, theme settings, and page details remain reachable while the
+    other onboarding steps are pending (`onboarding/site.html`).
   - `GET|POST /onboarding/infra` — read-only environment checks (`run_checks` from the setup wizard) plus the
     manual confirmations "WAF baseline published", "panels owners created", "backups configured"
     (checkboxes, all required) (`onboarding/infra.html`).

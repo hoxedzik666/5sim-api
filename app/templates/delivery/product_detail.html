@@ -1,7 +1,7 @@
 {% extends "crud/detail.html" %}
 {% import "_macros.html" as m %}
 {% block detail %}
-{% set has_stock = obj.kind in ("secret_bundle", "telegram_account") %}
+{% set has_stock = obj.kind in ("secret_bundle", "telegram_account", "file") %}
 <div{% if has_stock %} class="grid-3"{% endif %}>
   <section class="panel" aria-labelledby="details-heading">
     <div class="panel-head">
@@ -37,7 +37,7 @@
           {%- if obj.shop_description %}<div class="preserve-lines">{{ obj.shop_description }}</div>{% endif %}
         </dd>
         <dt>{{ t("field.bundle_mode") }}</dt>
-        <dd>{{ t("bundlemode." ~ obj.bundle_mode) if obj.kind == "secret_bundle" else "—" }}</dd>
+        <dd>{{ t("bundlemode." ~ obj.bundle_mode) if obj.kind in ("secret_bundle", "file") else "—" }}</dd>
         <dt>{{ t("field.buyer_title") }}</dt>
         <dd>{{ obj.buyer_title or obj.name }}</dd>
         <dt>{{ t("field.buyer_instructions") }}</dt>
@@ -73,7 +73,8 @@
     </div>
     {% if can("stock.write") %}
     <div class="panel-body">
-      {% if obj.kind == "secret_bundle" %}
+      {% if obj.kind in ("secret_bundle", "file") %}
+      {% if obj.kind == "file" %}<p class="muted">{{ t("product.file_stock_note") }}</p>{% endif %}
       <a class="btn btn-sm" href="{{ url_for('ui.stock_new', product_id=obj.id) }}">{{ t("stock.add_item") }}</a>
       {% else %}
       <a class="btn btn-sm" href="{{ url_for('ui.telegram_hub') }}">{{ t("product.add_accounts") }}</a>

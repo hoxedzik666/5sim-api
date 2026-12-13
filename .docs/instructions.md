@@ -24,6 +24,16 @@ API: `.docs/api/API_CONTRACT.md`. Data retention and ownership: `.docs/architect
 Each database gets its own queue (`hub-<database name>`), so two installs that share one Redis never
 run each other's jobs.
 
+RQ carries only the job id, as JSON (`app/jobs/rq_safety.py`): no pickle, and the worker runs no
+callable except `app.jobs.core.run_job` and no RQ callbacks, so a write to Redis cannot run code in
+the worker. Web, shop and workers must run the same version: jobs queued by an older (pickle)
+version fail on upgrade, so let the queue drain first, or retry such jobs from **Jobs** afterwards.
+
+In `docker-compose.yml` the `internal` network (db, redis, migrate, scheduler) has no internet
+route (`internal: true`); web, shop and the workers also join `egress` for published ports and
+outbound calls. An existing stack must be recreated once to pick this up:
+`docker compose down && docker compose up -d` (never `down -v`, which deletes the data volumes).
+
 ## 2. Local development (Linux)
 
 ```bash
@@ -39,6 +49,9 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db redis
 bash scripts/run_local.sh
 bash scripts/run_local.sh web    # web only; WEB_PORT=5055 to use another port
 ```
+
+File products need the GnuPG `gpg` executable on the panel process `PATH`; the Docker image includes
+it, while a local development machine must provide its own GnuPG installation.
 
 Checks:
 
@@ -239,14 +252,20 @@ A denied action always answers **HTTP 403** ("Brak dostępu" / "No access") — 
   - *Secret bundle* — a PGP key (`.asc`), its passphrase and an optional files URL. **Pool**: every
     buyer gets a different bundle. **Shared**: every buyer of the product gets the newest available
     bundle (one leak exposes it to everyone, so prefer one key per release or a pool).
+  - *File* — upload a file up to 5 MiB. The source is encrypted at rest; when a delivery link is
+    created, the hub encrypts a per-link copy with a random PGP passphrase and then to the buyer's
+    PGP public key. After claiming the link, the buyer gets both the `.asc` file and passphrase; they
+    decrypt first with the matching private key and then with the passphrase. **Pool** consumes a source file per
+    link; **Shared** reuses the source but still creates a distinct ciphertext for each buyer key.
+    Payment remains external: after confirmation, pass `recipient_public_key` when creating the link.
   - *Action only* — no stock; the goods are the product's actions (e.g. a licence key returned by your
     webhook).
-- **Stock (magazyn)** — bundles and accounts without their secrets: label, status, product. **Add** one
-  bundle (paste or upload the key, passphrase, files URL) or **Import** many from a JSON file
-  (`[{"label": "...", "key_asc": "...", "password": "...", "files_url": "..."}]`, all rows or none).
+- **Stock (magazyn)** — bundles, files and accounts without their secrets: label, status, product. **Add** one
+  bundle (paste or upload the key, passphrase, files URL), upload a file (up to 5 MiB), or **Import** many
+  PGP bundles from a JSON file (`[{"label": "...", "key_asc": "...", "password": "...", "files_url": "..."}]`, all rows or none).
   Filter the list by product and by status (all / available / reserved / delivered / failed / disabled).
-  Disable/enable available items. An admin can **reveal** one item's secret (recorded in the audit log),
-  e.g. to answer a complaint. Delivered secrets are deleted after `retention.delivered_secret_days`
+  Disable/enable available items. An admin can **reveal** one item's secret or inspect a file's safe
+  metadata (both recorded in the audit log), e.g. to answer a complaint. Delivered secrets are deleted after `retention.delivered_secret_days`
   (default 14, Settings); metadata stays.
   **Write backup file** (operator or admin; `POST /stock/<id>/session-backup`, API
   `POST /api/v1/stock/<id>/session-backup`) writes the encrypted backup session file for an existing
@@ -582,7 +601,12 @@ curl -X POST https://host/api/v1/external/links \
 ```
 
 The body is the same as for `POST /api/v1/links`: `product_id` (required), optional `ttl_h`,
-`max_views` and `note`. Answer **201**:
+`max_views` and `note`. For a `file` product, also pass `recipient_public_key` with the buyer's
+ASCII-armored PGP public key; the hub creates a random passphrase, encrypts the selected source file
+with it, then wraps that ciphertext to the buyer's key before saving the link. After claiming the link,
+the buyer receives the ciphertext and passphrase. The API does not process payments: call it only after
+the external payment is confirmed.
+Answer **201**:
 
 ```json
 {"id": 42, "product_id": 1, "status": "active", "expires_at": "2026-12-09T12:00:00+00:00",
@@ -592,9 +616,10 @@ The body is the same as for `POST /api/v1/links`: `product_id` (required), optio
 Send `url` to the buyer.
 
 **Retries.** Send a header `Idempotency-Key: <your order id>` (1–100 characters `A-Z a-z 0-9 . _ : -`).
-A repeated request with the same key and token within 24 hours returns the link created the first
+A repeated request with the same key, token and body within 24 hours returns the link created the first
 time (**200**, header `Idempotent-Replayed: true`, audited as `link.revealed`) instead of a second
-link; **409** `idempotency_in_progress` while the first request is still running,
+link; a different body (including a different file recipient key) conflicts with **409**
+`idempotency_conflict`; **409** `idempotency_in_progress` while the first matching request is still running,
 `idempotency_link_gone` if that link was deleted, **400** `invalid_idempotency_key`. Without the
 header every request creates a new link and takes a new item from a `pool` product. Errors use the usual `{"error": {"code", "message"}}` shape:
 **401** `invalid_token` (missing, malformed, unknown or disabled token — always the same answer, with

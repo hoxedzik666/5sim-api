@@ -4,7 +4,7 @@
 {% block content %}
 {% call m.page_head(item.label, item.product.name, t("nav.stock"), url_for('ui.stock_list')) %}
   {% if can("stock.reveal") and item.payload_enc and not revealed %}
-  {{ m.post_button(url_for('ui.stock_reveal', item_id=item.id), t("stock.reveal"), "btn btn-danger", t("stock.confirm_reveal")) }}
+  {{ m.post_button(url_for('ui.stock_reveal', item_id=item.id), t("stock.inspect_file") if item.product.kind == "file" else t("stock.reveal"), "btn btn-danger", t("stock.confirm_inspect_file") if item.product.kind == "file" else t("stock.confirm_reveal")) }}
   {% endif %}
   {% if can("stock.write") and item.product.kind == "telegram_account" and info.secret_present and not info.has_session_file %}
   {{ m.post_button(url_for('ui.stock_session_backup', item_id=item.id), t("stock.session_backup"), "btn") }}
@@ -72,26 +72,33 @@
 
 {% if revealed %}
 <section class="panel" aria-labelledby="revealed-heading">
-  <div class="panel-head"><h2 id="revealed-heading">{{ t("stock.revealed_title") }}</h2></div>
+  <div class="panel-head"><h2 id="revealed-heading">{{ t("stock.file_preview_title") if item.product.kind == "file" else t("stock.revealed_title") }}</h2></div>
   <div class="panel-body stack">
-    <p class="flash flash-warning" role="status">{{ t("stock.revealed_warning") }}</p>
-    {% if revealed.get("password") %}
-    {{ m.secret_field("revealed-password", t("stock.password"), revealed.get("password")) }}
-    {% endif %}
+    <p class="flash flash-warning" role="status">{{ t("stock.file_preview_warning") if item.product.kind == "file" else t("stock.revealed_warning") }}</p>
+    {% if item.product.kind == "file" %}
     <dl class="kv">
-      <dt>{{ t("stock.files_url") }}</dt>
-      <dd>
-        {% if revealed.get("files_url") %}<a href="{{ revealed.get('files_url') }}" rel="noreferrer noopener">{{ revealed.get("files_url") }}</a>
-        {% else %}—{% endif %}
-      </dd>
+      <dt>{{ t("stock.file_name") }}</dt><dd>{{ revealed.get("file_name", "—") }}</dd>
+      <dt>{{ t("stock.file_size") }}</dt><dd>{{ revealed.get("file_size", "—") }} B</dd>
     </dl>
-    <div>
-      <div class="secret-field-label-row">
-        <label for="revealed-key">{{ t("stock.key_text") }}</label>
-        {{ m.copy_button("#revealed-key", "btn btn-sm") }}
+    {% else %}
+      {% if revealed.get("password") %}
+      {{ m.secret_field("revealed-password", t("stock.password"), revealed.get("password")) }}
+      {% endif %}
+      <dl class="kv">
+        <dt>{{ t("stock.files_url") }}</dt>
+        <dd>
+          {% if revealed.get("files_url") %}<a href="{{ revealed.get('files_url') }}" rel="noreferrer noopener">{{ revealed.get("files_url") }}</a>
+          {% else %}—{% endif %}
+        </dd>
+      </dl>
+      <div>
+        <div class="secret-field-label-row">
+          <label for="revealed-key">{{ t("stock.key_text") }}</label>
+          {{ m.copy_button("#revealed-key", "btn btn-sm") }}
+        </div>
+        <pre class="json" id="revealed-key" tabindex="0">{{ revealed.get("key_asc", "") }}</pre>
       </div>
-      <pre class="json" id="revealed-key" tabindex="0">{{ revealed.get("key_asc", "") }}</pre>
-    </div>
+    {% endif %}
     <span class="visually-hidden" id="copy-status" role="status" aria-live="polite"></span>
   </div>
 </section>

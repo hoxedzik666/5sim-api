@@ -51,8 +51,10 @@ def now() -> datetime:
 def _queue(queue_name: str | None = None):
     from rq import Queue
 
+    from app.jobs.rq_safety import SERIALIZER, SafeJob
+
     q_name = queue_name or current_app.config["RQ_QUEUE"]
-    return Queue(q_name, connection=get_redis(),
+    return Queue(q_name, connection=get_redis(), serializer=SERIALIZER, job_class=SafeJob,
                  is_async=not current_app.config.get("RQ_SYNC", False))
 
 
@@ -126,12 +128,13 @@ def cancel(job: Job) -> bool:
         return False
     try:
         from rq.command import send_stop_job_command
-        from rq.job import Job as RqJob
+
+        from app.jobs.rq_safety import SERIALIZER, SafeJob
 
         redis = get_redis()
         if job.status == "queued":
             try:
-                RqJob.fetch(rq_id(job), connection=redis).cancel()
+                SafeJob.fetch(rq_id(job), connection=redis, serializer=SERIALIZER).cancel()
             except Exception:
                 log.info("rq job for %s not found in queue", job.id)
         else:

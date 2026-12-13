@@ -13,7 +13,8 @@ from sqlalchemy import text
 
 from app.common import logs
 from app.extensions import db
-from app.models import ApiToken, AuditEvent, DeliveryLink
+from app.models import ApiToken, AuditEvent, DeliveryLink, Product
+from app.services import delivery, file_delivery
 from tests.test_delivery import add_stock, make_product
 
 ENDPOINT = "/api/v1/external/links"
@@ -230,6 +231,28 @@ def test_idempotency_key_returns_the_same_link(app):
     assert other.status_code == 201 and other.get_json()["id"] != first.get_json()["id"]
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(DeliveryLink.id))) == 2  # one pool item left untouched
+
+
+def test_file_idempotency_key_is_bound_to_recipient_key_digest(app, monkeypatch):
+    product_id = make_product(app, kind="file", bundle_mode="shared")
+    with app.test_request_context():
+        product = db.session.get(Product, product_id)
+        delivery.add_file_stock(product, "release", file_delivery.stock_payload(b"release", "release.bin"))
+        db.session.commit()
+    monkeypatch.setattr(file_delivery, "validate_recipient_public_key", lambda key: key)
+    monkeypatch.setattr(file_delivery, "encrypt_for_recipient",
+                        lambda data, key: (b"pgp:" + key.encode() + data, "test-passphrase"))
+    _, raw = make_token(app)
+    headers = {"Idempotency-Key": "paid-order-file-1"}
+    first = post_link(app, raw, {"product_id": product_id, "recipient_public_key": "buyer-one"}, headers)
+    replay = post_link(app, raw, {"product_id": product_id, "recipient_public_key": "buyer-one"}, headers)
+    mismatch = post_link(app, raw, {"product_id": product_id, "recipient_public_key": "buyer-two"}, headers)
+    assert first.status_code == 201 and replay.status_code == 200
+    assert replay.headers["Idempotent-Replayed"] == "true"
+    assert mismatch.status_code == 409 and mismatch.get_json()["error"]["code"] == "idempotency_conflict"
+    assert replay.get_json() == first.get_json()
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(DeliveryLink.id))) == 1
 
 
 def test_idempotency_key_is_per_token_and_released_on_failure(app):

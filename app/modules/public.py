@@ -49,6 +49,13 @@ def _limit():
     return None
 
 
+@bp.after_request
+def _no_store_buyer_response(response: Response) -> Response:
+    """Buyer pages can contain issued secrets, including file passphrases; never cache them."""
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def _unavailable(reason: str, status: int):
     return render_template("public/unavailable.html", reason=reason), status
 
@@ -299,3 +306,18 @@ def key_download(token: str):
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", link.product.name).strip("-")[:60] or "key"
     return Response(key, mimetype="application/pgp-keys",
                     headers={"Content-Disposition": f'attachment; filename="{name}.asc"'})
+
+
+@bp.route("/<token>/file")
+def file_download(token: str):
+    """Download the per-buyer PGP ciphertext after claiming the one-time link."""
+    link = _link(token)
+    if link.product.kind != "file" or not delivery.can_download(link, _claim_cookie()):
+        abort(404)
+    content, name = delivery.file_for_download(link)
+    audit.record("link.file_downloaded", "delivery_link", link.id, {"product_id": link.product_id},
+                 actor_label="buyer")
+    db.session.commit()
+    return Response(content, mimetype="application/pgp-encrypted",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"',
+                             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})

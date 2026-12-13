@@ -237,7 +237,7 @@ class AppSetting(Model):
 class Product(TimestampMixin, Model):
     __tablename__ = "products"
     __table_args__ = (
-        CheckConstraint("kind IN ('secret_bundle', 'action_only', 'telegram_account')", name="ck_products_kind"),
+        CheckConstraint("kind IN ('secret_bundle', 'action_only', 'telegram_account', 'file')", name="ck_products_kind"),
         CheckConstraint("bundle_mode IN ('pool', 'shared')", name="ck_products_bundle_mode"),
     )
     id: Mapped[int] = mapped_column(PK, primary_key=True)
@@ -304,6 +304,7 @@ class DeliveryLink(TimestampMixin, Model):
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result_enc: Mapped[str] = mapped_column(Text, default="")  # Fernet(JSON list of action messages)
+    file_enc: Mapped[str] = mapped_column(Text, default="", server_default="")  # Fernet(JSON PGP file ciphertext)
     tg_job_id: Mapped[str | None] = mapped_column(String(36), default=None)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     product: Mapped[Product] = relationship()

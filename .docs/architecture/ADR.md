@@ -107,6 +107,14 @@ the owner's bot). **Decision.**
 - Delivered payloads are purged after `retention.delivered_secret_days` (default 14).
 - Old Operations Hub modules leave the navigation now and the code later (plan stage E).
 
+**Extension 2026-12-13 — file products.** Add product kind `file` with stock and a 5 MiB upload cap.
+After the external payment is confirmed, the panel or an authorized API client creates the delivery link
+with the buyer's PGP public key. The Hub encrypts each file twice: first with a random per-link PGP
+passphrase, then to that recipient. It releases the `.asc` file and passphrase through the existing
+claim-cookie flow; the buyer decrypts with the matching private key and then the passphrase. The raw
+recipient key is used only for encryption, and stock, per-link ciphertext and passphrase remain
+Fernet-encrypted at rest. This adds no payment integration.
+
 **Telegram accounts:** initially deferred (stage D decisions D1/D6 pending). Superseded by ADR-011.
 
 **Consequences.** Losing `APP_ENCRYPTION_KEY` loses the stock: keep a copy of the key off the server,

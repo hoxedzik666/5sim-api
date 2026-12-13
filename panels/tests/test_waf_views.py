@@ -78,6 +78,20 @@ def test_anonymous_is_redirected_everywhere(app, make_user):
         assert r.status_code == 302 and r.headers["Location"].startswith("/login"), url
 
 
+def test_navigation_is_grouped_and_keeps_role_restrictions(app, engine, signed_in):
+    seed_config(engine)
+    viewer, _, _ = signed_in("viewer")
+    page = viewer.get("/")
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert html.count('class="nav-group"') == 3
+    assert 'href="/audit"' not in html and 'href="/users"' not in html and 'href="/payloads"' not in html
+
+    owner, _, _ = signed_in("owner")
+    owner_html = owner.get("/").get_data(as_text=True)
+    assert 'href="/audit"' in owner_html and 'href="/users"' in owner_html and 'href="/payloads"' in owner_html
+
+
 def test_every_route_has_a_role_guard(app):
     # The setup wizard is deliberately pre-auth (first-run only, behind the empty-users gate, the
     # one-time code and the mTLS client-cert gate), like auth.login.

@@ -12,7 +12,9 @@ jobs run on a dedicated `telegram` queue and worker.
 
 **Functional**
 - The owner defines **products**: `secret_bundle` (a PGP key + passphrase, optional files URL and
-  instructions) or `action_only` (the goods are the actions themselves).
+  instructions), `file` (a bounded uploaded file encrypted to each buyer's PGP public key and a
+  random per-link PGP passphrase), or
+  `action_only` (the goods are the actions themselves).
 - Bundles are **stock items**: `pool` (one bundle per buyer) or `shared` (the newest available
   bundle for every buyer of that product).
 - The owner creates a **one-time delivery link** per sale (`/d/<token>`, expiry, view limit, note)
@@ -80,9 +82,9 @@ migrations/          Alembic: 0001 schema, 0002 legacy data, 0003 delivery table
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `products` | name, kind (`secret_bundle`/`action_only`/`telegram_account`), bundle_mode (`pool`/`shared`), buyer_title, buyer_instructions, default_ttl_h (72), default_max_views (3), is_active, price_usd, shop_visible, offer_url, shop_description | `shop_*`/`offer_url` from migration 0011 (Client Hub) |
-| `stock_items` | product_id, label, status (`available`/`reserved`/`delivered`/`disabled`/`failed`), payload_enc, meta jsonb, reserved_link_id, delivered_at, purge_after | `payload_enc` = Fernet(JSON `{key_asc, password, files_url}`), emptied after retention; index (product_id, status) |
-| `delivery_links` | product_id, stock_item_id, token_hash (unique), claim_hash, note, status, expires_at, max_views, views, claimed_at, delivered_at, result_enc | only SHA-256 of the 32-byte link token and of the claim token; `result_enc` = Fernet(JSON list of action results) |
+| `products` | name, kind (`secret_bundle`/`action_only`/`telegram_account`/`file`), bundle_mode (`pool`/`shared`), buyer_title, buyer_instructions, default_ttl_h (72), default_max_views (3), is_active, price_usd, shop_visible, offer_url, shop_description | `shop_*`/`offer_url` from migration 0011 (Client Hub); file products may use either stock mode |
+| `stock_items` | product_id, label, status (`available`/`reserved`/`delivered`/`disabled`/`failed`), payload_enc, meta jsonb, reserved_link_id, delivered_at, purge_after | `payload_enc` = Fernet(JSON bundle payload or file `{file_b64, file_name, file_size}`), emptied after retention; index (product_id, status) |
+| `delivery_links` | product_id, stock_item_id, token_hash (unique), claim_hash, note, status, expires_at, max_views, views, claimed_at, delivered_at, result_enc, file_enc | only SHA-256 of the 32-byte link token and of the claim token; `result_enc` = Fernet(JSON list of action results); `file_enc` = Fernet(JSON PGP ciphertext plus per-link passphrase), purged after retention |
 | `product_actions` | product_id, kind (`webhook`/`telegram_message`), integration_id, config jsonb (path, chat_id, text), position, enabled, show_result | secrets (HMAC key, bot token) live in the integration's `secret_ref` |
 
 Reused: `users`, `roles`, `secret_refs`, `integrations`, `jobs`, `schedules`, `audit_events`
@@ -97,7 +99,11 @@ available` when the link expires or is revoked; `available ↔ disabled` by the 
 
 **Create link** (`create_link`): checks the product is active; for a pool bundle selects one
 `available` item `FOR UPDATE SKIP LOCKED` and marks it `reserved` for this link, in the same
-transaction. No stock → `409 out_of_stock`, no link row. The raw token is shown once.
+transaction. A `file` link also needs the buyer's PGP public key: the source file is encrypted first
+with a random PGP passphrase, then to that recipient during link creation. The ciphertext and
+passphrase are stored together in `file_enc`. Shared file stock is reused, while every buyer receives
+ciphertext and passphrase for their own link. No stock →
+`409 out_of_stock`, no link row. The raw token is shown once.
 
 **Buyer** (`app/modules/public.py`):
 
@@ -108,6 +114,7 @@ transaction. No stock → `409 out_of_stock`, no link row. The raw token is show
 | `GET /d/<token>` (delivered, cookie) | content page, `views += 1` while `views < max_views` |
 | `GET /d/<token>` (delivered, no cookie or views used) | "already claimed" page only |
 | `GET /d/<token>/key.asc` | key download, cookie required |
+| `GET /d/<token>/file` | buyer-specific, doubly encrypted PGP ciphertext download; claim cookie and valid delivered link required |
 | `GET /d/<token>/status` | JSON progress of actions, cookie required |
 
 Expired, revoked or failed links answer 410; unknown tokens 404.

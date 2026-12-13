@@ -21,7 +21,7 @@ from app.common.validation import F, validate
 from app.extensions import db
 from app.models import DeliveryLink, Integration, Job, Product, ProductAction, StockItem
 from app.modules import api, options, ui
-from app.services import delivery, tg_sessions
+from app.services import delivery, file_delivery, tg_sessions
 from app.services import tg_login_state as tg_state
 
 PAGE_SIZE = 50
@@ -34,7 +34,7 @@ def product_json(p: Product) -> dict:
             "default_max_views": p.default_max_views, "is_active": p.is_active,
             "price_usd": money(p.price_usd), "shop_visible": p.shop_visible, "offer_url": p.offer_url,
             "shop_description": p.shop_description,
-            "stock": delivery.stock_counts(p.id) if p.kind == "secret_bundle" else None,
+            "stock": delivery.stock_counts(p.id) if p.kind in ("secret_bundle", "file") else None,
             "created_at": iso(p.created_at), "updated_at": iso(p.updated_at)}
 
 
@@ -253,6 +253,13 @@ def _bundle_product(product_id: Any) -> Product:
     return product
 
 
+def _stock_product(product_id: Any) -> Product:
+    product = db.session.get(Product, product_id) if str(product_id or "").isdigit() else None
+    if product is None or product.kind not in ("secret_bundle", "file"):
+        raise ApiError("validation_error", "Validation failed", 422, fields={"product_id": "stock_product_required"})
+    return product
+
+
 def _stock_or_404(item_id: int) -> StockItem:
     item = db.session.get(StockItem, item_id)
     if item is None:
@@ -267,7 +274,7 @@ def stock_list():
     items, total, page = _page(_stock_query(args))
     product_id = int(args["product_id"]) if args.get("product_id", "").isdigit() else None
     return render_template("delivery/stock_list.html", items=items, total=total, page=page, page_size=PAGE_SIZE,
-                           args=args, products=options.products("secret_bundle")(),
+                           args=args, products=options.stock_products(),
                            status=_stock_status(args), statuses=("all", *options.STOCK_STATUSES),
                            counts=delivery.stock_status_counts(product_id))
 
@@ -278,15 +285,27 @@ def stock_new():
     values: dict[str, Any] = {"product_id": request.args.get("product_id", "")}
     errors: dict[str, str] = {}
     if request.method == "POST":
+        # Set the cap before request.form or request.files triggers multipart parsing.
+        request.max_content_length = file_delivery.MAX_FILE_BYTES + 128 * 1024
         values = {k: request.form.get(k, "") for k in ("product_id", "label", "files_url")}
         try:
-            product = _bundle_product(values["product_id"])
-            key = request.form.get("key_asc", "")
-            upload = request.files.get("key_file")
-            if upload is not None and upload.filename:
-                key = upload.read(delivery.MAX_KEY_BYTES + 1).decode("utf-8", "replace")
-            item = delivery.add_stock(product, values["label"],
-                                      delivery.bundle_payload(key, request.form.get("password", ""), values["files_url"]))
+            product = _stock_product(values["product_id"])
+            if product.kind == "file":
+                upload = request.files.get("file")
+                raw = upload.read(file_delivery.MAX_FILE_BYTES + 1) if upload is not None else b""
+                item = delivery.add_file_stock(product, values["label"],
+                                               file_delivery.stock_payload(raw, upload.filename if upload else ""))
+            else:
+                upload = request.files.get("file")
+                if upload is not None and upload.filename:
+                    raise ApiError("validation_error", "Validation failed", 422,
+                                   fields={"file": "file_product_required"})
+                key = request.form.get("key_asc", "")
+                key_upload = request.files.get("key_file")
+                if key_upload is not None and key_upload.filename:
+                    key = key_upload.read(delivery.MAX_KEY_BYTES + 1).decode("utf-8", "replace")
+                item = delivery.add_stock(product, values["label"],
+                                          delivery.bundle_payload(key, request.form.get("password", ""), values["files_url"]))
             db.session.commit()
             flash("flash.created", "success")
             return redirect(url_for("ui.stock_detail", item_id=item.id))
@@ -295,8 +314,16 @@ def stock_new():
                 raise
             db.session.rollback()
             errors = exc.fields or {"_form": exc.code}
-    return render_template("delivery/stock_form.html", values=values, errors=errors,
-                           products=options.products("secret_bundle")()), (422 if errors else 200)
+    products = options.stock_products()
+    product_kinds = dict(db.session.execute(
+        db.select(Product.id, Product.kind).where(Product.id.in_([product_id for product_id, _ in products]))
+    ).all()) if products else {}
+    return render_template("delivery/stock_form.html", values=values, errors=errors, products=products,
+                           product_kinds=product_kinds,
+                           file_product_ids="|".join(str(product_id) for product_id, _ in products
+                                                     if product_kinds.get(product_id) == "file"),
+                           bundle_product_ids="|".join(str(product_id) for product_id, _ in products
+                                                       if product_kinds.get(product_id) == "secret_bundle")), (422 if errors else 200)
 
 
 @ui.route("/stock/import", methods=["POST"])
@@ -385,6 +412,17 @@ def stock_list_api():
 @api.route("/stock", methods=["POST"])
 @require("stock.write")
 def stock_create_api():
+    if request.mimetype == "multipart/form-data":
+        request.max_content_length = file_delivery.MAX_FILE_BYTES + 128 * 1024
+        product = _stock_product(request.form.get("product_id"))
+        if product.kind != "file":
+            raise ApiError("validation_error", "Validation failed", 422, fields={"file": "file_product_required"})
+        upload = request.files.get("file")
+        raw = upload.read(file_delivery.MAX_FILE_BYTES + 1) if upload is not None else b""
+        item = delivery.add_file_stock(product, request.form.get("label", ""),
+                                       file_delivery.stock_payload(raw, upload.filename if upload else ""))
+        db.session.commit()
+        return jsonify(stock_json(item)), 201
     body = request.get_json(silent=True) or {}
     product = _bundle_product(body.get("product_id"))
     item = delivery.add_stock(product, str(body.get("label", "")),
@@ -415,6 +453,7 @@ LINK_SCHEMA = {
     "ttl_h": F("int", min_value=1, max_value=24 * 90),
     "max_views": F("int", min_value=1, max_value=100),
     "note": F("str", max_len=300, default=""),
+    "recipient_public_key": F("text", max_len=file_delivery.MAX_RECIPIENT_KEY_BYTES, default=""),
 }
 
 
@@ -446,7 +485,9 @@ def _new_link(payload: dict) -> tuple[DeliveryLink, str]:
     product = db.session.get(Product, data["product_id"])
     if product is None:
         raise ApiError("validation_error", "Validation failed", 422, fields={"product_id": "not_found"})
-    return delivery.create_link(product, ttl_h=data.get("ttl_h"), max_views=data.get("max_views"), note=data.get("note", ""))
+    return delivery.create_link(product, ttl_h=data.get("ttl_h"), max_views=data.get("max_views"),
+                                note=data.get("note", ""),
+                                recipient_public_key=data.get("recipient_public_key", ""))
 
 
 def _link_or_404(link_id: int) -> DeliveryLink:
@@ -483,8 +524,13 @@ def links_new():
                 raise
             db.session.rollback()
             errors = exc.fields or {"_form": exc.code}
-    return render_template("delivery/link_form.html", values=values, errors=errors,
-                           products=options.products()()), (422 if errors else 200)
+    products = options.products()()
+    product_kinds = dict(db.session.execute(
+        db.select(Product.id, Product.kind).where(Product.id.in_([product_id for product_id, _ in products]))
+    ).all()) if products else {}
+    return render_template("delivery/link_form.html", values=values, errors=errors, products=products,
+                           file_product_ids="|".join(str(product_id) for product_id, _ in products
+                                                     if product_kinds.get(product_id) == "file")), (422 if errors else 200)
 
 
 def _link_detail_page(link: DeliveryLink, revealed_url: str | None = None):
@@ -841,7 +887,7 @@ def delivery_overview() -> dict:
     """Context for the overview page: stock per product, recent links, deliveries and failed actions."""
     products = db.session.scalars(db.select(Product).where(Product.is_active.is_(True)).order_by(Product.name)).all()
     return {
-        "products": [{"product": p, "stock": delivery.stock_counts(p.id) if p.kind == "secret_bundle" else None}
+        "products": [{"product": p, "stock": delivery.stock_counts(p.id) if p.kind in ("secret_bundle", "file") else None}
                      for p in products],
         "recent_links": db.session.scalars(db.select(DeliveryLink).order_by(DeliveryLink.id.desc()).limit(8)).all(),
         "failed_actions": db.session.scalars(db.select(Job).where(Job.type == "delivery.action", Job.status == "failed")
